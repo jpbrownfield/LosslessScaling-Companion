@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable, Dict, Optional
 from urllib.parse import urlparse
 
-from ..version import current_version, stable_version_tuple, is_full_release_version
+from ..version import current_version, companion_release_key, companion_release_allowed
 from .asset_store import AssetStore, UnsafeAssetError
 from .release_providers import (
     GitHubReleaseProvider,
@@ -34,12 +34,18 @@ _CHECKSUM_LINE = re.compile(
 
 class CompanionUpdateService:
     def __init__(
-        self, release_manager: ReleaseManager, config_dir: Path, *, enabled: Optional[bool] = None
+        self, release_manager: ReleaseManager, config_dir: Path, *, enabled: Optional[bool] = None,
+        include_beta: Optional[Callable[[], bool]] = None,
     ):
         self.release_manager = release_manager
         self.root = Path(config_dir) / "updates"
         self.enabled = bool(getattr(sys, "frozen", False)) if enabled is None else enabled
         self._lock = threading.RLock()
+        self._include_beta = include_beta or (lambda: False)
+
+    @property
+    def include_beta(self) -> bool:
+        return bool(self._include_beta())
 
     def automatic_retry_allowed(self, version: str) -> bool:
         try:
@@ -57,15 +63,21 @@ class CompanionUpdateService:
 
     def _verified_installer(self, version: str) -> tuple[Path, Dict]:
         normalized = str(version or "").strip().removeprefix("v")
-        if not is_full_release_version(normalized):
-            raise UnsafeAssetError("A full companion release (x.y.0) is required")
+        if companion_release_key(normalized) is None:
+            raise UnsafeAssetError("Unsupported Companion release version")
+        if not companion_release_allowed(normalized, include_beta=self.include_beta):
+            raise UnsafeAssetError("Enable Include beta versions to install a beta Companion release")
         directory = (self.root / normalized).resolve()
         receipt_path = directory / "update.json"
         if directory.parent != self.root.resolve() or not receipt_path.is_file():
             raise UnsafeAssetError("Verified companion installer is unavailable")
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         if (not isinstance(receipt, dict) or receipt.get("version") != normalized
-                or receipt.get("filename") != INSTALLER_NAME or receipt.get("releaseChannel") != "full"):
+                or receipt.get("filename") != INSTALLER_NAME
+                or receipt.get("releaseChannel") not in {"full", "beta"}
+                or not companion_release_allowed(normalized, include_beta=self.include_beta,
+                                                  prerelease=receipt.get("releaseChannel") == "beta")
+                or (receipt.get("releaseChannel") == "full" and companion_release_key(normalized)[-1] != 1)):
             raise UnsafeAssetError("Companion installer receipt does not match the requested version")
         installer = (directory / INSTALLER_NAME).resolve()
         if installer.parent != directory or not installer.is_file():
@@ -91,21 +103,22 @@ class CompanionUpdateService:
                 "downloaded": False,
                 "supported": False,
             }
-        releases = self.release_manager.check("companion", channel="stable", force=force)
+        include_beta = self.include_beta
+        releases = self.release_manager.check("companion", channel="prerelease" if include_beta else "stable", force=force)
         valid = [
             item for item in releases
-            if self._full_release(item)
+            if self._eligible_release(item, include_beta=include_beta)
             and self._asset(item, INSTALLER_NAME)
             and self._asset(item, CHECKSUM_NAME)
         ]
         valid.sort(
-            key=lambda item: stable_version_tuple(str(item.get("version") or "")),
+            key=lambda item: companion_release_key(str(item.get("version") or ""), prerelease=bool(item.get("prerelease"))),
             reverse=True,
         )
         latest = valid[0] if valid else None
         installed = current_version()
-        installed_tuple = stable_version_tuple(installed)
-        latest_tuple = stable_version_tuple(str(latest.get("version") or "")) if latest else None
+        installed_tuple = companion_release_key(installed)
+        latest_tuple = companion_release_key(str(latest.get("version") or ""), prerelease=bool(latest.get("prerelease"))) if latest else None
         update_available = bool(
             latest_tuple and (installed_tuple is None or latest_tuple > installed_tuple)
         )
@@ -118,13 +131,15 @@ class CompanionUpdateService:
             "releaseNotes": latest.get("notes") if latest else None,
             "downloaded": bool(latest and self._cached_receipt(str(latest.get("version") or ""))),
             "supported": True,
-            "releaseChannel": "full",
+            "releaseChannel": "beta" if latest_tuple and latest_tuple[-1] == 0 else "full",
+            "prerelease": bool(latest_tuple and latest_tuple[-1] == 0),
+            "includeBetaVersions": include_beta,
         }
 
     @staticmethod
-    def _full_release(item: Dict) -> bool:
-        return bool(is_full_release_version(str(item.get("version") or ""))
-                    and not item.get("prerelease") and not item.get("draft"))
+    def _eligible_release(item: Dict, *, include_beta: bool) -> bool:
+        return bool(not item.get("draft") and companion_release_allowed(
+            str(item.get("version") or ""), include_beta=include_beta, prerelease=bool(item.get("prerelease"))))
 
     @staticmethod
     def _download_bytes(
@@ -178,8 +193,10 @@ class CompanionUpdateService:
             if not self.enabled:
                 raise RuntimeError("Companion updates are available only in packaged builds")
             normalized = str(version or "").strip().removeprefix("v")
-            if not is_full_release_version(normalized):
-                raise ValueError("A full companion release (x.y.0) is required; install betas manually from GitHub")
+            if companion_release_key(normalized) is None:
+                raise ValueError("Unsupported Companion release version")
+            if not companion_release_allowed(normalized, include_beta=self.include_beta):
+                raise ValueError("Enable Include beta versions to download a beta Companion release")
             cached = self._cached_receipt(normalized)
             if cached:
                 return {
@@ -188,9 +205,11 @@ class CompanionUpdateService:
                     "sha256": cached["sha256"],
                     "filename": INSTALLER_NAME,
                 }
-            releases = self.release_manager.check("companion", channel="stable", force=True)
+            include_beta = self.include_beta
+            releases = self.release_manager.check("companion", channel="prerelease" if include_beta else "stable", force=True)
             release = next(
-                (item for item in releases if self._full_release(item) and str(item.get("version") or "").removeprefix("v") == normalized),
+                (item for item in releases if self._eligible_release(item, include_beta=self.include_beta)
+                 and str(item.get("version") or "").removeprefix("v") == normalized),
                 None,
             )
             if release is None:
@@ -222,7 +241,7 @@ class CompanionUpdateService:
                 "sha256": calculated,
                 "path": str(destination.resolve()),
                 "releaseUrl": release.get("html_url"),
-                "releaseChannel": "full",
+                "releaseChannel": "beta" if companion_release_key(normalized, prerelease=bool(release.get("prerelease")))[-1] == 0 else "full",
             }
             AssetStore._atomic_json(destination_dir / "update.json", receipt)
             return {

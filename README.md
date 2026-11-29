@@ -466,7 +466,7 @@ location. Its shortcut page enables a Start Menu shortcut by default and offers
 an unchecked desktop-shortcut option. The installed application retains its own
 `requireAdministrator` manifest.
 
-Packaged builds check this repository's full GitHub Releases (`x.y.0`) at dashboard
+Packaged builds check this repository's full GitHub Releases (`x.y.0`) by default at dashboard
 startup and once per day. You can also open **Settings → Updates** and
 select **Check for updates** to bypass the cached result immediately. When a newer semantic version is available, Companion
 offers to download `LosslessCompanion-Setup-x64.exe`, requires the matching
@@ -475,9 +475,13 @@ and then waits for explicit confirmation before launching it unless automatic
 installation is enabled. Source and simulation runs never download or launch
 production Companion updates. The checksum guards
 against corruption and mismatched assets. New full releases sign the application,
-installer and uninstaller with the configured Authenticode certificate. Beta
-releases (tags `vx.y.1-beta`, `vx.y.2-beta`, ...), GitHub prereleases and cached beta installers
-never trigger in-app updates. Betas remain available for manual installation.
+installer and uninstaller with the configured Authenticode certificate.
+**Include beta versions**, below **Automatically install updates**, is off by
+default. Enabling it includes Companion betas (tags `vx.y.1-beta`, `vx.y.2-beta`,
+...) in update checks and permits their verified installation. With automatic
+installation enabled too, newer betas install during the same idle windows as
+full releases. Turning it off blocks cached beta installers and never downgrades
+an installed beta. Add-on release-channel selections are independent.
 
 **Notify me about Companion and add-on updates** is enabled by default.
 **Automatically install updates** is opt-in and takes priority over update
@@ -583,7 +587,8 @@ installer is used only with `--extract` inside the build folder.
 After those checks pass, the workflow advances `main` without force and publishes
 the next patch-only Companion beta. It attaches the installer and checksum,
 plus `LSAddonManager-Companion.zip` and its checksum. These scheduled releases
-are GitHub prereleases, never latest, and do not trigger Companion self-updates.
+are GitHub prereleases, never latest, and are offered by Companion only when
+**Include beta versions** is enabled.
 A failed patch, build, test, checksum,
 or concurrent change to `main` prevents publication; uploaded files remain in a
 draft until promotion succeeds. Interrupted publication can be retried without

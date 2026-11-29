@@ -13,7 +13,7 @@ from companion.services.self_update import (
     INSTALLER_NAME,
     CompanionUpdateService,
 )
-from companion.version import stable_version_tuple
+from companion.version import stable_version_tuple, companion_release_key, companion_release_allowed
 
 
 class FakeResponse:
@@ -86,6 +86,72 @@ class CompanionUpdateServiceTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         service.download(version)
                     download.assert_not_called()
+
+    def test_beta_opt_in_uses_prerelease_feed_and_preserves_numeric_order(self):
+        releases = [self.release("v2.0.9-beta"), self.release("v2.0.10-beta"),
+                    self.release("v2.0.0"), dict(self.release("v3.0.0"), draft=True),
+                    dict(self.release("v3.0.1-rc"), prerelease=True)]
+        manager = Mock()
+        manager.check.return_value = releases
+        preference = {"beta": True}
+        with tempfile.TemporaryDirectory() as directory, patch(
+                "companion.services.self_update.current_version", return_value="2.0.8"):
+            service = CompanionUpdateService(manager, Path(directory), enabled=True,
+                                              include_beta=lambda: preference["beta"])
+            status = service.check()
+            self.assertEqual(status["latestVersion"], "2.0.10-beta")
+            self.assertTrue(status["updateAvailable"])
+            self.assertTrue(status["prerelease"])
+            self.assertEqual(status["releaseChannel"], "beta")
+            manager.check.assert_called_with("companion", channel="prerelease", force=False)
+            preference["beta"] = False
+            status = service.check()
+            self.assertEqual(status["latestVersion"], "2.0.0")
+            self.assertFalse(status["updateAvailable"], "Opting out must not downgrade an installed beta")
+            manager.check.assert_called_with("companion", channel="stable", force=False)
+
+    def test_numeric_beta_build_and_suffixed_tag_compare_as_same_version(self):
+        self.assertEqual(companion_release_key("2.0.10"), companion_release_key("v2.0.10-beta"))
+        for installed, latest, available in (("2.0.10", "v2.0.10-beta", False),
+                                              ("2.0.10-beta", "v2.1.0", True),
+                                              ("2.1.0-beta", "v2.1.0", True)):
+            with self.subTest(installed=installed, latest=latest), tempfile.TemporaryDirectory() as directory, patch(
+                    "companion.services.self_update.current_version", return_value=installed):
+                service = CompanionUpdateService(SimpleNamespace(check=lambda *a, **k: [self.release(latest)]),
+                                                  Path(directory), enabled=True, include_beta=lambda: True)
+                self.assertEqual(service.check()["updateAvailable"], available)
+        for version in ("2.0.1-rc", "2.0.1-beta/../bad", "../2.0.0", "2.0.0-dev"):
+            self.assertFalse(companion_release_allowed(version, include_beta=True))
+
+    def test_opted_in_beta_download_verifies_checksum_and_opt_out_blocks_cached_install(self):
+        payload = b"verified beta installer"
+        digest = hashlib.sha256(payload).hexdigest()
+        release = dict(self.release("v2.0.1-beta"), prerelease=True)
+        manager = Mock()
+        manager.check.return_value = [release]
+        preference = {"beta": True}
+
+        def download(asset, **_kwargs):
+            return f"{digest}  {INSTALLER_NAME}".encode() if asset["name"] == CHECKSUM_NAME else payload
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = CompanionUpdateService(manager, Path(directory), enabled=True,
+                                              include_beta=lambda: preference["beta"])
+            with patch.object(service, "_download_bytes", side_effect=download):
+                result = service.download("2.0.1-beta")
+            self.assertEqual(result["sha256"], digest)
+            manager.check.assert_called_once_with("companion", channel="prerelease", force=True)
+            self.assertEqual(service._verified_installer("2.0.1-beta")[1]["releaseChannel"], "beta")
+            with patch("companion.services.self_update.ctypes.windll.shell32.ShellExecuteW", return_value=42) as launch:
+                service.launch_installer("2.0.1-beta", automatic=True)
+                launch.assert_called_once()
+                preference["beta"] = False
+                with self.assertRaises(UnsafeAssetError):
+                    service.launch_installer("2.0.1-beta", automatic=True)
+                launch.assert_called_once()
+            with self.assertRaises(ValueError):
+                service.download("2.0.1-beta")
+            self.assertIsNone(service._cached_receipt("2.0.1-beta"))
 
     def test_download_verifies_checksum_and_launch_rechecks_file(self):
         installer = b"verified installer payload"

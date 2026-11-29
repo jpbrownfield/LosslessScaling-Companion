@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 from .addon_host import addon_version_key
-from ..version import is_full_release_version
+from ..version import companion_release_allowed
 
 logger = logging.getLogger("LSCompanion.AutoUpdates")
 AUTOMATIC_ADDONS = frozenset({"ls-addon-manager", "reshade", "special-k"})
@@ -54,7 +54,9 @@ class AutomaticUpdates:
         companion = server.companion_update_status or {}
         jobs = [(item["provider"], str(item["latestVersion"])) for item in addons]
         if (companion.get("updateAvailable") and companion.get("supported")
-                and is_full_release_version(companion.get("latestVersion")) and not companion.get("prerelease")
+                and companion_release_allowed(companion.get("latestVersion"),
+                                              include_beta=server.config.include_beta_versions,
+                                              prerelease=bool(companion.get("prerelease")))
                 and server.companion_updater.automatic_retry_allowed(str(companion['latestVersion']))):
             jobs.append(("companion", str(companion["latestVersion"])))
         jobs = [job for job in jobs if self.retry_after.get(job, 0) <= now]
@@ -84,6 +86,10 @@ class AutomaticUpdates:
             for provider, version in jobs:
                 if not server.config.automatically_install_updates:
                     break
+                if provider == "companion" and not companion_release_allowed(
+                        version, include_beta=server.config.include_beta_versions,
+                        prerelease=bool(companion.get("prerelease"))):
+                    continue
                 # Back off failures, including across the rest of this batch.
                 self.retry_after[(provider, version)] = time.monotonic() + self.RETRY_SECONDS
                 client.error = None

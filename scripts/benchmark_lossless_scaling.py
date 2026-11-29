@@ -447,6 +447,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             from companion.services.single_gpu_benchmark import SingleGpuSetup
             single_gpu_setup = SingleGpuSetup(manager, automation, watcher, args.single_gpu_name, run_dir)
             report["single_gpu_request"] = {"requested": args.single_gpu_name, "selected": single_gpu_setup.gpu,
+                                            "adapter_display": single_gpu_setup.adapter_display,
                                             "profile": single_gpu_setup.profile.model_dump(mode="json")}
         workload_command = [str(benchmark_exe)]
         if bundled_workload:
@@ -463,6 +464,8 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
         if single_gpu_setup:
             workload_command.extend(("--adapter-name", single_gpu_setup.gpu["name"],
                                      "--adapter-report", str(run_dir / "source-adapter.json")))
+            if single_gpu_setup.adapter_display:
+                workload_command.extend(("--adapter-display", single_gpu_setup.adapter_display))
         workload_command.extend(args.benchmark_arg)
         report["workload_command"] = workload_command
         workload_stdout = (run_dir / "workload-stdout.log").open("wb")

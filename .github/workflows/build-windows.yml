@@ -148,6 +148,7 @@ jobs:
             /Fo:build/native/ls_benchmark.obj /Fe:build/native/LSBenchmark.exe `
             benchmark_app/ls_benchmark.cpp `
             d3d11.lib dxgi.lib d3dcompiler.lib user32.lib shell32.lib
+          if ($LASTEXITCODE -ne 0) { throw "Bundled GPU benchmark build failed" }
           if (-not (Test-Path -LiteralPath build/native/LSBenchmark.exe)) {
             throw "Bundled GPU benchmark was not produced"
           }
@@ -158,6 +159,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Benchmark startup fixture build failed" }
           python scripts/test_benchmark_startup.py --benchmark build/native/LSBenchmark.exe --warp-fixture build/native/LSCBenchmarkStartupFixture.exe
           if ($LASTEXITCODE -ne 0) { throw "Native benchmark startup checks failed" }
+          cl /nologo /std:c++17 /O2 /EHsc /MT /DUNICODE /D_UNICODE `
+            /Fo:build/native/benchmark_adapter_test.obj /Fe:build/native/LSCBenchmarkAdapterTest.exe `
+            benchmark_app/adapter_selection_test.cpp
+          if ($LASTEXITCODE -ne 0) { throw "Benchmark adapter identity test build failed" }
+          ./build/native/LSCBenchmarkAdapterTest.exe
+          if ($LASTEXITCODE -ne 0) { throw "Benchmark adapter identity tests failed" }
 
       - name: Build adapter reporter
         shell: pwsh

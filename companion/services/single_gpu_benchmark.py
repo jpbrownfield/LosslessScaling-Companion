@@ -42,7 +42,15 @@ class SingleGpuSetup:
     def __init__(self, manager, automation, watcher, requested, directory):
         self.manager, self.automation, self.watcher = manager, automation, watcher
         self.directory = Path(directory)
-        self.gpu = select_gpu(automation.gpu_router.detect(), requested)
+        inventory = automation.gpu_router.detect()
+        self.gpu = select_gpu(inventory, requested)
+        # GDI identifies the physical card's active displays even when DXGI
+        # exposes several same-name ghost adapters with different LUIDs.
+        displays = [item for item in inventory.get("displays", [])
+                    if str(item.get("gpuDeviceId") or "").casefold() == self.gpu["deviceId"].casefold()
+                    and item.get("deviceName")]
+        displays.sort(key=lambda item: not item.get("primary", False))
+        self.adapter_display = displays[0]["deviceName"] if displays else None
         default = next((p for p in manager.config.profiles if p.is_default), None)
         self.previous = manager.get_profile_by_id(manager.config.active_profile_id) or default
         self.profile = Profile(id=f"rtss-acceptance-{uuid.uuid4().hex}", name="Temporary single-GPU RTSS acceptance",

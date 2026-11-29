@@ -35,6 +35,8 @@ def check(benchmark: Path, fixture: Path) -> None:
             root = Path(directory)
             for label, executable, extra, expected in (
                 ("missing-adapter", benchmark, ["--adapter-name", "LSC missing adapter " + uuid.uuid4().hex], 11),
+                ("missing-display", benchmark, ["--adapter-name", "LSC missing adapter",
+                                                "--adapter-display", r"\\.\DISPLAY-LSC-MISSING"], 15),
                 ("warp-ready", fixture, [], 0),
             ):
                 receipt, adapter = root / (label + ".json"), root / (label + "-adapter.json")
@@ -60,8 +62,13 @@ def check(benchmark: Path, fixture: Path) -> None:
                 assert code == expected, (label, code, data, (root / (label + ".log")).read_text(errors="replace"))
                 assert data.get("exitCode") == expected, (label, data)
                 if expected:
-                    assert data.get("status") == "failed" and data.get("stage") == "select_adapter", data
-                    assert data.get("hresult") == "0x887A0002", data
+                    stage = "resolve_adapter_display" if expected == 15 else "select_adapter"
+                    assert data.get("status") == "failed" and data.get("stage") == stage, data
+                    if expected == 11:
+                        assert data.get("hresult") == "0x887A0002", data
+                        assert isinstance(data.get("adapterCandidates"), list), data
+                    else:
+                        assert data.get("requestedDisplay") == r"\\.\DISPLAY-LSC-MISSING", data
                     assert not adapter.exists(), "Explicit adapter failure silently fell back"
                 else:
                     assert data.get("status") == "ready" and data.get("visible") is True, data

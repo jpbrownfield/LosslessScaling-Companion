@@ -160,7 +160,8 @@ class CompanionWebSocketServer:
         self.last_diagnostics_result: Optional[Dict] = None
         self._last_diagnostics_archive: Optional[Path] = None
         self.companion_updater = CompanionUpdateService(
-            self.release_manager, self.profile_manager.config_dir
+            self.release_manager, self.profile_manager.config_dir,
+            include_beta=lambda: self.config.include_beta_versions,
         )
         self.companion_update_status: Optional[Dict] = None
         self.companion_update_lock = asyncio.Lock()
@@ -1232,7 +1233,8 @@ class CompanionWebSocketServer:
                     raise ValueError("Overlay shortcuts must differ from the ReShade menu hotkey")
                 notify_updates = msg.get("notifyOnUpdates", self.config.notify_on_updates)
                 automatic_updates = msg.get("automaticallyInstallUpdates", self.config.automatically_install_updates)
-                if type(notify_updates) is not bool or type(automatic_updates) is not bool:
+                include_beta = msg.get("includeBetaVersions", self.config.include_beta_versions)
+                if any(type(value) is not bool for value in (notify_updates, automatic_updates, include_beta)):
                     raise ValueError("Update preferences must be checkboxes")
                 run_at_startup = bool(msg.get("runAtStartup", False))
                 previous_addon_manager_enabled = self.config.addon_manager_enabled
@@ -1416,6 +1418,9 @@ class CompanionWebSocketServer:
                 self.config.run_at_startup = run_at_startup
                 self.config.notify_on_updates = notify_updates
                 self.config.automatically_install_updates = automatic_updates
+                if self.config.include_beta_versions != include_beta:
+                    self.companion_update_status = None
+                self.config.include_beta_versions = include_beta
                 self._next_update_check = 0.0
                 self.config.addon_manager_enabled = requested_addon_manager_enabled
                 self.config.sunshine_match_encoder_gpu = match_encoder_gpu
@@ -3210,6 +3215,7 @@ class CompanionWebSocketServer:
             "smartAutoScaleEnabled": self.config.disable_native_auto_scale,
             "notifyOnUpdates": self.config.notify_on_updates,
             "automaticallyInstallUpdates": self.config.automatically_install_updates,
+            "includeBetaVersions": self.config.include_beta_versions,
             "snapNearFullscreenWindowsToMonitor": (
                 self.config.snap_near_fullscreen_windows_to_monitor
             ),

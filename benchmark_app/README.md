@@ -15,10 +15,16 @@ cl /nologo /std:c++17 /O2 /EHsc /DUNICODE /D_UNICODE `
 ```
 
 Options: `--width`, `--height`, `--shader-load`, `--duration`, `--event-log`,
-`--vsync`, `--adapter-name` (exact DXGI name), `--adapter-report` (JSON path),
+`--vsync`, `--adapter-name` (exact DXGI name), `--adapter-display` (active Windows
+display name), `--adapter-report` (JSON path),
 and `--startup-report` (JSON path).
-An explicit adapter request must match exactly one hardware adapter; it fails
-instead of falling back. The report contains the actual device name and LUID.
+An explicit adapter request must identify one hardware adapter LUID; it fails
+instead of falling back. The single-GPU runner supplies the selected card's
+active Windows display, which resolves through QueryDisplayConfig to its adapter
+LUID. This disambiguates same-name DXGI ghost entries. Repeated entries for one
+LUID are deduplicated; multiple distinct LUIDs without a display remain ambiguous.
+The report contains the actual device name and LUID. Startup evidence also lists
+DXGI candidates and the resolved display LUID, including selection failures.
 Startup reports record the current initialization stage, failure exit code and
 HRESULT, or readiness and window visibility. The runner captures stdout/stderr,
 detects early process exits, requests a visible window and uses the normal system

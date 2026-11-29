@@ -756,6 +756,8 @@
               <h3>Updates</h3>
               <div class="form-group checkbox-group"><input id="notifyOnUpdates" type="checkbox" checked><label for="notifyOnUpdates">Notify me about Companion and add-on updates</label></div>
               <div class="form-group checkbox-group"><input id="automaticallyInstallUpdates" type="checkbox"><label for="automaticallyInstallUpdates">Automatically install updates</label></div>
+              <div class="form-group checkbox-group"><input id="includeBetaVersions" type="checkbox"><label for="includeBetaVersions">Include beta versions</label></div>
+              <p class="item-sub" style="white-space:normal">Include beta releases of LS Companion in update checks and automatic installation.</p>
               <p id="updatePreferenceHelp" class="item-sub" style="white-space:normal;margin-bottom:18px">Automatic installation takes priority over notifications. Updates wait until scaling, profile editing, and tests are idle; Companion restarts after updating.</p>
               <aside id="companionUpdateNotice" class="update-notice" role="status" hidden>
                 <div><strong>LS Companion update available</strong><p id="companionUpdateText"></p></div>
@@ -2201,6 +2203,7 @@
       if (!controlSettings) return;
       document.getElementById('notifyOnUpdates').checked = controlSettings.notifyOnUpdates !== false;
       document.getElementById('automaticallyInstallUpdates').checked = !!controlSettings.automaticallyInstallUpdates;
+      document.getElementById('includeBetaVersions').checked = !!controlSettings.includeBetaVersions;
       renderUpdatePreferences();
       // Visual state is authoritative: never overwrite the control the user
       // is interacting with, even if a background push slips through.
@@ -4849,6 +4852,7 @@
           type: 'SAVE_GENERAL_SETTINGS',
           notifyOnUpdates: document.getElementById('notifyOnUpdates').checked,
           automaticallyInstallUpdates: document.getElementById('automaticallyInstallUpdates').checked,
+          includeBetaVersions: document.getElementById('includeBetaVersions').checked,
           runAtStartup: document.getElementById('runAtStartup').checked,
           // Individual profiles choose Auto-Scale; keep the automation service available.
           smartAutoScaleEnabled: true,
@@ -5015,10 +5019,11 @@
       'minimizeOtherWindowsOnScale', 'restoreGameCursorOnFocus', 'processLassoPerformanceModeScaling',
       'rtssFrameLimitingEnabled', 'rtssDefaultLimitMode'
     ].forEach(id => document.getElementById(id).addEventListener('change', () => scheduleGeneralSettingsSave()));
-    ['notifyOnUpdates', 'automaticallyInstallUpdates'].forEach(id => {
+    ['notifyOnUpdates', 'automaticallyInstallUpdates', 'includeBetaVersions'].forEach(id => {
       document.getElementById(id).addEventListener('change', () => {
         controlSettings = {...controlSettings, notifyOnUpdates: document.getElementById('notifyOnUpdates').checked,
-          automaticallyInstallUpdates: document.getElementById('automaticallyInstallUpdates').checked};
+          automaticallyInstallUpdates: document.getElementById('automaticallyInstallUpdates').checked,
+          includeBetaVersions: document.getElementById('includeBetaVersions').checked};
         renderUpdatePreferences();
         scheduleGeneralSettingsSave();
       });

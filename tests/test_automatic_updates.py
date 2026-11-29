@@ -29,6 +29,7 @@ class AutomaticUpdateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_automatic_updates_are_opt_in_and_notification_setting_does_not_gate_them(self):
         self.assertFalse(AppConfig().automatically_install_updates)
+        self.assertFalse(AppConfig().include_beta_versions)
         self.server._process_message = AsyncMock()
         self.manager.config.automatically_install_updates = False
         await self.server.automatic_updates.run_pending()
@@ -61,18 +62,21 @@ class AutomaticUpdateTests(unittest.IsolatedAsyncioTestCase):
         self.server._control_settings_payload = Mock(side_effect=lambda: {
             'notifyOnUpdates': self.manager.config.notify_on_updates,
             'automaticallyInstallUpdates': self.manager.config.automatically_install_updates,
+            'includeBetaVersions': self.manager.config.include_beta_versions,
         })
         client = Mock(send=AsyncMock())
         self.server.client_authority[client] = 'dashboard'
         profiles_before = [(profile.id, profile.auto_scale) for profile in self.manager.config.profiles]
         await self.server.process_message(client, json.dumps({'type':'SAVE_GENERAL_SETTINGS',
-            'notifyOnUpdates':True, 'automaticallyInstallUpdates':True}))
+            'notifyOnUpdates':True, 'automaticallyInstallUpdates':True, 'includeBetaVersions':True}))
         messages = [json.loads(call.args[0]) for call in client.send.call_args_list]
         self.assertFalse(any(item['type'] == 'ERROR' for item in messages), messages)
         self.assertTrue(self.manager.config.notify_on_updates)
         self.assertTrue(self.manager.config.automatically_install_updates)
         reloaded = ProfileManager(self.manager.config_dir)
         self.assertTrue(reloaded.config.automatically_install_updates)
+        self.assertTrue(reloaded.config.include_beta_versions)
+        self.assertTrue(self.server.companion_updater.include_beta)
         self.assertEqual([(profile.id, profile.auto_scale) for profile in self.manager.config.profiles], profiles_before)
 
     async def test_locked_update_rejects_edits_from_other_clients_and_unlocks_on_failure(self):
@@ -253,6 +257,30 @@ class AutomaticUpdateTests(unittest.IsolatedAsyncioTestCase):
             await self.server.automatic_updates.run_pending()
         self.server._process_message.assert_not_awaited()
         self.assertFalse(self.server.state.update_in_progress)
+
+    async def test_beta_status_is_queued_only_with_both_update_preferences_enabled(self):
+        self.server.addon_update_status = {"updates": []}
+        self.server.companion_update_status = {"supported": True, "updateAvailable": True,
+                                               "latestVersion": "2.0.15-beta", "prerelease": True}
+        self.server._process_message = AsyncMock()
+        self.manager.config.include_beta_versions = True
+        self.manager.config.automatically_install_updates = False
+        await self.server.automatic_updates.run_pending()
+        self.server._process_message.assert_not_awaited()
+        self.manager.config.automatically_install_updates = True
+        await self.server.automatic_updates.run_pending()
+        self.server._process_message.assert_awaited_once()
+        message = json.loads(self.server._process_message.call_args.args[1])
+        self.assertEqual(message["type"], "APPLY_COMPANION_UPDATE")
+        self.assertEqual(message["version"], "2.0.15-beta")
+
+    async def test_non_boolean_beta_preference_is_rejected_without_changing_update_channel(self):
+        client = Mock(send=AsyncMock())
+        self.server.client_authority[client] = "dashboard"
+        await self.server.process_message(client, json.dumps({"type": "SAVE_GENERAL_SETTINGS", "includeBetaVersions": "false"}))
+        self.assertFalse(self.manager.config.include_beta_versions)
+        messages = [json.loads(call.args[0]) for call in client.send.call_args_list]
+        self.assertTrue(any(item["type"] == "ERROR" for item in messages))
 
     async def test_companion_handoff_is_silent_and_remains_locked_until_shutdown(self):
         self.server.addon_update_status = {"updates": []}

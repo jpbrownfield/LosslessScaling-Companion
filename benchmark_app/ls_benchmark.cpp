@@ -13,6 +13,8 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
+#include "adapter_selection.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -28,10 +30,15 @@ struct Options {
     std::wstring event_log;
     std::wstring adapter_name, adapter_report;
     std::wstring startup_report;
+    std::wstring adapter_display;
 };
 
 Options g_options;
 bool g_running = true;
+std::vector<DXGI_ADAPTER_DESC1> g_adapter_candidates;
+benchmark::AdapterChoice g_adapter_choice;
+LUID g_display_luid{};
+bool g_has_display_luid = false;
 unsigned g_flash_index = 0;
 ULONGLONG g_flash_until = 0;
 
@@ -59,6 +66,7 @@ Options parse_options() {
         else if (arg == L"--event-log") result.event_log = argument_value(argc, argv, i);
         else if (arg == L"--adapter-name") result.adapter_name = argument_value(argc, argv, i);
         else if (arg == L"--adapter-report") result.adapter_report = argument_value(argc, argv, i);
+        else if (arg == L"--adapter-display") result.adapter_display = argument_value(argc, argv, i);
         else if (arg == L"--startup-report") result.startup_report = argument_value(argc, argv, i);
         else if (arg == L"--vsync") result.vsync = true;
     }
@@ -150,6 +158,57 @@ struct Constants {
     float flash_phase;
 };
 
+std::string json_string(const wchar_t* text) {
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    std::vector<char> bytes(size > 0 ? size : 1, 0);
+    if (size > 0) WideCharToMultiByte(CP_UTF8, 0, text, -1, bytes.data(), size, nullptr, nullptr);
+    std::string escaped = "\"";
+    for (unsigned char c : std::string(bytes.data())) {
+        if (c == '"' || c == '\\') escaped += '\\';
+        if (c < 32) { char code[8]{}; snprintf(code, sizeof code, "\\u%04x", c); escaped += code; }
+        else escaped += char(c);
+    }
+    return escaped + '"';
+}
+
+std::string luid_string(const LUID& luid) {
+    char text[32]{};
+    snprintf(text, sizeof text, "%08X:%08X", unsigned(luid.HighPart), unsigned(luid.LowPart));
+    return text;
+}
+
+LONG display_adapter_luid(const std::wstring& display, LUID& result) {
+    // Active display paths identify the real display-owning adapter, rather
+    // than choosing one of several same-name DXGI ghosts by numeric index.
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        UINT32 path_count = 0, mode_count = 0;
+        LONG error = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count);
+        if (error != ERROR_SUCCESS) return error;
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
+        error = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(),
+                                   &mode_count, modes.data(), nullptr);
+        if (error == ERROR_INSUFFICIENT_BUFFER) continue;
+        if (error != ERROR_SUCCESS) return error;
+        bool found = false;
+        for (UINT32 index = 0; index < path_count; ++index) {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+            source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            source.header.size = sizeof(source);
+            source.header.adapterId = paths[index].sourceInfo.adapterId;
+            source.header.id = paths[index].sourceInfo.id;
+            error = DisplayConfigGetDeviceInfo(&source.header);
+            if (error != ERROR_SUCCESS) return error;
+            if (_wcsicmp(source.viewGdiDeviceName, display.c_str())) continue;
+            if (found && !benchmark::same_luid(result, source.header.adapterId)) return ERROR_DUP_NAME;
+            result = source.header.adapterId;
+            found = true;
+        }
+        return found ? ERROR_SUCCESS : ERROR_NOT_FOUND;
+    }
+    return ERROR_RETRY;
+}
+
 bool write_adapter_report(ID3D11Device* device) {
     if(g_options.adapter_report.empty())return true;
     IDXGIDevice* dxgi=nullptr;IDXGIAdapter* adapter=nullptr;DXGI_ADAPTER_DESC desc{};
@@ -157,17 +216,9 @@ bool write_adapter_report(ID3D11Device* device) {
     if(SUCCEEDED(hr))hr=dxgi->GetAdapter(&adapter);
     if(SUCCEEDED(hr))hr=adapter->GetDesc(&desc);
     release(adapter);release(dxgi);if(FAILED(hr))return false;
-    char name[512]{},luid[32]{};
-    WideCharToMultiByte(CP_UTF8,0,desc.Description,-1,name,sizeof name,nullptr,nullptr);
-    snprintf(luid,sizeof luid,"%08X:%08X",unsigned(desc.AdapterLuid.HighPart),unsigned(desc.AdapterLuid.LowPart));
-    std::string escaped;
-    for(unsigned char c:std::string(name)) {
-        if(c=='"'||c=='\\')escaped+='\\';
-        if(c<32){char code[8]{};snprintf(code,sizeof code,"\\u%04x",c);escaped+=code;}
-        else escaped+=char(c);
-    }
     std::ofstream stream(std::filesystem::path(g_options.adapter_report),std::ios::trunc);
-    stream<<"{\"version\":1,\"adapter\":\""<<escaped<<"\",\"adapterLuid\":\""<<luid<<"\"}\n";
+    stream<<"{\"version\":1,\"adapter\":"<<json_string(desc.Description)
+          <<",\"adapterLuid\":\""<<luid_string(desc.AdapterLuid)<<"\"}\n";
     return bool(stream);
 }
 
@@ -183,7 +234,22 @@ void startup_status(const char* stage, int code = -1, HRESULT error = S_OK, HWND
            << "\",\"pid\":" << GetCurrentProcessId() << ",\"exitCode\":";
     if (code < 0) stream << "null"; else stream << code;
     stream << ",\"hresult\":\"" << hex << "\",\"hwnd\":" << reinterpret_cast<UINT_PTR>(window)
-           << ",\"visible\":" << (window && IsWindowVisible(window) ? "true" : "false") << "}\n";
+           << ",\"visible\":" << (window && IsWindowVisible(window) ? "true" : "false")
+           << ",\"requestedAdapter\":" << json_string(g_options.adapter_name.c_str())
+           << ",\"requestedDisplay\":" << json_string(g_options.adapter_display.c_str())
+           << ",\"matchingAdapterEntries\":" << g_adapter_choice.matches
+           << ",\"ambiguousAdapter\":" << (g_adapter_choice.ambiguous ? "true" : "false")
+           << ",\"displayLuid\":";
+    if (g_has_display_luid) stream << '"' << luid_string(g_display_luid) << '"'; else stream << "null";
+    stream << ",\"adapterCandidates\":[";
+    for (size_t index = 0; index < g_adapter_candidates.size(); ++index) {
+        const auto& desc = g_adapter_candidates[index];
+        if (index) stream << ',';
+        stream << "{\"description\":" << json_string(desc.Description)
+               << ",\"adapterLuid\":\"" << luid_string(desc.AdapterLuid)
+               << "\",\"software\":" << (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE ? "true" : "false") << '}';
+    }
+    stream << "]}\n";
 }
 
 int startup_failure(const char* stage, int code, HRESULT error = E_FAIL, HWND window = nullptr) {
@@ -230,22 +296,42 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     D3D_FEATURE_LEVEL feature_level{};
     const D3D_FEATURE_LEVEL requested[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
     IDXGIAdapter1* selected_adapter=nullptr;
-    if(!g_options.adapter_name.empty()) {
+    if(!g_options.adapter_name.empty() || !g_options.adapter_display.empty()) {
+        if (g_options.adapter_name.empty()) return startup_failure("select_adapter", 11, E_INVALIDARG, hwnd);
+        if (!g_options.adapter_display.empty()) {
+            const LONG display_error = display_adapter_luid(g_options.adapter_display, g_display_luid);
+            if (display_error != ERROR_SUCCESS)
+                return startup_failure("resolve_adapter_display", 15, HRESULT_FROM_WIN32(display_error), hwnd);
+            g_has_display_luid = true;
+        }
         IDXGIFactory1* factory=nullptr;
         const HRESULT factory_hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1),reinterpret_cast<void**>(&factory));
         if(FAILED(factory_hr))return startup_failure("create_dxgi_factory", 10, factory_hr, hwnd);
-        unsigned matches=0;
         for(UINT index=0;;++index) {
-            IDXGIAdapter1* candidate=nullptr;if(factory->EnumAdapters1(index,&candidate)!=S_OK)break;
-            DXGI_ADAPTER_DESC1 desc{};candidate->GetDesc1(&desc);
-            if(!(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)&&!_wcsicmp(desc.Description,g_options.adapter_name.c_str())) {
-                ++matches;release(selected_adapter);selected_adapter=candidate;candidate=nullptr;
+            IDXGIAdapter1* candidate=nullptr;
+            const HRESULT enum_hr = factory->EnumAdapters1(index,&candidate);
+            if (enum_hr == DXGI_ERROR_NOT_FOUND) break;
+            if (FAILED(enum_hr)) {
+                release(candidate); release(selected_adapter); release(factory);
+                return startup_failure("enumerate_adapters", 16, enum_hr, hwnd);
+            }
+            DXGI_ADAPTER_DESC1 desc{};
+            const HRESULT desc_hr = candidate->GetDesc1(&desc);
+            if (FAILED(desc_hr)) {
+                release(candidate); release(selected_adapter); release(factory);
+                return startup_failure("describe_adapter", 16, desc_hr, hwnd);
+            }
+            g_adapter_candidates.push_back(desc);
+            g_adapter_choice.consider(index, desc, g_options.adapter_name.c_str(),
+                                      g_has_display_luid ? &g_display_luid : nullptr);
+            if (g_adapter_choice.index == static_cast<int>(index)) {
+                selected_adapter=candidate;candidate=nullptr;
             }
             release(candidate);
         }
         release(factory);
         // An explicit request must never silently choose another adapter.
-        if(matches!=1){release(selected_adapter);return startup_failure("select_adapter", 11, DXGI_ERROR_NOT_FOUND, hwnd);}
+        if(!g_adapter_choice.valid()){release(selected_adapter);return startup_failure("select_adapter", 11, DXGI_ERROR_NOT_FOUND, hwnd);}
     }
     startup_status("create_device_and_swapchain", -1, S_OK, hwnd);
     HRESULT hr = D3D11CreateDeviceAndSwapChain(

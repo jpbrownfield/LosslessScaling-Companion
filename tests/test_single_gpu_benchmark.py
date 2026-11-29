@@ -36,7 +36,7 @@ class SingleGpuBenchmarkTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 verify_gpu_context(source, invalid, GPU["name"])
 
-    def setup_session(self, directory):
+    def setup_session(self, directory, inventory=None):
         settings = Path(directory) / "Settings.xml"
         settings.write_bytes(b"original private settings")
         default = Profile(id="default", name="Default", is_default=True,
@@ -44,7 +44,7 @@ class SingleGpuBenchmarkTests(unittest.TestCase):
         manager = Mock(config=AppConfig(profiles=[default], active_profile_id=default.id))
         manager.get_profile_by_id.return_value = default
         automation = Mock(state=AppState())
-        automation.gpu_router.detect.return_value = {"gpus": [GPU]}
+        automation.gpu_router.detect.return_value = inventory if inventory is not None else {"gpus": [GPU]}
         automation.lossless_settings.path = settings
         automation.lossless_settings.get_profile.return_value = {"Title": "Native"}
         watcher = Mock()
@@ -52,6 +52,22 @@ class SingleGpuBenchmarkTests(unittest.TestCase):
         with patch("companion.services.single_gpu_benchmark.assert_private_settings"):
             setup = SingleGpuSetup(manager, automation, watcher, "3090", directory)
         return setup, automation, watcher, settings, default
+
+    def test_source_display_belongs_to_selected_gpu_and_prefers_its_primary_display(self):
+        displays = [
+            {"gpuDeviceId": "pci-5050", "deviceName": r"\\.\DISPLAY1", "primary": True},
+            {"gpuDeviceId": "pci-3090", "deviceName": r"\\.\DISPLAY2"},
+            {"gpuDeviceId": "PCI-3090", "deviceName": r"\\.\DISPLAY3", "primary": True},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            setup, *_ = self.setup_session(directory, {"gpus": [GPU], "displays": displays})
+        self.assertEqual(setup.adapter_display, r"\\.\DISPLAY3")
+
+    def test_source_display_never_defaults_to_another_cards_display(self):
+        with tempfile.TemporaryDirectory() as directory:
+            setup, *_ = self.setup_session(directory, {"gpus": [GPU], "displays": [
+                {"gpuDeviceId": "pci-5050", "deviceName": r"\\.\DISPLAY1", "primary": True}]})
+        self.assertIsNone(setup.adapter_display)
 
     def test_temporary_setup_disables_nr_and_restores_xml_deployment_and_profile(self):
         with tempfile.TemporaryDirectory() as directory:
