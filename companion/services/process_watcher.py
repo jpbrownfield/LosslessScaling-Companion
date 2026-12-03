@@ -73,6 +73,7 @@ class ProcessWatcher:
         self.on_scaling_target_closed = on_scaling_target_closed
         self.on_lossless_scaling_started = on_lossless_scaling_started
         self.lossless_launch_generation = 0
+        self._lossless_lifecycle_lock = threading.RLock()
         self.lossless_settings = lossless_settings
         self.proxy_menu = proxy_menu or AddonManagerMenuController(state)
 
@@ -428,12 +429,15 @@ class ProcessWatcher:
             self.state.lossless_scaling_running = False
             return False
         configured_key = str(configured_path).casefold()
-        for p in psutil.process_iter(['name', 'exe']):
+        for p in psutil.process_iter():
             try:
-                process_path = p.info.get('exe')
+                # process_iter reuses Process objects across threads. Other
+                # enumerators can replace .info with a different set of attrs.
+                info = p.as_dict(attrs=['name', 'exe'])
+                process_path = info.get('exe')
                 if (
-                    p.info['name']
-                    and p.info['name'].casefold() == 'losslessscaling.exe'
+                    info.get('name')
+                    and info['name'].casefold() == 'losslessscaling.exe'
                     and process_path
                     and str(Path(process_path).resolve()).casefold() == configured_key
                 ):
@@ -444,8 +448,30 @@ class ProcessWatcher:
         self.state.lossless_scaling_running = False
         return False
 
+    def lossless_scaling_instance(self):
+        """Exact PID and birth time, including externally replaced instances."""
+        from .adapter_report import configured_process
+        return configured_process(self.profile_manager.config.lossless_scaling_exe_path)
+
+    def scaling_output_present(self) -> bool:
+        from .ls_inspector import LosslessScalingInspector
+        return LosslessScalingInspector.detect_lossless_scaling_overlay_window(
+            self.profile_manager.config.lossless_scaling_exe_path)[0]
+
+    @staticmethod
+    def window_identity_valid(pid: int, hwnd: int) -> bool:
+        owner = wintypes.DWORD()
+        if not hwnd or not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd):
+            return False
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        return owner.value == pid
+
     def stop_lossless_scaling(self, timeout: float = 5.0) -> bool:
         """Stop the configured Lossless Scaling process before changing its DLL set."""
+        with self._lossless_lifecycle_lock:
+            return self._stop_lossless_scaling(timeout)
+
+    def _stop_lossless_scaling(self, timeout: float) -> bool:
         configured = self.profile_manager.config.lossless_scaling_exe_path
         if configured:
             from .managed_runtime import assert_managed_executable
@@ -455,13 +481,14 @@ class ProcessWatcher:
         except OSError:
             configured_key = ""
         processes = []
-        for process in psutil.process_iter(["name", "exe"]):
+        for process in psutil.process_iter():
             try:
-                process_path = process.info.get("exe")
+                info = process.as_dict(attrs=["name", "exe"])
+                process_path = info.get("exe")
                 if (
                     configured_key
-                    and process.info["name"]
-                    and process.info["name"].casefold() == "losslessscaling.exe"
+                    and info.get("name")
+                    and info["name"].casefold() == "losslessscaling.exe"
                     and process_path
                     and str(Path(process_path).resolve()).casefold() == configured_key
                 ):
@@ -513,6 +540,10 @@ class ProcessWatcher:
 
     def launch_lossless_scaling(self, *, force: bool = False) -> bool:
         """Launch Lossless Scaling hidden, optionally ignoring the auto-launch preference."""
+        with self._lossless_lifecycle_lock:
+            return self._launch_lossless_scaling(force=force)
+
+    def _launch_lossless_scaling(self, *, force: bool) -> bool:
         if self.check_is_lossless_scaling_running():
             return True
 

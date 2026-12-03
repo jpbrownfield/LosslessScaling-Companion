@@ -347,7 +347,7 @@ def prepare(source: Path):
     replace_once(dispatch, '#include "d3d11_hook.h"', '#include "d3d11_hook.h"\n#include "hdr_probe.h"')
     replace_once(dispatch, 'if (t_dispatching || !ctx || !IsLossless(ctx))',
                  'if (lsc::IsHdrProbeDispatch() || t_dispatching || !ctx || !IsLossless(ctx))')
-    for name in ("companion_bridge.h", "companion_bridge.cpp", "component_loader.h", "component_loader.cpp", "context_identity.h", "hdr_probe.h", "hdr_probe.cpp", "pacing_probe.h", "pacing_probe_test.cpp", "cursor_guard.h", "cursor_guard.cpp", "cursor_cache.h", "cursor_cache.cpp", "cursor_cache_contract.h", "cursor_test.cpp", "capture_trace.h", "capture_trace_test.cpp", "capture_observer.inc", "capture_observer_test.inc", "companion_real_frame.inc", "headless_smoke.cpp", "fake_engine.cpp", "routing_fixture.cpp", "routing_test.cpp", "panel_test.cpp"):
+    for name in ("companion_bridge.h", "companion_bridge.cpp", "component_loader.h", "component_loader.cpp", "context_identity.h", "hdr_probe.h", "hdr_probe.cpp", "pacing_probe.h", "pacing_probe_test.cpp", "presentation_binding_test.inc", "cursor_guard.h", "cursor_guard.cpp", "cursor_cache.h", "cursor_cache.cpp", "cursor_cache_contract.h", "cursor_test.cpp", "capture_trace.h", "capture_trace_test.cpp", "capture_observer.inc", "capture_observer_test.inc", "companion_real_frame.inc", "headless_smoke.cpp", "fake_engine.cpp", "routing_fixture.cpp", "routing_test.cpp", "panel_test.cpp"):
         shutil.copy2(overlay / name, manager / "src/core" / name)
     with (manager / "CMakeLists.txt").open("a", encoding="utf-8") as output:
         output.write('\n# Companion overlay: rendering sources and SDK are unchanged.\n'

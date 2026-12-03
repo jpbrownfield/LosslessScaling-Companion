@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import subprocess
 import threading
 import time
@@ -138,6 +139,8 @@ class AutomationController:
         self._pending_native_stop: Optional[tuple[float, int, Optional[int]]] = None
         self.sunshine_sessions = SunshineSessionMonitor()
         self.gloam_integration = GloamIntegration(profile_manager, state)
+        from .profile_preparation import ProfilePreparation
+        self.profile_preparation = ProfilePreparation(self)
         self._last_streaming_gpu_device_id: Optional[str] = None
 
     def observe_native_scaling_hotkey(self, pid: int, hwnd: Optional[int]) -> None:
@@ -187,7 +190,8 @@ class AutomationController:
         except Exception:
             self._scaling_display_device = None
 
-    def resolve_deployment_files(self, profile: Optional[Profile], *, target_hwnd: Optional[int] = None) -> List[Dict]:
+    def resolve_deployment_files(self, profile: Optional[Profile], *, target_hwnd: Optional[int] = None,
+                                 resolve_output_monitor: bool = True, provision_assets: bool = True) -> List[Dict]:
         """Resolve runtime binaries plus any selected managed ReShade assets."""
         self.capture_reshade_settings()
         packages = self.asset_store.list_packages()
@@ -239,7 +243,7 @@ class AutomationController:
             and profile.reshade.managed_profile_id
         ):
             monitor_id = None
-            if self.profile_manager.config.reshade_sdr_white.monitors:
+            if resolve_output_monitor and self.profile_manager.config.reshade_sdr_white.monitors:
                 hwnd = target_hwnd or self.state.scaling_target_hwnd or self.state.current_foreground_hwnd
                 try:
                     route = self._desired_gpu_route(profile, hwnd, refresh_selections=False)
@@ -252,7 +256,8 @@ class AutomationController:
                 except (OSError, ValueError, RuntimeError):
                     logger.warning("Could not identify the ReShade output monitor; using general SDR white", exc_info=True)
             files.extend(self.reshade_profiles.deployment_files(
-                profile.reshade.managed_profile_id, monitor_id=monitor_id))
+                profile.reshade.managed_profile_id, monitor_id=monitor_id,
+                **({} if provision_assets else {"provision": False})))
         return files
 
     @staticmethod
@@ -335,6 +340,7 @@ class AutomationController:
         park_runtime_on_stop: bool = True,
     ) -> bool:
         """Set scaling idempotently; return whether a hotkey was emitted."""
+        self.profile_preparation.cancel()
         if self.profile_manager.repair_session:
             self._set_control_status("error", "Repair saved settings and restart Companion before scaling")
             return False
@@ -1079,12 +1085,43 @@ class AutomationController:
         # Relaunch hidden so the next scale does not pay a cold start.
         def relaunch() -> None:
             try:
-                self.process_watcher.launch_lossless_scaling(force=True)
+                # Deployment, recovery and scaling all hold this lock. Do not
+                # launch an old profile halfway through the next operation.
+                with self._lock:
+                    if (self.state.is_scaling_active or self._scaling_confirmation_failed
+                            or self.state.update_in_progress or self.state.benchmark_mode_active
+                            or self.profile_manager.repair_session):
+                        return
+                    self.process_watcher.launch_lossless_scaling(force=True)
             except Exception:
                 logger.exception("Instant-stop relaunch of Lossless Scaling failed")
 
         threading.Thread(target=relaunch, daemon=True, name="LSInstantStopRelaunch").start()
         logger.info("Scaling stopped instantly for %s (Lossless Scaling closed)", reason)
+        return True
+
+    def _stop_ls_for_route_change(self, profile: Optional[Profile], reason: str) -> bool:
+        """A route change requires process exit, regardless of hotkey readiness."""
+        if self._scaling_confirmation_failed or self.process_watcher is None:
+            return False
+        self._set_control_status("pending", "Stopping Lossless Scaling to change its GPU/display route")
+        try:
+            stopped = self.process_watcher.stop_lossless_scaling()
+        except Exception:
+            logger.exception("Could not close Lossless Scaling for %s", reason)
+            stopped = False
+        if not stopped:
+            self._record_scaling_failure(False)
+            self._set_control_status("error", "Could not close Lossless Scaling for the GPU/display change; settings were preserved")
+            return False
+        self._reset_scaling_to_idle()
+        self.process_watcher.invalidate_foreground_cache()
+        try:
+            if self.profile_manager.config.addon_manager_enabled:
+                self.addon_configs.capture(profile, self.profile_manager.config.lossless_scaling_exe_path)
+        except Exception:
+            logger.exception("Route change continued without capturing live add-on settings")
+        logger.info("Lossless Scaling closed for %s; route changes can now be applied", reason)
         return True
 
     def scale_focused_after_delay(self, delay_seconds: float = 5.0) -> float:
@@ -1226,10 +1263,11 @@ class AutomationController:
         self.activate_profile(
             profile,
             target.exe_path,
-            force=True,
+            force=not self.profile_preparation.is_prepared(profile, target.pid, target.hwnd),
             target_pid=target.pid,
             target_hwnd=target.hwnd,
             suppress_auto_scale=True,
+            for_scaling=True,
         )
         return self.set_scaling(
             True,
@@ -1993,17 +2031,30 @@ class AutomationController:
         logger.info("LS startup readiness: waiting for %.1fs of continuous process uptime (timeout %.1fs)",
                     min_uptime_seconds, timeout)
         first_seen = None
+        identity = None
         interruptions = 0
         while time.monotonic() < deadline:
             try:
-                running = bool(
-                    self.process_watcher.check_is_lossless_scaling_running())
+                instance = self.process_watcher.lossless_scaling_instance()
+                exact = (isinstance(instance, tuple) and len(instance) == 2
+                         and type(instance[0]) is int and isinstance(instance[1], (int, float))
+                         and math.isfinite(instance[1]))
+                running = exact or (instance is not None and bool(
+                    self.process_watcher.check_is_lossless_scaling_running()))
             except Exception:
+                exact = False
+                instance = None
                 running = False
             if running:
-                if first_seen is None:
-                    first_seen = time.monotonic()
-                    logger.info("LS startup readiness: managed process detected")
+                if first_seen is None or (exact and instance != identity):
+                    if first_seen is not None:
+                        interruptions += 1
+                    identity = instance if exact else None
+                    # Credit time spent loading the engine/guard or warming in
+                    # the background. Keep subsequent elapsed time monotonic.
+                    age = max(0.0, min(min_uptime_seconds, time.time()-instance[1])) if exact else 0.0
+                    first_seen = time.monotonic()-age
+                    logger.info("LS startup readiness: managed process detected; already running %.2fs", age)
                 if time.monotonic() - first_seen >= max(0.0, min_uptime_seconds):
                     logger.info("LS startup readiness passed after %.2fs (%s process interruptions)",
                                 time.monotonic() - started, interruptions)
@@ -2013,6 +2064,7 @@ class AutomationController:
                     interruptions += 1
                     logger.warning("LS exited during startup readiness; restarting the stability timer")
                 first_seen = None
+                identity = None
             time.sleep(0.25)
         logger.error("LS initialization timed out after %.2fs: process detected=%s; interruptions=%s; clone=%s",
                      time.monotonic() - started, first_seen is not None, interruptions,
@@ -3072,12 +3124,7 @@ class AutomationController:
         logger.warning(
             "Correcting live route %s to %s for '%s' after the GPU map changed",
             active, wanted, getattr(profile, "name", None) or "Default")
-        if not self.set_scaling(
-                False, profile, reason=f"{reason}_route_correction",
-                force=True, park_runtime_on_stop=False):
-            logger.error("Could not stop scaling for the route correction")
-            return False
-        if not self.process_watcher.stop_lossless_scaling():
+        if not self._stop_ls_for_route_change(profile, f"{reason}_route_correction"):
             logger.error("Could not stop Lossless Scaling for the route correction")
             return False
         self._last_gpu_route_relaunch_at = time.monotonic()
@@ -3225,20 +3272,11 @@ class AutomationController:
                     route_key,
                 )
                 return False
-            if not self.set_scaling(
-                False,
-                profile,
-                reason="display_gpu_handoff",
-                force=True,
-                park_runtime_on_stop=False,
-            ):
-                return False
             was_running = bool(
                 self.process_watcher
                 and self.process_watcher.check_is_lossless_scaling_running()
             )
-            if was_running and not self.process_watcher.stop_lossless_scaling():
-                self._set_control_status("error", "Could not stop Lossless Scaling for GPU handoff")
+            if not self._stop_ls_for_route_change(profile, "display_gpu_handoff"):
                 return False
             try:
                 changed = not route_change or self.lossless_settings.update_gpu_route(
@@ -3317,10 +3355,16 @@ class AutomationController:
         suppress_auto_scale: bool = False,
         source: Optional[str] = None,
         for_scaling: bool = False,
-    ) -> None:
+        preparation_valid: Optional[Callable[[], bool]] = None,
+    ) -> Optional[bool]:
+        preparing = preparation_valid is not None
+        if not preparing and source != "process match":
+            self.profile_preparation.cancel()
         if self.profile_manager.repair_session:
             return
         with self._lock:
+            if preparing and not preparation_valid():
+                return
             if self.state.update_in_progress and not suppress_auto_scale:
                 return
             if source == "process match" and profile is not None:
@@ -3354,6 +3398,8 @@ class AutomationController:
                 # A different window can match the profile that is already
                 # active. Re-check its runtime monitor route without
                 # redeploying DLLs/manifests or re-running profile actions.
+                prepared_focus = (source == "process match" and
+                                  self.profile_preparation.is_prepared(profile, target_pid, None))
                 try:
                     gpu_route = self._desired_gpu_route(profile, target_hwnd)
                     route_change = self.lossless_settings.gpu_route_changes_required(
@@ -3367,6 +3413,9 @@ class AutomationController:
                 if not route_change:
                     if route_change is False:
                         self.state.current_gpu_route_key = self._gpu_route_key(gpu_route)
+                        if prepared_focus:
+                            self._trigger_profile_runtime_actions(profile, reshade_swapped=False,
+                                target_pid=target_pid, target_hwnd=target_hwnd, suppress_auto_scale=suppress_auto_scale)
                     return
                 gpu_route = self._defer_gpu_route_relaunch(profile, gpu_route)
                 if gpu_route is None:
@@ -3395,6 +3444,9 @@ class AutomationController:
                     if restart_lossless_scaling:
                         self._last_gpu_route_relaunch_at = time.monotonic()
                         self.process_watcher.launch_lossless_scaling(force=True)
+                if prepared_focus:
+                    self._trigger_profile_runtime_actions(profile, reshade_swapped=False,
+                        target_pid=target_pid, target_hwnd=target_hwnd, suppress_auto_scale=suppress_auto_scale)
                 return
 
             if not force and self.state.is_scaling_active and previous and not same_profile:
@@ -3410,7 +3462,8 @@ class AutomationController:
 
             try:
                 configured_exe = self.profile_manager.config.lossless_scaling_exe_path
-                deployment_files = self.resolve_deployment_files(profile, target_hwnd=target_hwnd)
+                deployment_files = self.resolve_deployment_files(profile, target_hwnd=target_hwnd,
+                    **({"provision_assets": False} if preparing else {}))
                 deployment_change = bool(
                     configured_exe
                     and self.deployment_manager.needs_change(
@@ -3431,6 +3484,8 @@ class AutomationController:
                 park_runtime = bool(
                     profile and runtime_providers and not self.state.is_scaling_active
                     and not will_auto_scale and not for_scaling
+                    and not preparing
+                    and not self.profile_preparation.is_prepared(profile, target_pid, target_hwnd)
                 )
                 runtime_state_change = bool(
                     park_runtime
@@ -3472,7 +3527,7 @@ class AutomationController:
                 ls_running = self.process_watcher.check_is_lossless_scaling_running()
                 live_needed = bool(
                     force or for_scaling
-                    or self.state.is_scaling_active or will_auto_scale
+                    or self.state.is_scaling_active or will_auto_scale or preparing
                 )
                 if (ls_running and not live_needed
                         and dll_deployment_change):
@@ -3501,6 +3556,8 @@ class AutomationController:
                     self.overlay_indicator.set_border(None)
                     return
 
+            if preparing and not preparation_valid():
+                return
             try:
                 reshade_swapped = self._apply_profile_transition(
                     previous,
@@ -3509,25 +3566,33 @@ class AutomationController:
                     deployment_files,
                     park_runtime=park_runtime,
                     trigger_runtime_actions=(
-                        not restart_lossless_scaling and not defer_live_files),
+                        not restart_lossless_scaling and not defer_live_files and not preparing),
                     target_pid=target_pid,
                     target_hwnd=target_hwnd,
                     suppress_auto_scale=suppress_auto_scale,
                     gpu_route=gpu_route,
                     defer_live_files=defer_live_files,
                     notify_overlay=notify_overlay,
+                    **({"provision_assets": False} if preparing else {}),
                 )
                 transition_succeeded = True
             except Exception as error:
                 logger.error("Profile '%s' activation failed: %s", profile.name if profile else "none", error)
                 self.overlay_indicator.set_border(None)
             finally:
-                if restart_lossless_scaling and self.process_watcher:
+                if (restart_lossless_scaling and self.process_watcher
+                        and (not preparing or preparation_valid())):
                     restart_succeeded = self.process_watcher.launch_lossless_scaling(force=True)
                     if not restart_succeeded:
                         logger.error("DLL profile was applied, but Lossless Scaling could not be restarted")
                         self.overlay_indicator.set_border(None)
 
+            if preparing:
+                if (transition_succeeded and preparation_valid() and self.process_watcher
+                        and not self.process_watcher.check_is_lossless_scaling_running()):
+                    self.process_watcher.launch_lossless_scaling(force=True)
+                return bool(transition_succeeded and preparation_valid() and self.process_watcher
+                            and self.process_watcher.check_is_lossless_scaling_running())
             if transition_succeeded and restart_lossless_scaling and restart_succeeded:
                 self._trigger_profile_runtime_actions(
                     profile,
@@ -3552,6 +3617,7 @@ class AutomationController:
         gpu_route: Optional[Dict] = None,
         defer_live_files: bool = False,
         notify_overlay: bool = False,
+        provision_assets: bool = True,
     ) -> bool:
         """Clean the old profile and apply the new one while its DLL host is stopped.
 
@@ -3563,7 +3629,8 @@ class AutomationController:
         if not defer_live_files and self.capture_reshade_settings():
             # Stopping LS can flush a final ReShade preset write after the
             # original plan was built. Rebuild before copying that plan.
-            deployment_files = self.resolve_deployment_files(profile, target_hwnd=target_hwnd)
+            deployment_files = self.resolve_deployment_files(profile, target_hwnd=target_hwnd,
+                **({} if provision_assets else {"provision_assets": False}))
         if previous and not defer_live_files:
             self._cleanup_profile(previous)
 
@@ -3642,6 +3709,7 @@ class AutomationController:
                 self.reshade_profiles.config_path(
                     reshade.managed_profile_id,
                     interactive=True,
+                    **({} if provision_assets else {"provision": False}),
                 )
                 if reshade.managed_profile_id
                 else None
@@ -3810,6 +3878,7 @@ class AutomationController:
                 raise RuntimeError("Recovery succeeded, but Lossless Scaling could not be restarted")
 
     def shutdown(self) -> None:
+        self.profile_preparation.stop()
         with self._lock:
             try:
                 self.overlay_indicator.stop()

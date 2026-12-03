@@ -489,6 +489,8 @@ class NativeAddonHostTests(unittest.TestCase):
                 time.sleep(.05)
                 observed=validate_status(_read_pipe(process.pid),instance)
                 self.assertFalse(observed["presentationPacing"]["identityVerified"], "Invalid HWNDs must never authorize adaptive writes")
+                self.assertIn("Source window", observed["presentationPacing"]["bindingError"])
+                self.assertFalse(observed["capture"]["observationEnabled"])
                 self.assertTrue(observed["capture"]["runtimeVerified"])
                 self.assertEqual(observed["capture"]["traceVersion"], 1)
                 self.assertIn("callbackInvocations", observed["capture"]["progress"])

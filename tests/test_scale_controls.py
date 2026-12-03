@@ -1,6 +1,7 @@
 """Instant stop on toggle + Scale Now (5s) delayed scaling."""
 import tempfile
 import time
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -98,6 +99,40 @@ class InstantStopTests(unittest.TestCase):
         watcher.launch_lossless_scaling.assert_not_called()
         automation.hotkey_trigger.assert_called_once()
         self.assertTrue(state.is_scaling_active)
+
+    def test_background_relaunch_waits_for_current_operation_and_skips_a_new_failure(self):
+        automation, state, watcher = controller(state_active=True)
+        # Capture the deferred task so we can run it during a simulated recovery.
+        with patch("companion.services.automation.threading.Thread") as background:
+            self.assertTrue(automation.set_scaling(False, reason="manual", force=True))
+        relaunch = background.call_args.kwargs["target"]
+        entered, finished = threading.Event(), threading.Event()
+        def worker():
+            entered.set()
+            try:relaunch()
+            finally:finished.set()
+        with automation._lock:
+            thread = threading.Thread(target=worker, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertFalse(finished.wait(.1), "Relaunch bypassed the operation currently holding the scaling lock")
+                watcher.launch_lossless_scaling.assert_not_called()
+            finally:
+                automation._scaling_confirmation_failed = True
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        watcher.launch_lossless_scaling.assert_not_called()
+
+    def test_delayed_background_relaunch_cannot_interrupt_updates_or_live_tests(self):
+        for flag in ("update_in_progress", "benchmark_mode_active", "is_scaling_active"):
+            with self.subTest(flag=flag):
+                automation, state, watcher = controller(state_active=True)
+                with patch("companion.services.automation.threading.Thread") as background:
+                    self.assertTrue(automation.set_scaling(False, reason="manual", force=True))
+                setattr(state, flag, True)
+                background.call_args.kwargs["target"]()
+                watcher.launch_lossless_scaling.assert_not_called()
 
 
 class ScaleNowTests(unittest.TestCase):

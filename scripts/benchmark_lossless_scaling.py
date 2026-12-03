@@ -616,6 +616,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                 raise RuntimeError("Adaptive benchmark could not establish source/LS identity")
             if single_gpu_setup:
                 from companion.services.single_gpu_benchmark import verify_gpu_context
+                report["single_gpu_binding"] = dict(zip(("sourcePid", "sourceWindow", "outputWindow", "context"), limiter._session.binding))
                 route_deadline = time.monotonic()+20
                 while True:
                     host = presentation_status(manager.config.lossless_scaling_exe_path, instance, binding=limiter._session.binding)
@@ -624,7 +625,15 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                         report["single_gpu_identity"] = verify_gpu_context(report["source_adapter"], host, single_gpu_setup.gpu["name"])
                         break
                     if workload.poll() is not None or time.monotonic() >= route_deadline:
-                        raise RuntimeError("Timed out verifying independent source intake and the single-GPU route")
+                        pacing = host.get("presentationPacing", {})
+                        capture_status = host.get("capture", {})
+                        raise RuntimeError("Could not verify independent source intake and the single-GPU route: "
+                                           f"bindingError={pacing.get('bindingError') or 'none reported'}, "
+                                           f"sourcePid={pacing.get('sourcePid', 0)}, focused={pacing.get('focused')}, "
+                                           f"observationEnabled={capture_status.get('observationEnabled')}, "
+                                           f"captures={capture_status.get('captures', 0)}, "
+                                           f"presentationLuid={pacing.get('presentationLuid') or 'missing'}, "
+                                           f"workloadExitCode={workload.poll()}")
                     time.sleep(.5)
             limiter.shadow_only = True
             limiter._session.policy.shadow_only = True

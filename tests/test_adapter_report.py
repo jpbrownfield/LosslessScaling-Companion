@@ -435,10 +435,11 @@ class EnforceIntendedRouteTests(unittest.TestCase):
             side_effect=lambda *a, **k: calls.append((a, k)) or True)
         self.assertTrue(automation._enforce_intended_route(
             profile, "focus", 42, 82))
-        # Unscale, rewrite (2,2) -> (1,2), relaunch, rescale.
+        # Close LS, rewrite (2,2) -> (1,2), relaunch, rescale.
         self.assertEqual(
             settings.update_gpu_route.call_args_list[0].args[1:], (1, 2))
-        self.assertTrue(any(not a[0] for a, _ in calls))
+        watcher.stop_lossless_scaling.assert_called_once_with()
+        self.assertFalse(any(not a[0] for a, _ in calls))
         self.assertTrue(any(a[0] for a, _ in calls))
         watcher.launch_lossless_scaling.assert_called()
 

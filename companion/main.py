@@ -247,6 +247,9 @@ class CompanionApplication:
             return
         logger.info("Tray requested LS Companion shutdown.")
         self.running = False
+        preparation = getattr(getattr(self, "automation", None), "profile_preparation", None)
+        if preparation is not None:
+            preparation.stop()
         self._start_shutdown_watchdog()
         if self.loop and self.loop.is_running():
             self.loop.call_soon_threadsafe(lambda: None)
@@ -378,6 +381,7 @@ class CompanionApplication:
                     self.automation.reconcile_pending_addon_settings()
                     self.automation.reconcile_gpu_route()
                     self.dynamic_limiter.poll()
+                    self.automation.profile_preparation.poll()
                 self.automation.gloam_integration.poll()
             except Exception as e:
                 logger.exception("Process monitor tick failed")

@@ -183,6 +183,21 @@ class DynamicLimiterTests(unittest.TestCase):
         self.assertEqual(self.controller._session.policy.valid_windows, 2)
         self.assertEqual(self.rtss.limits, [100])
 
+    def test_native_binding_rejection_explains_failure_and_rolls_back_trial(self):
+        self.ratio=1.7;self.step(4)
+        self.assertEqual(self.rtss.limits[-1], 98)
+        original=self.controller.presentation_fn
+        def rejected(*args, **kwargs):
+            host=original(*args, **kwargs)
+            host["presentationPacing"].update(identityVerified=False, sourcePid=0,
+                bindingError="Output window belongs to another process")
+            return host
+        self.controller.presentation_fn=rejected
+        result=self.step()
+        self.assertEqual(result["state"], "unavailable")
+        self.assertIn("Output window belongs to another process", result["message"])
+        self.assertEqual(self.rtss.limits[-1], 100)
+
     def test_process_incarnation_change_resets_identity_and_trial(self):
         self.ratio=1.7;self.step(4)
         self.source_identity=(100, 500., "Game.exe")

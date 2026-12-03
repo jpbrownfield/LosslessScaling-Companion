@@ -189,6 +189,8 @@ class DynamicLimiterController:
         pacing = host.get("presentationPacing") or {}
         if not pacing.get("enabled"):
             return self._unavailable("Presentation monitoring is disabled", profile)
+        if pacing.get("bindingError"):
+            return self._unavailable(f"LS presentation binding rejected: {pacing['bindingError']}", profile)
         if not pacing.get("identityVerified") or not pacing.get("focused") or any(pacing.get(k) != v for k,v in zip(("sourcePid", "sourceWindow", "outputWindow", "context"), session.binding)):
             return self._unavailable("Waiting for focused, bound LS presentation identity", profile)
         capture = host.get("capture") or {}

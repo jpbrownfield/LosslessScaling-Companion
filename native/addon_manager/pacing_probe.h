@@ -16,7 +16,7 @@ struct PacingSnapshot {
     uint32_t refreshHz=0, monitorWidth=0, monitorHeight=0;
     double startedMs=0, endedMs=0, ageMs=0;
     bool enabled=true, identityVerified=false, focused=false;
-    std::string presentationLuid;
+    std::string presentationLuid, bindingError;
 };
 class PacingProbe {
     struct Sample { double interval=0, present=0; };

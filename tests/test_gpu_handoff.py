@@ -36,7 +36,7 @@ class GpuHandoffTests(unittest.TestCase):
         settings = Mock()
         settings.gpu_route_changes_required.return_value = False
         automation = AutomationController(manager, state, watcher, gpu_router=router, lossless_settings=settings)
-        automation.set_scaling = Mock(return_value=True)
+        automation.set_scaling = Mock(side_effect=lambda active, *_a, **_k: setattr(state, "is_scaling_active", active) or True)
         automation._scaling_display_device = r"\\.\DISPLAY1"
         # A physical window move should work even immediately after a relaunch.
         automation._last_gpu_route_relaunch_at = 99.0
@@ -54,7 +54,7 @@ class GpuHandoffTests(unittest.TestCase):
         watcher.launch_lossless_scaling.assert_called_once_with(force=True)
         settings.update_gpu_route.assert_not_called()
         self.assertEqual(automation._scaling_display_device, r"\\.\DISPLAY2")
-        self.assertEqual(automation.set_scaling.call_count, 2)
+        automation.set_scaling.assert_called_once()
         self.assertEqual(automation.set_scaling.call_args.kwargs["target_hwnd"], 84)
 
     def test_rendering_gpu_pin_does_not_pin_output_monitor(self):
@@ -120,16 +120,44 @@ class GpuHandoffTests(unittest.TestCase):
                 gpu_router=router,
                 lossless_settings=settings,
             )
-            automation.set_scaling = Mock(side_effect=[True, True])
+            automation.set_scaling = Mock(side_effect=lambda active, *_a, **_k: setattr(state, "is_scaling_active", active) or True)
 
             self.assertTrue(automation.reconcile_gpu_route())
 
             settings.update_gpu_route.assert_called_once_with("Gaming", 2, 2)
-            self.assertEqual(automation.set_scaling.call_count, 2)
-            self.assertFalse(automation.set_scaling.call_args_list[0].args[0])
-            self.assertFalse(automation.set_scaling.call_args_list[0].kwargs["park_runtime_on_stop"])
-            self.assertTrue(automation.set_scaling.call_args_list[1].args[0])
-            self.assertEqual(automation.set_scaling.call_args_list[1].kwargs["target_hwnd"], 84)
+            watcher.stop_lossless_scaling.assert_called_once_with()
+            automation.set_scaling.assert_called_once()
+            self.assertTrue(automation.set_scaling.call_args.args[0])
+            self.assertEqual(automation.set_scaling.call_args.kwargs["target_hwnd"], 84)
+
+    def test_handoff_restarts_without_emitting_a_stop_toggle(self):
+        automation, watcher, settings = self.moved_controller()
+        automation.hotkey_trigger = Mock(return_value=False)
+        # The old stop-toggle request would fail; a new start can succeed.
+        automation.set_scaling.side_effect = lambda active, *_a, **_k: active
+        automation._pending_display_handoff = (r"\\.\DISPLAY2", 98)
+        with patch("companion.services.automation.time.monotonic", return_value=100):
+            self.assertTrue(automation.reconcile_gpu_route())
+        automation.hotkey_trigger.assert_not_called()
+        automation.set_scaling.assert_called_once()
+        self.assertTrue(automation.set_scaling.call_args.args[0])
+        watcher.stop_lossless_scaling.assert_called_once_with()
+        watcher.launch_lossless_scaling.assert_called_once_with(force=True)
+
+    def test_failed_process_stop_preserves_route_and_does_not_retry_automatically(self):
+        automation, watcher, settings = self.moved_controller()
+        watcher.stop_lossless_scaling.return_value = False
+        settings.gpu_route_changes_required.return_value = True
+        automation._pending_display_handoff = (r"\\.\DISPLAY2", 98)
+        with patch("companion.services.automation.time.monotonic", return_value=100):
+            self.assertFalse(automation.reconcile_gpu_route())
+            self.assertFalse(automation.reconcile_gpu_route())
+        watcher.stop_lossless_scaling.assert_called_once_with()
+        settings.update_gpu_route.assert_not_called()
+        watcher.launch_lossless_scaling.assert_not_called()
+        automation.set_scaling.assert_not_called()
+        self.assertTrue(automation.state.is_scaling_active)
+        self.assertTrue(automation._scaling_confirmation_failed)
 
 
 if __name__ == "__main__":

@@ -205,7 +205,12 @@ class SunshineRoutingTests(unittest.TestCase):
         self.state.current_active_profile = self.profile
         self.state.is_scaling_active = True
         self.state.scaling_target_pid, self.state.scaling_target_hwnd = 42, 84
-        self.automation.set_scaling = Mock(return_value=True)
+        def rescale(active, *_args, **kwargs):
+            self.state.is_scaling_active = active
+            self.state.scaling_target_pid = kwargs.get("target_pid")
+            self.state.scaling_target_hwnd = kwargs.get("target_hwnd")
+            return True
+        self.automation.set_scaling = Mock(side_effect=rescale)
         self.settings.gpu_route_changes_required.return_value = True
         self.settings.update_gpu_route.return_value = True
         # Use real monotonic time; a new session bypasses a recent relaunch.

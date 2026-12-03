@@ -2,6 +2,8 @@ import os
 import unittest
 import tempfile
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -258,7 +260,7 @@ class ProcessWatcherScalingControlTests(unittest.TestCase):
             simulation.parent.mkdir()
             simulation.write_bytes(b"simulation")
             watcher.profile_manager.config.lossless_scaling_exe_path = str(configured)
-            process = SimpleNamespace(info={"name": "LosslessScaling.exe", "exe": str(simulation)})
+            process = SimpleNamespace(as_dict=Mock(return_value={"name": "LosslessScaling.exe", "exe": str(simulation)}))
 
             with patch("companion.services.process_watcher.psutil.process_iter", return_value=[process]):
                 self.assertFalse(watcher.check_is_lossless_scaling_running())
@@ -269,10 +271,63 @@ class ProcessWatcherScalingControlTests(unittest.TestCase):
             executable = Path(directory) / "LosslessScaling.exe"
             executable.write_bytes(b"real")
             watcher.profile_manager.config.lossless_scaling_exe_path = str(executable)
-            process = SimpleNamespace(info={"name": "LosslessScaling.exe", "exe": str(executable)})
+            process = SimpleNamespace(info={"name": "LosslessScaling.exe"},
+                                      as_dict=Mock(return_value={"name": "LosslessScaling.exe", "exe": str(executable)}))
 
             with patch("companion.services.process_watcher.psutil.process_iter", return_value=[process]):
                 self.assertTrue(watcher.check_is_lossless_scaling_running())
+
+    def test_recovery_stops_matching_process_even_when_cached_info_lost_its_path(self):
+        watcher, _settings = self.make_watcher()
+        configured = watcher.profile_manager.config.lossless_scaling_exe_path
+        managed = Mock(pid=11, info={"name": "LosslessScaling.exe"})
+        managed.as_dict.return_value = {"name": "LosslessScaling.exe", "exe": configured}
+        foreign = Mock(pid=12, info={"name": "LosslessScaling.exe", "exe": configured})
+        foreign.as_dict.return_value = {"name": "LosslessScaling.exe", "exe": "C:/Steam/LS/LosslessScaling.exe"}
+        with patch("companion.services.managed_runtime.assert_managed_executable"), \
+                patch("companion.services.process_watcher.psutil.process_iter", return_value=[managed, foreign]), \
+                patch("companion.services.process_watcher.psutil.wait_procs", return_value=([managed], [])), \
+                patch.object(watcher, "check_is_lossless_scaling_running", return_value=False):
+            self.assertTrue(watcher.stop_lossless_scaling())
+        managed.terminate.assert_called_once_with()
+        foreign.terminate.assert_not_called()
+        foreign.kill.assert_not_called()
+
+    def test_concurrent_launch_requests_create_one_process_and_one_generation(self):
+        watcher, settings = self.make_watcher()
+        settings.native_auto_scale_enabled.return_value = False
+        entered, release, second_started = threading.Event(), threading.Event(), threading.Event()
+        running = [False]
+        def launch(_):
+            entered.set()
+            if not release.wait(3):raise RuntimeError("Fixture launch was not released")
+            running[0] = True
+            return 4242
+        def second_launch():
+            second_started.set()
+            return watcher.launch_lossless_scaling(force=True)
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "LosslessScaling.exe"
+            executable.write_bytes(b"fixture")
+            watcher.profile_manager.config.lossless_scaling_exe_path = str(executable)
+            watcher.proxy_menu = Mock()
+            with patch.object(watcher, "check_is_lossless_scaling_running", side_effect=lambda: running[0]), \
+                    patch.object(watcher, "_suppress_startup_window"), \
+                    patch("companion.services.process_watcher.launch_hidden", side_effect=launch) as start, \
+                    patch("companion.services.process_watcher.time.sleep"), ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(watcher.launch_lossless_scaling, force=True)
+                try:
+                    self.assertTrue(entered.wait(2))
+                    second = pool.submit(second_launch)
+                    self.assertTrue(second_started.wait(2))
+                    # Let the competing caller reach the process startup lock.
+                    self.assertFalse(second.done())
+                finally:
+                    release.set()
+                self.assertTrue(first.result(timeout=3))
+                self.assertTrue(second.result(timeout=3))
+            start.assert_called_once_with(executable)
+            self.assertEqual(watcher.lossless_launch_generation, 1)
 
     def test_new_window_for_active_profile_refreshes_runtime_route(self):
         profile = SimpleNamespace(id="game")

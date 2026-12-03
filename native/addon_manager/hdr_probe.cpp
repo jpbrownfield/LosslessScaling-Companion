@@ -49,7 +49,7 @@ RECT sourceRect{}, outputRect{};
 std::atomic<uint64_t> resizeEpoch{0};uint64_t observedResizeEpoch=0;
 std::array<IDXGISwapChain*,8> rejectedChains{};size_t rejectedNext=0;
 bool focused=false, identityVerified=false;
-std::string presentationLuid;
+std::string presentationLuid, bindingError;
 thread_local bool insidePresent=false;
 
 double ClockMs() {
@@ -59,6 +59,25 @@ double ClockMs() {
 void ResetPacing() {
     pacing=PacingProbe{};pacingWindows.Reset();pacingChain=nullptr;pacingLast=0;pacingMetadataLast=0;
     deviceToken=0;presentationLuid.clear();rejectedChains.fill(nullptr);++pacingGeneration;
+}
+// Titles vary across LS versions and can be empty. Bind to the owned render
+// HWND instead; the Present hook must subsequently see that exact HWND.
+const char* PresentationWindowError(HWND window) {
+    if(!IsWindow(window))return "Output window no longer exists";
+    DWORD owner=0;GetWindowThreadProcessId(window,&owner);
+    if(owner!=GetCurrentProcessId())return "Output window belongs to another process";
+    if(!IsWindowVisible(window)||IsIconic(window))return "Output window is hidden or minimized";
+    const auto style=GetWindowLongPtrW(window,GWL_STYLE),extended=GetWindowLongPtrW(window,GWL_EXSTYLE);
+    if(style&(WS_CHILD|WS_CAPTION))return "Output window is a child or captioned control window";
+    if(!(style&WS_POPUP)&&!(extended&WS_EX_TOPMOST))return "Output window is not a borderless popup or topmost window";
+    wchar_t klass[256]{};
+    if(!GetClassNameW(window,klass,256))return "Output window class is unavailable";
+    if(wcsstr(klass,L"HwndWrapper")||wcsstr(klass,L"ImGui")||!wcscmp(klass,L"LSAddonManagerClass"))
+        return "Output window is a settings or addon control panel";
+    RECT rect{};
+    if(!GetClientRect(window,&rect)||rect.right-rect.left<160||rect.bottom-rect.top<90)
+        return "Output window is too small for presentation";
+    return nullptr;
 }
 void RecordPresentation(IDXGISwapChain* chain,double entered,double returned,HRESULT result) {
     ++observedPresents;
@@ -74,10 +93,12 @@ void RecordPresentation(IDXGISwapChain* chain,double entered,double returned,HRE
         for(auto* rejected:rejectedChains)if(rejected==chain)return;
         DXGI_SWAP_CHAIN_DESC desc{};
         if(FAILED(chain->GetDesc(&desc))||!desc.OutputWindow||!IsWindowVisible(desc.OutputWindow)||IsIconic(desc.OutputWindow)||desc.BufferDesc.Width<160||desc.BufferDesc.Height<90)return;
-        wchar_t title[128]{},klass[128]{};
-        GetWindowTextW(desc.OutputWindow,title,128);GetClassNameW(desc.OutputWindow,klass,128);
-        if(wcscmp(title,L"LosslessScaling")||wcsstr(klass,L"HwndWrapper")||wcsstr(klass,L"ImGui")) {rejectedChains[rejectedNext++%rejectedChains.size()]=chain;return;}
         if(outputWindow && reinterpret_cast<uint64_t>(desc.OutputWindow)!=outputWindow)return;
+        if(PresentationWindowError(desc.OutputWindow)) {
+            // A bound output can temporarily change visibility/style; retry it.
+            if(!outputWindow)rejectedChains[rejectedNext++%rejectedChains.size()]=chain;
+            return;
+        }
         ComPtr<IDXGIDevice> dxgiDevice;ComPtr<IDXGIAdapter> adapter;
         if(FAILED(chain->GetDevice(IID_PPV_ARGS(&dxgiDevice)))||FAILED(dxgiDevice->GetAdapter(&adapter)))return;
         DXGI_ADAPTER_DESC ad{};if(FAILED(adapter->GetDesc(&ad)))return;
@@ -238,9 +259,16 @@ void EnablePresentationMonitoring(bool enabled) {
 void BindPresentation(DWORD pid,uint64_t source,uint64_t output,uint64_t context) {
     std::lock_guard lock(pacingGate);
     DWORD owner=0;GetWindowThreadProcessId(reinterpret_cast<HWND>(source),&owner);
-    DWORD outputOwner=0;GetWindowThreadProcessId(reinterpret_cast<HWND>(output),&outputOwner);
-    wchar_t title[128]{};GetWindowTextW(reinterpret_cast<HWND>(output),title,128);
-    if(!pid||owner!=pid||outputOwner!=GetCurrentProcessId()||wcscmp(title,L"LosslessScaling")) {sourcePid=0;sourceWindow=outputWindow=bindingContext=0;identityVerified=false;ResetPacing();RealFrameHook::EnableCaptureObservation(false);return;}
+    const char* error=!pid||!IsWindow(reinterpret_cast<HWND>(source))||owner!=pid
+        ?"Source window does not belong to the requested process":!context?"Binding context is missing"
+        :PresentationWindowError(reinterpret_cast<HWND>(output));
+    if(error) {
+        bindingError=error;
+        if(sourcePid||sourceWindow||outputWindow||bindingContext)ResetPacing();
+        sourcePid=0;sourceWindow=outputWindow=bindingContext=0;identityVerified=false;
+        RealFrameHook::EnableCaptureObservation(false);return;
+    }
+    bindingError.clear();
     if(sourcePid!=pid||sourceWindow!=source||outputWindow!=output||bindingContext!=context) {
         sourcePid=pid;sourceWindow=source;outputWindow=output;bindingContext=context;ResetPacing();
     }
@@ -275,17 +303,17 @@ PacingSnapshot PresentationPacingSnapshot(uint64_t observedFocusEpoch) {
         metadata.outputWindow=outputWindow;metadata.chain=reinterpret_cast<uint64_t>(pacingChain);metadata.device=deviceToken;
         metadata.monitor=reinterpret_cast<uint64_t>(outputMonitor);metadata.refreshHz=refreshRate;
         metadata.monitorWidth=monitorWidth;metadata.monitorHeight=monitorHeight;
-        metadata.context=bindingContext;metadata.presentationLuid=presentationLuid;
+        metadata.context=bindingContext;metadata.presentationLuid=presentationLuid;metadata.bindingError=bindingError;
         metadata.dropped=pacingDrops.load();metadata.ageMs=pacingLast?ClockMs()-pacingLast:1e9;
     }
     // Sorting is exclusively on the telemetry reader, after releasing the render mutex.
     auto result=completed.Snapshot();
-    if(!sourcePid)result=metadata.ageMs>2000?PacingSnapshot{}:recent.Snapshot(); // legacy measurement only
+    if(!metadata.sourcePid)result=metadata.ageMs>2000?PacingSnapshot{}:recent.Snapshot(); // legacy measurement only
     result.enabled=metadata.enabled;result.identityVerified=metadata.identityVerified;result.focused=metadata.focused;
     result.generation=metadata.generation;result.sourcePid=metadata.sourcePid;result.sourceWindow=metadata.sourceWindow;
     result.outputWindow=metadata.outputWindow;result.chain=metadata.chain;result.device=metadata.device;
     result.monitor=metadata.monitor;result.refreshHz=metadata.refreshHz;result.monitorWidth=metadata.monitorWidth;result.monitorHeight=metadata.monitorHeight;
-    result.context=metadata.context;result.presentationLuid=metadata.presentationLuid;result.totalDropped=metadata.dropped;
+    result.context=metadata.context;result.presentationLuid=metadata.presentationLuid;result.bindingError=metadata.bindingError;result.totalDropped=metadata.dropped;
     result.ageMs=result.endedMs?ClockMs()-result.endedMs:metadata.ageMs;
     result.observedPresents=observedPresents.load();result.successfulPresents=successfulPresents.load();
     result.eligiblePresents=eligiblePresents.load();return result;

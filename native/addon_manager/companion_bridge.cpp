@@ -193,7 +193,7 @@ json Snapshot(eam::AddonManager* manager, const std::string& startupError) {
         {"observedPresents",pacing.observedPresents},{"successfulPresents",pacing.successfulPresents},
         {"eligiblePresents",pacing.eligiblePresents},
         {"presentP95Ms",pacing.presentP95Ms},{"measurementOnly",false},
-        {"enabled",pacing.enabled},{"identityVerified",pacing.identityVerified},{"focused",pacing.focused},
+        {"enabled",pacing.enabled},{"identityVerified",pacing.identityVerified},{"focused",pacing.focused},{"bindingError",pacing.bindingError},
         {"sequence",pacing.sequence},{"generation",pacing.generation},{"context",pacing.context},{"monitor",pacing.monitor},{"refreshHz",pacing.refreshHz},
         {"monitorWidth",pacing.monitorWidth},{"monitorHeight",pacing.monitorHeight},
         {"startedMs",pacing.startedMs},{"endedMs",pacing.endedMs},{"ageMs",pacing.ageMs},

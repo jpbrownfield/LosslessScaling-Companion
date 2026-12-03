@@ -885,7 +885,8 @@ class ReshadeProfileService:
         )
 
     @_serialized
-    def deployment_files(self, profile_id: str, *, monitor_id: Optional[str] = None) -> List[Dict]:
+    def deployment_files(self, profile_id: str, *, monitor_id: Optional[str] = None,
+                         provision: bool = True) -> List[Dict]:
         """Return the preset, shaders, includes and textures for LS deployment."""
         profile = next(
             (item for item in self.profile_manager.config.reshade_profiles if item.id == profile_id),
@@ -896,7 +897,8 @@ class ReshadeProfileService:
 
         # This also retries acquisition for a built-in whose first download
         # attempt happened while offline and refreshes both generated configs.
-        if self.config_path(profile_id) is None:
+        config = self.config_path(profile_id) if provision else self.config_path(profile_id, provision=False)
+        if config is None:
             raise ValueError(f"Managed ReShade profile {profile_id!r} is not provisioned")
         # config_path can migrate an older built-in's shader selection.
         profile = next(item for item in self.profile_manager.config.reshade_profiles if item.id == profile_id)
@@ -956,8 +958,8 @@ class ReshadeProfileService:
                 self._write_config(profile, preset)
 
     @_serialized
-    def config_path(self, profile_id: str, *, interactive: bool = False) -> Optional[Path]:
-        if profile_id in {profile.id for profile in BUILTIN_PROFILES}:
+    def config_path(self, profile_id: str, *, interactive: bool = False, provision: bool = True) -> Optional[Path]:
+        if provision and profile_id in {profile.id for profile in BUILTIN_PROFILES}:
             self._ensure_builtin_profiles(retry=True)
         profile = next(
             (item for item in self.profile_manager.config.reshade_profiles if item.id == profile_id),

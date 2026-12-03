@@ -203,6 +203,7 @@ class ProfileEffectsTests(unittest.TestCase):
                 target_pid=42,
                 target_hwnd=99,
                 suppress_auto_scale=True,
+                for_scaling=True,
             )
             set_scaling.assert_called_once_with(
                 True,
