@@ -85,6 +85,40 @@ class RuntimeRequestTests(unittest.TestCase):
 
 
 class PostScaleVerificationTests(unittest.TestCase):
+    def test_correct_gpu_on_wrong_output_monitor_is_not_reported_as_success(self):
+        from tests.test_scale_controls import controller
+        automation, state, watcher = controller()
+        automation._verify_gpu_after_scaling = Mock(return_value='verified')
+        automation._live_deployment_stale = Mock(return_value=False)
+        automation._desired_gpu_route = Mock(return_value={
+            'lsGpuId': 6, 'lsDisplayId': 2, 'deviceName': r'\\.\DISPLAY2'})
+        watcher.scaling_output_display.return_value = r'\\.\DISPLAY1'
+        self.assertFalse(automation.set_scaling(True, reason='manual', force=True,
+            target_pid=42, target_hwnd=82))
+        self.assertEqual(state.scaling_control_status['state'], 'error')
+        self.assertIn('wrong monitor', state.scaling_control_status['message'])
+        # The live session remains owned and stoppable by the normal hotkey.
+        self.assertTrue(state.is_scaling_active)
+        self.assertEqual(state.scaling_target_hwnd, 82)
+        watcher.stop_lossless_scaling.assert_not_called()
+        watcher.scaling_output_display.assert_called_once_with()
+        automation.reconcile_observed_scaling_state(True)
+        self.assertEqual(state.scaling_control_status['state'], 'error')
+        automation.reconcile_observed_scaling_state(False)
+        self.assertEqual(state.scaling_control_status['state'], 'confirmed')
+
+    def test_output_monitor_check_does_not_override_explicit_display_selection(self):
+        from tests.test_scale_controls import controller
+        automation, state, watcher = controller()
+        automation._verify_gpu_after_scaling = Mock(return_value='verified')
+        automation._desired_gpu_route = Mock(return_value={
+            'lsGpuId': 6, 'lsDisplayId': 2, 'deviceName': r'\\.\DISPLAY2'})
+        watcher.scaling_output_display.return_value = r'\\.\DISPLAY2'
+        self.assertTrue(automation.set_scaling(True, reason='manual', force=True,
+            target_pid=42, target_hwnd=82))
+        self.assertEqual(state.scaling_control_status['state'], 'confirmed')
+        watcher.scaling_output_display.assert_called_once_with()
+
     def test_normal_activation_uses_dll_check_and_never_enters_presentmon_repair(self):
         from tests.test_scale_controls import controller
         automation, state, _ = controller()

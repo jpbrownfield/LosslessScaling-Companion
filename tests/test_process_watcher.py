@@ -14,6 +14,25 @@ from companion.services.process_watcher import ProcessInfo, ProcessWatcher
 
 
 class ProcessWatcherScalingControlTests(unittest.TestCase):
+    def test_output_monitor_probe_uses_the_managed_presentation_window(self):
+        watcher, _ = self.make_watcher()
+        executable = watcher.profile_manager.config.lossless_scaling_exe_path
+        with patch('companion.services.ls_inspector.LosslessScalingInspector.detect_lossless_scaling_overlay_window',
+                return_value=(True, 123)) as detect, patch(
+                'companion.services.gpu_router.GpuRouter._window_display_device',
+                return_value=r'\\.\DISPLAY2') as resolve:
+            self.assertEqual(watcher.scaling_output_display(), r'\\.\DISPLAY2')
+        detect.assert_called_once_with(executable)
+        resolve.assert_called_once_with(123)
+
+    def test_output_monitor_probe_does_not_use_foreground_when_output_is_absent(self):
+        watcher, _ = self.make_watcher()
+        with patch('companion.services.ls_inspector.LosslessScalingInspector.detect_lossless_scaling_overlay_window',
+                return_value=(False, None)), patch(
+                'companion.services.gpu_router.GpuRouter._window_display_device') as resolve:
+            self.assertIsNone(watcher.scaling_output_display())
+        resolve.assert_not_called()
+
     def test_initialization_failure_logs_the_stage_and_exception(self):
         watcher, settings = self.make_watcher()
         settings.native_auto_scale_enabled.return_value = False

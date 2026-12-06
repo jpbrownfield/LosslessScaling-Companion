@@ -1950,6 +1950,10 @@ class DiagnosticRunner:
                  or getattr(profile, "name", None) or "Default")
         native_route = collect("nativeSettingsRoute", lambda: automation._settings_route(title, include_auto=True))
         flowing = collect("frameCapture", automation._verify_active_route) if active and instance else None
+        output_display = collect("outputMonitor", automation._scaling_output_display) if active and instance else None
+        requested_display = str(planned.get("deviceName") or "")
+        output_matches = (output_display.casefold() == requested_display.casefold()
+                          if output_display and requested_display else None)
         report = collect("adapterReport", automation._current_adapter_report)
         report_matches = bool(instance and report and report.get("pid") == instance[0])
         actual_gpu = device_pci(report) if report_matches else None
@@ -1969,6 +1973,8 @@ class DiagnosticRunner:
                 failures.append("LS renders on a different GPU than the requested selection")
             if indexes_match is False:
                 failures.append("LS Settings.xml GPU/output indexes differ from the planned route")
+            if output_matches is False:
+                failures.append("LS presents on a different monitor than the requested output")
             if flowing is False:
                 failures.append("The configured LS process is not producing healthy frame output")
         if state.simulation_mode:
@@ -1985,6 +1991,8 @@ class DiagnosticRunner:
             warnings.append("The requested physical GPU could not be resolved")
         if active and flowing is None:
             warnings.append("Frame output could not be verified; check PresentMon availability")
+        if active and output_matches is None:
+            warnings.append("The LS presentation window's output monitor could not be verified")
         if active and indexes_match is None:
             warnings.append("The native profile indexes could not be compared with the planned route")
         if map_status.get("state") in {"missing", "stale"}:
@@ -2002,12 +2010,13 @@ class DiagnosticRunner:
                   "sameScalingTargetThroughoutCapture": session_stable,
                   "reportMatchesConfiguredProcess": report_matches,
                   "renderingGpuMatchesRequestedGpu": gpu_matches,
+                  "outputMonitorMatchesRequestedDisplay": output_matches,
                   "nativeIndexesMatchPlannedRoute": indexes_match, "framesFlowing": flowing}
         status = "fail" if failures or errors else "warn" if warnings else "pass"
         summary = ("; ".join(failures) if failures else
                    "GPU evidence collection encountered an error; inspect the diagnostic log." if errors else
                    "GPU routing remains unverified: " + warnings[0] if warnings else
-                   "The running LS process renders on the requested GPU, with matching profile indexes and healthy frames.")
+                    "The running LS process renders on the requested GPU and output monitor, with matching profile indexes and healthy frames.")
         return self._result(
             status, summary, readOnly=True, checks=checks, failures=failures, warnings=warnings, errors=errors,
             selection={"autoMatchApplicationMonitor": config.auto_route_gpu_to_display,
@@ -2021,6 +2030,7 @@ class DiagnosticRunner:
             processBefore=instance, processAfter=final_instance, targetPid=target_pid, targetHwnd=hwnd,
             currentGpuRouteKey=state.current_gpu_route_key, scalingControl=state.scaling_control_status,
             requestedGpuDeviceId=expected_gpu, actualGpuDeviceId=actual_gpu,
+            requestedOutputMonitor=requested_display, actualOutputMonitor=output_display,
             applicationMonitor=window_route, plannedRoute=planned, nativeProfileRoute=native_route,
             mapStatus=map_status, idleMappingStatus=state.gpu_mapping_status,
             savedGpuMap=dict(config.ls_gpu_id_map), previousGpuMap=dict(config.ls_gpu_id_map_previous),

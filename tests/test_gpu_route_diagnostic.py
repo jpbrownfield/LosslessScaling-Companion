@@ -40,6 +40,7 @@ def diagnostic():
         state.scaling_target_pid, state.scaling_target_hwnd = 42, 82
         state.current_active_profile = config.profiles[0]
         watcher, settings = Mock(), Mock()
+        watcher.scaling_output_display.return_value = r'\\.\DISPLAY2'
         automation = AutomationController(manager, state, watcher, gpu_router=router, lossless_settings=settings)
         automation._adapter_report_process = Mock(return_value=(123, 100.0))
         automation._settings_route = Mock(return_value=(6, 2))
@@ -62,6 +63,24 @@ def diagnostic():
 
 
 class GpuRouteDiagnosticTests(unittest.TestCase):
+    def test_correct_rendering_gpu_with_wrong_output_monitor_fails(self):
+        with diagnostic() as (runner, automation, server):
+            server.process_watcher.scaling_output_display.return_value = r'\\.\DISPLAY1'
+            result = runner._gpu_route_validation()
+            self.assertEqual(result['status'], 'fail')
+            self.assertTrue(result['details']['checks']['renderingGpuMatchesRequestedGpu'])
+            self.assertFalse(result['details']['checks']['outputMonitorMatchesRequestedDisplay'])
+            self.assertEqual(result['details']['actualOutputMonitor'], r'\\.\DISPLAY1')
+            automation.set_scaling.assert_not_called()
+            server.profile_manager.save_config.assert_not_called()
+
+    def test_missing_output_window_warns_instead_of_proving_placement(self):
+        with diagnostic() as (runner, _, server):
+            server.process_watcher.scaling_output_display.return_value = None
+            result = runner._gpu_route_validation()
+            self.assertEqual(result['status'], 'warn')
+            self.assertIsNone(result['details']['checks']['outputMonitorMatchesRequestedDisplay'])
+
     def test_catalog_exposes_separate_test_and_runs_it_before_live_mutating_tests(self):
         with diagnostic() as (runner, _, _):
             catalog = {item["id"]: item for item in runner.catalog()}

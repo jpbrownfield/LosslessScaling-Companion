@@ -83,6 +83,7 @@ class AutomationController:
         self.scaling_state_probe = scaling_state_probe
         self._last_confirmation_wrong_target_pid: Optional[int] = None
         self._scaling_confirmation_failed = False
+        self._output_route_error: Optional[str] = None
         self._failed_scaling_expected_active: Optional[bool] = None
         self._consecutive_failed_starts = 0
         self._clone_rebuild_attempted = False
@@ -796,6 +797,7 @@ class AutomationController:
                     pass
                 return False
             self.state.mark_scaling_toggled(active)
+            self._output_route_error = None
             self._scaling_confirmation_failed = False
             self._failed_scaling_expected_active = None
             if active:
@@ -839,6 +841,24 @@ class AutomationController:
             if self._targeted_gpu_test_active:
                 self.overlay_indicator.set_border("pending", anchor_hwnd=target_hwnd, immediate=True)
             elif active:
+                actual_display = self._scaling_output_display() if not self._verifying_route else None
+                if actual_display and target_hwnd:
+                    try:
+                        requested = self._desired_gpu_route(selected, target_hwnd)
+                        expected_display = str(requested.get("deviceName") or "")
+                        logger.info("Scaling output monitor: requested=%s, observed=%s, native profile=%s, route=%s",
+                                    expected_display, actual_display,
+                                    selected.lossless_profile_title if selected else None,
+                                    self._gpu_route_key(requested))
+                        if expected_display and actual_display.casefold() != expected_display.casefold():
+                            message = "Lossless Scaling is presenting on the wrong monitor; recalibrate GPU/display routing"
+                            self._output_route_error = message
+                            self._set_control_status("error", message)
+                            self.overlay_indicator.log(message, kind="error", anchor_hwnd=target_hwnd)
+                            self.overlay_indicator.set_border(None)
+                            return False
+                    except (OSError, ValueError, RuntimeError):
+                        logger.warning("Could not verify the scaling output monitor", exc_info=True)
                 label = (selected.name if selected
                          else f"PID {target_pid}" if target_pid else "game")
                 try:
@@ -1381,10 +1401,14 @@ class AutomationController:
                 self.state.scaling_target_pid = None
                 self.state.scaling_target_hwnd = None
                 self.state.scaling_target_verified_for_minimization = False
-            self._set_control_status(
-                "confirmed",
-                f"Observed Lossless Scaling {'active' if active else 'idle'}",
-            )
+            if not active:
+                self._output_route_error = None
+            # A source/overlay liveness observation does not prove placement.
+            if not (active and self._output_route_error):
+                self._set_control_status(
+                    "confirmed",
+                    f"Observed Lossless Scaling {'active' if active else 'idle'}",
+                )
             if previous == active:
                 if (active and self.profile_manager.config.minimize_other_windows_on_scale
                         and self.state.scaling_target_verified_for_minimization
@@ -2362,6 +2386,7 @@ class AutomationController:
         workload = None
         mapped: Dict[str, int] = {}
         missing_device_report = False
+        missing_output_report = False
         tried = 0
         budget = self.ROUTE_REPAIR_BUDGET * max(1, len(gpus))
         self._verifying_route = True
@@ -2414,6 +2439,9 @@ class AutomationController:
                     window_row = None
                 window_device = str(
                     (window_row or {}).get("deviceName") or display_device)
+                if display_device and window_device.casefold() != display_device.casefold():
+                    notify("unverified", f"{gpu_name}: workload is on {window_device} instead of {display_device}; calibration skipped")
+                    continue
                 try:
                     ls_display = int((window_row or {}).get("lsDisplayId") or 0)
                 except (TypeError, ValueError):
@@ -2422,7 +2450,14 @@ class AutomationController:
                     ls_display = int((connected[0].get("lsDisplayId") or 1)
                                      if connected else 1)
                 notify("probing", f"{gpu_name}: sweeping LS GPU ids")
-                for ls_gpu in ordered_ids:
+                # GPU identity alone cannot prove output placement. A stale
+                # display map can render on the 5050 while presenting on the
+                # 3090 monitor. Try the current recipe first, then other outputs.
+                display_ids = list(dict.fromkeys([ls_display, *range(1, len(displays) + 2)]))
+                proven_gpu = None
+                for ls_gpu, ls_display in ((slot, output) for output in display_ids for slot in ordered_ids):
+                    if proven_gpu is not None and ls_gpu != proven_gpu:
+                        continue
                     if tried >= budget:
                         break
                     tried += 1
@@ -2434,12 +2469,17 @@ class AutomationController:
                             if not self.process_watcher.stop_lossless_scaling():
                                 continue
                             self._last_gpu_route_relaunch_at = time.monotonic()
-                        if not self.lossless_settings.update_gpu_route(
-                                title, ls_gpu, ls_display):
+                        if (not self.lossless_settings.update_gpu_route(title, ls_gpu, ls_display)
+                                and self._settings_route(title, include_auto=True) != (ls_gpu, ls_display)):
                             continue
                         if not self.process_watcher.launch_lossless_scaling(force=True):
                             continue
                         self._wait_for_ls_ready()
+                        # LS may reset an unsupported dropdown index while
+                        # loading its UI. Never save that index as a proven map.
+                        if self._settings_route(title, include_auto=True) != (ls_gpu, ls_display):
+                            notify("unverified", f"{gpu_name}: LS did not retain GPU {ls_gpu} display {ls_display}; selection not saved")
+                            continue
                         healthy = self._scale_until_frames(
                             default_profile, "gpu_calibration",
                             workload.pid, hwnd)
@@ -2450,8 +2490,11 @@ class AutomationController:
                     # 3090. Frame output proves health, never hardware identity.
                     # Read before stopping scaling, while the device is alive.
                     rendered_gpu = self._rendering_gpu() if healthy else None
+                    output_device = self._scaling_output_display() if healthy else None
                     if healthy and not rendered_gpu:
                         missing_device_report = True
+                    if healthy and not output_device:
+                        missing_output_report = True
                     try:
                         if self.state.is_scaling_active:
                             self.set_scaling(
@@ -2466,6 +2509,11 @@ class AutomationController:
                             notify("unverified", f"{gpu_name}: LS GPU {ls_gpu} produced frames "
                                    f"but rendered on {rendered_gpu or 'an unknown GPU'}; selection not saved")
                             continue
+                        proven_gpu = ls_gpu
+                        if not output_device or output_device.casefold() != window_device.casefold():
+                            notify("unverified", f"{gpu_name}: LS GPU {ls_gpu} display {ls_display} "
+                                   f"presented on {output_device or 'an unobserved monitor'} instead of {window_device}; selection not saved")
+                            continue
                         self._persist_verified_route(
                             pci, window_device, ls_gpu, ls_display)
                         mapped[pci] = ls_gpu
@@ -2478,13 +2526,20 @@ class AutomationController:
                 self.refresh_gpu_selections()
             state = ("ok" if len(mapped) == len(gpus)
                      else "partial" if mapped else "failed")
+            if state != "ok":
+                self.profile_manager.config.ls_gpu_map_fingerprint = None
+                self.profile_manager.save_config()
             notify("done",
                    f"{len(mapped)}/{len(gpus)} GPUs identified after "
                    f"{tried} attempt(s)")
             return {"state": state, "gpuCount": len(gpus), "mapped": mapped,
                     "tried": tried,
                     "detail": ("LS rendering GPU report is unavailable; enable the Adapter Report add-on and retry."
-                               if missing_device_report and state != "ok" else ""),
+                                if missing_device_report and state != "ok" else
+                                "LS output monitor could not be observed; display calibration was not saved."
+                                if missing_output_report and state != "ok" else
+                                "No working GPU/output route was verified for every monitor."
+                                if state != "ok" else ""),
                     "fingerprint": getattr(
                         self.profile_manager.config,
                         "ls_gpu_map_fingerprint", None)}
@@ -2779,6 +2834,15 @@ class AutomationController:
             return None
         return load_latest(report_directory(self.profile_manager.config_dir),
                            pid=instance[0], created_after=instance[1])
+
+    def _scaling_output_display(self) -> Optional[str]:
+        """Read output placement only during activation/calibration, never per frame."""
+        try:
+            observed = self.process_watcher.scaling_output_display() if self.process_watcher else None
+            return observed if isinstance(observed, str) and observed else None
+        except Exception:
+            logger.debug("Scaling output monitor observation unavailable", exc_info=True)
+            return None
 
     def _rendering_gpu(self) -> Optional[str]:
         """Physical GPU from the configured LS process, never its target monitor."""

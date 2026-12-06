@@ -458,6 +458,15 @@ class ProcessWatcher:
         return LosslessScalingInspector.detect_lossless_scaling_overlay_window(
             self.profile_manager.config.lossless_scaling_exe_path)[0]
 
+    def scaling_output_display(self) -> Optional[str]:
+        """Observe the presentation window, independently of the source window."""
+        from .ls_inspector import LosslessScalingInspector
+        from .gpu_router import GpuRouter
+
+        present, hwnd = LosslessScalingInspector.detect_lossless_scaling_overlay_window(
+            self.profile_manager.config.lossless_scaling_exe_path)
+        return GpuRouter._window_display_device(hwnd) if present and hwnd else None
+
     @staticmethod
     def window_identity_valid(pid: int, hwnd: int) -> bool:
         owner = wintypes.DWORD()

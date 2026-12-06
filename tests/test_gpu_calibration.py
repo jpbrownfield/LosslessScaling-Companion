@@ -5,6 +5,7 @@ hardware: single-GPU short-circuit, missing-tool errors, scaling-active
 refusal, and a two-GPU success path that persists the calibrated map.
 """
 import tempfile
+import copy
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -68,6 +69,15 @@ def make_automation(inventory):
     watcher.stop_lossless_scaling.return_value = True
     watcher.launch_lossless_scaling.return_value = True
     settings = bind_live_title(Mock())
+    def live_settings():
+        snapshot = copy.deepcopy(settings.read.return_value)
+        if isinstance(snapshot, dict) and settings.update_gpu_route.call_args:
+            title, gpu, display = settings.update_gpu_route.call_args.args
+            for row in snapshot.get('profiles', []):
+                if row['Title'] == title:
+                    row.update(PreferredGpuId=str(gpu), OutputDisplayId=str(display))
+        return snapshot
+    settings.read.side_effect = live_settings
     automation = AutomationController(
         manager, state, watcher, gpu_router=router, lossless_settings=settings,
     )
@@ -75,6 +85,10 @@ def make_automation(inventory):
     automation.deployment_manager.needs_change.return_value = False
     automation.window_manager = Mock()
     automation.window_manager.move_window_to_display.return_value = True
+    router._window_device_resolver = lambda hwnd: (
+        automation.window_manager.move_window_to_display.call_args.args[1]
+        if automation.window_manager.move_window_to_display.call_args else r'\\.\DISPLAY1')
+    watcher.scaling_output_display.side_effect = lambda: router._window_device_resolver(9876)
     automation.activate_profile = Mock()
     automation.set_scaling = Mock(return_value=True)
     automation._wait_for_ls_ready = Mock(return_value=True)
@@ -198,7 +212,8 @@ class CalibrateGpuMapTests(unittest.TestCase):
         self.assertEqual(result["state"], "failed")
         self.assertEqual(result["mapped"], {})
 
-    def run_flowing_calibration(self, report_for_slot, initial_report=None):
+    def run_flowing_calibration(self, report_for_slot, initial_report=None, output_for_slot=None,
+                                native_output_reset=None, unchanged_first_route=False):
         inventory = two_gpu_inventory()
         automation, manager, _, _, settings = make_automation(inventory)
         automation.presentmon_provider = lambda: Path("PresentMon.exe")
@@ -206,6 +221,16 @@ class CalibrateGpuMapTests(unittest.TestCase):
         workload.write_bytes(b"fake")
         settings.read.return_value = settings_snapshot(manager)
         settings.update_gpu_route.return_value = True
+        if unchanged_first_route:
+            settings.update_gpu_route.side_effect = lambda title, gpu, output: (gpu, output) != (1, 1)
+        if native_output_reset:
+            read = settings.read.side_effect
+            def reset_settings():
+                snapshot = read()
+                for row in snapshot['profiles']:
+                    row['OutputDisplayId'] = str(native_output_reset(int(row['OutputDisplayId'])))
+                return snapshot
+            settings.read.side_effect = reset_settings
         automation._verify_active_route = Mock(return_value=True)
 
         def report():
@@ -214,6 +239,9 @@ class CalibrateGpuMapTests(unittest.TestCase):
             return report_for_slot(settings.update_gpu_route.call_args.args[1])
 
         automation._current_adapter_report = Mock(side_effect=report)
+        if output_for_slot:
+            automation.process_watcher.scaling_output_display.side_effect = lambda: output_for_slot(
+                settings.update_gpu_route.call_args.args[2])
         with patch.object(GpuRouter, "detect", return_value=inventory), \
                 patch("subprocess.Popen"), \
                 patch("companion.services.performance_benchmark.find_largest_window", return_value=9876), \
@@ -241,6 +269,46 @@ class CalibrateGpuMapTests(unittest.TestCase):
             initial_report={"lsAdapterNames": names})
         self.assertEqual(result["state"], "ok")
         self.assertEqual(manager.config.ls_gpu_id_map[RTX_5050], 6)
+
+    def test_output_monitor_is_verified_independently_of_rendering_gpu(self):
+        # Both GPU slots render frames, but native output numbering is the
+        # reverse of Windows enumeration / the stale saved calibration.
+        result, manager = self.run_flowing_calibration(
+            lambda slot: {'device': {'vendorId': 0x10DE, 'deviceId': 0x2D83 if slot == 2 else 0x2203}},
+            output_for_slot=lambda slot: r'\\.\DISPLAY2' if slot == 1 else r'\\.\DISPLAY1')
+        self.assertEqual(result['state'], 'ok')
+        self.assertEqual(manager.config.ls_display_id_map, {r'\\.\DISPLAY1': 2, r'\\.\DISPLAY2': 1})
+        self.assertEqual(manager.config.ls_gpu_id_map[RTX_5050], 2)
+
+    def test_frames_on_wrong_monitor_never_validate_5050_output(self):
+        result, manager = self.run_flowing_calibration(
+            lambda slot: {'device': {'vendorId': 0x10DE, 'deviceId': 0x2D83 if slot == 2 else 0x2203}},
+            output_for_slot=lambda slot: r'\\.\DISPLAY1')
+        self.assertEqual(result['state'], 'partial')
+        self.assertNotIn(r'\\.\DISPLAY2', manager.config.ls_display_id_map)
+        self.assertNotIn(RTX_5050, manager.config.ls_gpu_id_map)
+
+    def test_frames_without_output_window_do_not_validate_display_map(self):
+        result, manager = self.run_flowing_calibration(
+            lambda slot: {'device': {'vendorId': 0x10DE, 'deviceId': 0x2D83 if slot == 2 else 0x2203}},
+            output_for_slot=lambda slot: None)
+        self.assertEqual(result['state'], 'failed')
+        self.assertEqual(manager.config.ls_display_id_map, {})
+
+    def test_unchanged_initial_route_is_still_tested(self):
+        result, manager = self.run_flowing_calibration(
+            lambda slot: {'device': {'vendorId': 0x10DE, 'deviceId': 0x2D83 if slot == 2 else 0x2203}},
+            unchanged_first_route=True)
+        self.assertEqual(result['state'], 'ok')
+        self.assertEqual(manager.config.ls_display_id_map[r'\\.\DISPLAY1'], 1)
+
+    def test_native_reset_output_index_is_not_saved_as_calibration(self):
+        result, manager = self.run_flowing_calibration(
+            lambda slot: {'device': {'vendorId': 0x10DE, 'deviceId': 0x2D83 if slot == 2 else 0x2203}},
+            output_for_slot=lambda slot: r'\\.\DISPLAY1' if slot == 3 else None,
+            native_output_reset=lambda slot: 0 if slot == 3 else slot)
+        self.assertEqual(result['state'], 'failed')
+        self.assertEqual(manager.config.ls_display_id_map, {})
 
 
 class CalibrationExclusivityTests(unittest.TestCase):
