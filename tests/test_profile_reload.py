@@ -112,7 +112,7 @@ class ProfileReloadTests(unittest.TestCase):
         self.editing = False
         self.reconcile()
         settings.upsert_profile.assert_called_once_with(
-            "Game", {"ScalingType": "FSR"}, template_title="Old Game"
+            "Game", {"ScalingType": "FSR", "Path": "game.exe"}, template_title="Old Game"
         )
         self.assertEqual(self.events, ["stop", "xml", ("activate", "Edited Game"), "launch"])
 

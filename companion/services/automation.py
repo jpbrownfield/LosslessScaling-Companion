@@ -1540,17 +1540,24 @@ class AutomationController:
         for profile_id, (settings, template_title) in list(self._pending_native_profiles.items()):
             profile = self.profile_manager.get_profile_by_id(profile_id)
             if profile and settings.path.is_file():
+                native_title = self._native_profile_title(profile, settings)
                 values = dict(profile.native_scaling_settings)
+                pattern = self._native_target_pattern(profile)
+                if pattern:
+                    values["Path"] = pattern
                 config = self.profile_manager.config
                 if config.lossless_control_configured and config.disable_native_auto_scale:
                     values["AutoScale"] = False
                 if profile.is_default:
-                    if not settings.update_profile(profile.lossless_profile_title, values):
+                    if not settings.update_profile(native_title, values):
                         raise RuntimeError("The native Lossless Scaling default profile could not be found")
                 else:
                     settings.upsert_profile(
-                        profile.lossless_profile_title, values, template_title=template_title
+                        native_title, values, template_title=template_title
                     )
+                if profile.lossless_profile_title != native_title:
+                    profile.lossless_profile_title = native_title
+                    self.profile_manager.save_config()
             self._pending_native_profiles.pop(profile_id, None)
 
     def _flush_pending_native_profiles(self) -> None:
@@ -3151,8 +3158,73 @@ class AutomationController:
             force=True, target_pid=target_pid, target_hwnd=target_hwnd,
             park_runtime_on_stop=False))
 
+    @staticmethod
+    def _native_target_pattern(profile: Profile) -> Optional[str]:
+        if profile.is_default:
+            return None
+        targets = [profile.target_executable_path, *profile.target_executable_paths,
+                   profile.target_process, *profile.target_processes]
+        unique = {}
+        for value in targets:
+            if value and str(value).strip():
+                value = str(value).strip()
+                if ";" in value or "*" in value or "?" in value:
+                    raise ValueError("Native LS profile targets must be literal executable paths or names")
+                unique.setdefault(value.casefold(), value)
+        return ";".join(unique.values()) or None
+
+    def _native_profile_title(self, profile: Profile, settings=None) -> Optional[str]:
+        native = (settings or self.lossless_settings).get_profile()
+        first_title = native.get("Title") if isinstance(native, dict) else None
+        if profile.is_default:
+            return first_title or profile.lossless_profile_title
+        title = profile.lossless_profile_title or profile.name
+        # Older upserts could rename the first/default slot to a game. Give
+        # that game a separate entry rather than making the fallback match it.
+        if first_title and title.casefold() == first_title.casefold():
+            return f"LS Companion - {profile.id}"
+        return title
+
+    def _native_profile_plan(self, profile: Optional[Profile]):
+        if not profile or not profile.native_scaling_settings or not self.lossless_settings.path.is_file():
+            return None
+        values = {k: v for k, v in profile.native_scaling_settings.items()
+                  if k not in {"Title", "Path", "PreferredGpuId", "OutputDisplayId"}}
+        if not values:
+            return None
+        title = self._native_profile_title(profile)
+        if not title:
+            return None
+        pattern = self._native_target_pattern(profile)
+        if pattern:
+            values["Path"] = pattern
+        if self.profile_manager.config.lossless_control_configured and self.profile_manager.config.disable_native_auto_scale:
+            values["AutoScale"] = False
+        return title, values, bool(pattern)
+
+    def _native_profile_change_required(self, profile: Optional[Profile]) -> bool:
+        plan = self._native_profile_plan(profile)
+        return bool(plan and self.lossless_settings.profile_values_change_required(
+            plan[0], plan[1], strict_title=True, prioritize=plan[2]) is True)
+
+    def _apply_native_profile(self, profile: Optional[Profile]) -> None:
+        plan = self._native_profile_plan(profile)
+        if not plan or not self._native_profile_change_required(profile):
+            return
+        title, values, prioritize = plan
+        # The host has already stopped. LS reads these profiles on startup and
+        # chooses the first executable match when its scaling hotkey is pressed.
+        if not self.lossless_settings.upsert_profile(title, values, prioritize=prioritize):
+            raise RuntimeError("Could not apply native Lossless Scaling profile settings")
+        if self._native_profile_change_required(profile):
+            raise RuntimeError("Native Lossless Scaling profile settings did not verify")
+        if profile.lossless_profile_title != title:
+            profile.lossless_profile_title = title
+            self.profile_manager.save_config()
+        logger.info("Applied saved native settings and executable mapping for '%s'", profile.name)
+
     def _live_deployment_stale(self, profile: Optional[Profile], *, target_hwnd: Optional[int] = None) -> bool:
-        """Whether the running Lossless Scaling host needs a DLL refresh.
+        """Whether the Lossless Scaling host needs saved settings or DLLs applied.
 
         Idle foreground switches defer deployment swaps (see
         activate_profile); this reports when the live host is behind the
@@ -3161,6 +3233,8 @@ class AutomationController:
         try:
             if profile is None or self.process_watcher is None:
                 return False
+            if self._native_profile_change_required(profile):
+                return True
             if not self.process_watcher.check_is_lossless_scaling_running():
                 return False
             configured_exe = self.profile_manager.config.lossless_scaling_exe_path
@@ -3394,7 +3468,12 @@ class AutomationController:
                     previous,
                     self.profile_manager.config.lossless_scaling_exe_path,
                 )
-            if not force and same_profile:
+            native_settings_change = self._native_profile_change_required(profile)
+            if native_settings_change and same_profile and self.state.is_scaling_active and not force:
+                # A focus poll must not restart an owned session. Explicit
+                # scaling/profile edits will apply saved settings at the safe handoff.
+                return
+            if not force and same_profile and not native_settings_change:
                 # A different window can match the profile that is already
                 # active. Re-check its runtime monitor route without
                 # redeploying DLLs/manifests or re-running profile actions.
@@ -3510,7 +3589,7 @@ class AutomationController:
                     # relaunched; the route applies on the next natural launch.
                     gpu_route = self._defer_gpu_route_relaunch(profile, gpu_route)
                     gpu_route_change = gpu_route is not None
-                deployment_change = deployment_change or bool(gpu_route_change)
+                deployment_change = deployment_change or bool(gpu_route_change) or native_settings_change
             except (GraphicsResolutionError, OSError, ValueError, RuntimeError) as error:
                 logger.error("Profile '%s' graphics plan is invalid: %s", profile.name if profile else "none", error)
                 return
@@ -3530,7 +3609,7 @@ class AutomationController:
                     or self.state.is_scaling_active or will_auto_scale or preparing
                 )
                 if (ls_running and not live_needed
-                        and dll_deployment_change):
+                        and dll_deployment_change and not native_settings_change):
                     # Idle handoff (e.g. alt-tab to a browser): Lossless
                     # Scaling is running but capturing nothing, so tearing it
                     # down and relaunching buys nothing. Update bookkeeping
@@ -3636,6 +3715,7 @@ class AutomationController:
 
         configured_exe = self.profile_manager.config.lossless_scaling_exe_path
         if configured_exe and not defer_live_files:
+            self._apply_native_profile(profile)
             if gpu_route is not None:
                 route_change = self.lossless_settings.gpu_route_changes_required(
                     profile.lossless_profile_title if profile else None,

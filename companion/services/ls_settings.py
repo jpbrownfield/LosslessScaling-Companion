@@ -351,7 +351,7 @@ class LosslessSettingsXml:
         if target is None:
             return False
 
-        for key, value in values.items():
+        for key, value in self._frame_generation_values(root, values).items():
             if not key or not key.replace("_", "").isalnum():
                 raise ValueError(f"Invalid XML setting name: {key!r}")
             node = target.find(key)
@@ -370,7 +370,8 @@ class LosslessSettingsXml:
         return True
 
     def profile_values_change_required(
-        self, title: Optional[str], values: Dict[str, object]
+        self, title: Optional[str], values: Dict[str, object], *, strict_title: bool = False,
+        prioritize: bool = False,
     ) -> Optional[bool]:
         """Return whether scalar values differ without modifying Settings.xml."""
         if not self.path.is_file():
@@ -380,10 +381,13 @@ class LosslessSettingsXml:
         except (ET.ParseError, OSError) as error:
             logger.error("Could not inspect Lossless Scaling profile settings: %s", error)
             return None
-        profile = self._find_profile(root, title)
+        profile = self._find_profile(root, title, fallback=not strict_title)
         if profile is None:
-            return None
-        for key, value in values.items():
+            return True if strict_title else None
+        profiles = root.findall("./GameProfiles/Profile")
+        if prioritize and profiles.index(profile) > 1:
+            return True
+        for key, value in self._frame_generation_values(root, values).items():
             expected = str(value).lower() if isinstance(value, bool) else str(value)
             if (self._text(profile, key) or "").strip().casefold() != expected.casefold():
                 return True
@@ -396,6 +400,7 @@ class LosslessSettingsXml:
         *,
         template_title: Optional[str] = None,
         backup: bool = True,
+        prioritize: bool = False,
     ) -> bool:
         """Update a named profile or create it from a native profile template."""
         if not self.path.is_file():
@@ -409,9 +414,9 @@ class LosslessSettingsXml:
         profiles_node = root.find("GameProfiles")
         if profiles_node is None:
             profiles_node = ET.SubElement(root, "GameProfiles")
-        target = self._find_profile(root, normalized_title)
+        target = self._find_profile(root, normalized_title, fallback=False)
         if target is None:
-            template = self._find_profile(root, template_title) if template_title else None
+            template = self._find_profile(root, template_title, fallback=False) if template_title else None
             if template is None:
                 template = self._find_profile(root, None)
             target = copy.deepcopy(template) if template is not None else ET.Element("Profile")
@@ -421,7 +426,7 @@ class LosslessSettingsXml:
         if title_node is None:
             title_node = ET.SubElement(target, "Title")
         title_node.text = normalized_title
-        for key, value in values.items():
+        for key, value in self._frame_generation_values(root, values).items():
             if key == "Title":
                 continue
             if not key or not key.replace("_", "").isalnum():
@@ -438,16 +443,44 @@ class LosslessSettingsXml:
             else:
                 node.text = str(value)
 
+        # Native LS takes the first matching executable rule. Preserve its
+        # first/default entry, then prefer the currently requested helper profile.
+        if prioritize and list(profiles_node).index(target) > 1:
+            profiles_node.remove(target)
+            profiles_node.insert(1, target)
         self._write_tree(tree, backup=backup)
         return True
 
     @staticmethod
-    def _find_profile(root: ET.Element, title: Optional[str]) -> Optional[ET.Element]:
+    def _frame_generation_values(root: ET.Element, values: Dict[str, object]) -> Dict[str, object]:
+        """Complete older LSFG snapshots without inheriting the previous mode.
+
+        Only synthesize current fields when the installed XML or the saved
+        profile already supports them. An explicit current mode takes priority.
+        """
+        result = dict(values)
+        current_schema = "LSFG3Mode1" in result or root.find("./GameProfiles/Profile/LSFG3Mode1") is not None
+        if not current_schema:
+            return result
+        legacy = str(result.get("LSFG3Mode") or "").strip().upper()
+        legacy_multiplier = legacy[1:] if legacy.startswith("X") and legacy[1:].isdigit() else None
+        if (str(result.get("FrameGeneration") or "").upper() == "LSFG3"
+                or "LSFG3Multiplier" in result or legacy_multiplier
+                or legacy in {"ADAPTIVE", "DYNAMIC", "FIXED"}):
+            result.setdefault("LSFG3Mode1", "ADAPTIVE" if legacy in {"ADAPTIVE", "DYNAMIC"} else "FIXED")
+            if legacy_multiplier:
+                result.setdefault("LSFG3Multiplier", legacy_multiplier)
+        return result
+
+    @staticmethod
+    def _find_profile(root: ET.Element, title: Optional[str], *, fallback: bool = True) -> Optional[ET.Element]:
         profiles = root.findall("./GameProfiles/Profile")
         if title:
             for profile in profiles:
                 if (LosslessSettingsXml._text(profile, "Title") or "").casefold() == title.casefold():
                     return profile
+            if not fallback:
+                return None
         return profiles[0] if profiles else None
 
     def gpu_route_changes_required(
