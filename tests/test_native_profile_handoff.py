@@ -1,5 +1,6 @@
 import shutil
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -9,6 +10,7 @@ from companion.core.models import Profile
 from companion.core.profile_manager import ProfileManager
 from companion.core.state import AppState
 from companion.services.automation import AutomationController
+from companion.services.gpu_router import GpuRouter
 from companion.services.ls_settings import LosslessSettingsXml
 
 
@@ -110,6 +112,76 @@ class NativeProfileHandoffTests(unittest.TestCase):
         self.events.clear()
         self.activate(self.fixed)
         self.assertEqual(self.events, [])
+
+    def test_new_native_profile_gets_destination_route_during_restart_cooldown(self):
+        default = self.settings.get_profile()
+        self.owner._last_gpu_route_relaunch_at = time.monotonic()
+        self.owner._desired_gpu_route.return_value = {'lsGpuId': 6, 'lsDisplayId': 2}
+
+        self.activate(self.fixed)
+
+        native = self.settings.get_profile(self.fixed.lossless_profile_title)
+        self.assertEqual((native['PreferredGpuId'], native['OutputDisplayId']), ('6', '2'))
+        self.assertEqual(self.settings.get_profile(), default)
+        self.assertEqual(self.events, ['stop', 'write', 'write', 'launch'])
+        self.assertEqual(self.state.current_gpu_route_key, '6:2:')
+
+    def test_existing_native_settings_restart_also_applies_destination_route(self):
+        self.activate(self.fixed)
+        self.fixed.native_scaling_settings['LSFG3Multiplier'] = '3'
+        self.owner._desired_gpu_route.return_value = {'lsGpuId': 6, 'lsDisplayId': 2}
+        self.events.clear()
+
+        self.activate(self.fixed)
+
+        native = self.settings.get_profile(self.fixed.lossless_profile_title)
+        self.assertEqual(native['LSFG3Multiplier'], '3')
+        self.assertEqual((native['PreferredGpuId'], native['OutputDisplayId']), ('6', '2'))
+        self.assertEqual(self.events, ['stop', 'write', 'write', 'launch'])
+
+    def test_calibrated_route_survives_native_handoff_between_two_gpu_monitors(self):
+        gpu_3090, gpu_5050 = r'PCI\VEN_10DE&DEV_2203', r'PCI\VEN_10DE&DEV_2D83'
+        display_3090, display_5050 = r'\\.\DISPLAY1', r'\\.\DISPLAY2'
+        destination = [display_3090]
+        self.owner.gpu_router = GpuRouter(
+            lambda: [
+                {'deviceName': display_3090, 'name': 'RTX 3090 Ti', 'deviceId': gpu_3090, 'primary': True},
+                {'deviceName': display_5050, 'name': 'RTX 5050', 'deviceId': gpu_5050, 'primary': False},
+            ], lambda hwnd: destination[0],
+            ls_gpu_id_map={gpu_3090: 1, gpu_5050: 6},
+            ls_display_id_map={display_3090: 3, display_5050: 2},
+        )
+        self.manager.config.auto_route_gpu_to_display = True
+        self.owner._streaming_gpu_route = Mock(return_value=None)
+        self.owner._desired_gpu_route = AutomationController._desired_gpu_route.__get__(self.owner)
+
+        self.activate(self.dynamic, target_hwnd=84)
+        destination[0] = display_5050
+        self.activate(self.fixed, target_hwnd=85)
+        destination[0] = display_3090
+        self.activate(self.dynamic, target_hwnd=84, for_scaling=True)
+
+        for profile, expected in ((self.dynamic, ('1', '3')), (self.fixed, ('6', '2'))):
+            native = self.settings.get_profile(profile.lossless_profile_title)
+            self.assertEqual((native['PreferredGpuId'], native['OutputDisplayId']), expected)
+
+    def test_explicit_scaling_applies_route_even_when_native_settings_already_match(self):
+        self.activate(self.fixed)
+        self.owner._desired_gpu_route.return_value = {'lsGpuId': 6, 'lsDisplayId': 2}
+        self.events.clear()
+
+        # A warmed profile can reach either activation branch, depending on
+        # whether the preparation receipt is still current.
+        self.activate(self.fixed, for_scaling=True)
+        native = self.settings.get_profile(self.fixed.lossless_profile_title)
+        self.assertEqual((native['PreferredGpuId'], native['OutputDisplayId']), ('6', '2'))
+        self.assertEqual(self.events, ['stop', 'write', 'launch'])
+        self.owner._desired_gpu_route.return_value = {'lsGpuId': 1, 'lsDisplayId': 0}
+        self.events.clear()
+        self.activate(self.fixed, force=True, for_scaling=True)
+        native = self.settings.get_profile(self.fixed.lossless_profile_title)
+        self.assertEqual((native['PreferredGpuId'], native['OutputDisplayId']), ('1', '0'))
+        self.assertEqual(self.events, ['stop', 'write', 'launch'])
 
     def test_active_session_is_not_changed_by_foreground_switches_or_stale_same_profile(self):
         self.state.current_active_profile = self.dynamic

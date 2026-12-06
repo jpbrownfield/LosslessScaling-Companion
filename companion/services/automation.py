@@ -3496,7 +3496,10 @@ class AutomationController:
                             self._trigger_profile_runtime_actions(profile, reshade_swapped=False,
                                 target_pid=target_pid, target_hwnd=target_hwnd, suppress_auto_scale=suppress_auto_scale)
                     return
-                gpu_route = self._defer_gpu_route_relaunch(profile, gpu_route)
+                # A new scaling request must load its requested output even
+                # when background preparation restarted LS moments ago.
+                if not (for_scaling and not self.state.is_scaling_active):
+                    gpu_route = self._defer_gpu_route_relaunch(profile, gpu_route)
                 if gpu_route is None:
                     return
                 restart_lossless_scaling = bool(
@@ -3583,10 +3586,13 @@ class AutomationController:
                     int(gpu_route.get("lsGpuId", 0)),
                     int(gpu_route.get("lsDisplayId", 0)),
                 ) if profile and gpu_route else False
-                if bool(gpu_route_change) and not deployment_change:
-                    # Route-only change: no DLL/manifest difference. Skip the
-                    # stop/relaunch while a session is live or LS just
-                    # relaunched; the route applies on the next natural launch.
+                if bool(gpu_route_change) and not (
+                    deployment_change or native_settings_change
+                    or (for_scaling and not self.state.is_scaling_active)
+                ):
+                    # Only passive route-only changes can wait. A native
+                    # settings restart must carry the destination route, and
+                    # an explicit scale start must not use a stale output.
                     gpu_route = self._defer_gpu_route_relaunch(profile, gpu_route)
                     gpu_route_change = gpu_route is not None
                 deployment_change = deployment_change or bool(gpu_route_change) or native_settings_change
