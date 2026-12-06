@@ -188,6 +188,22 @@ def patch_passthrough(manager: Path):
     replace_once(manager / "src/features/reshade_windows.cpp",
                  'exStyle & ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED)',
                  'exStyle & ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)')
+    # Opening/resuming overlay input must leave the game in the foreground.
+    # A deliberate click can still activate ReShade for keyboard/text input.
+    windows = manager / "src/features/reshade_windows.cpp"
+    text = windows.read_text(encoding="utf-8")
+    start = text.index('void BringForward(HWND hwnd) {')
+    end = text.index('\n} // namespace', start)
+    text = text[:start] + (
+        'void BringForward(HWND hwnd) {\n'
+        '    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,\n'
+        '                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);\n'
+        '}\n'
+    ) + text[end:]
+    windows.write_text(text, encoding="utf-8")
+    replace_once(windows,
+                 'SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOZORDER);',
+                 'SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOZORDER);')
     # GWL_EXSTYLE alone does not undo HWND_TOPMOST. Restore Z order explicitly,
     # and never activate a window while yielding focus to another application.
     replace_once(manager / "src/features/reshade_windows.cpp",

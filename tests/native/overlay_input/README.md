@@ -59,6 +59,13 @@ eligibility. It must not be reported as a live keyboard/Alt-Tab test.
 
 ## Regressions covered
 
+Revision 17 raises the interactive presentation with `SWP_NOACTIVATE` and
+removes the forced foreground/thread-input handoff. Opening and resuming input
+must preserve the game's foreground window. Deliberately clicking or focusing
+the ReShade presentation still permits keyboard/text input. The isolated native
+suite exercises the real transparent/noactivate style transition; the opt-in
+desktop runner also checks foreground preservation across enable and resume.
+
 LS 3.2.2's managed app and native engine both observe foreground changes.
 Activating its presentation for keyboard input caused those listeners to stop
 scaling and destroy the presentation. Revision 6 wraps those LS subscriptions

@@ -478,18 +478,13 @@ class ProfileManager:
             profile.target_domain = None
             profile.lossless_profile_title = title
             profile.lossless_profile_path = path
-        saved_route = {
-            key: profile.native_scaling_settings[key]
-            for key in ("PreferredGpuId", "OutputDisplayId")
-            if profile.profile_settings_revision and key in profile.native_scaling_settings
-        }
-        profile.native_scaling_settings = {
-            key: value for key, value in native_profile.items() if key not in {"Title", "Path"}
-        }
-        # The XML contains the last *resolved* runtime route. Importing that
-        # number at startup must not turn a saved 'follow General' preference
-        # into a permanent GPU override.
-        profile.native_scaling_settings.update(saved_route)
+        # The private runtime fallback contains the last active profile, not
+        # the user's saved Game Default. Only seed native settings on import;
+        # Companion's persisted snapshot stays authoritative on later startups.
+        if not (profile.profile_settings_revision and profile.native_scaling_settings):
+            profile.native_scaling_settings = {
+                key: value for key, value in native_profile.items() if key not in {"Title", "Path"}
+            }
         profile.last_imported_hash = self.native_profile_hash(native_profile)
         for other in self.config.profiles:
             if other.id != profile.id:

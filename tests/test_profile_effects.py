@@ -517,7 +517,7 @@ class ProfileEffectsTests(unittest.TestCase):
 
             automation.activate_profile(profile, target_pid=42, target_hwnd=82)
 
-            settings.update_gpu_route.assert_called_once_with("Gaming", 2, 3)
+            settings.update_gpu_route.assert_called_once_with("Gaming", 2, 3, include_fallback=True)
             watcher.stop_lossless_scaling.assert_called_once_with()
             watcher.launch_lossless_scaling.assert_called_once_with(force=True)
             automation.deployment_manager.needs_change.assert_not_called()

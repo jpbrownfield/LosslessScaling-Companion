@@ -77,6 +77,8 @@ SW_SHOWNOACTIVATE = 4
 WM_TIMER = 0x0113
 WM_PAINT = 0x000F
 WM_DESTROY = 0x0002
+WM_MOUSEACTIVATE = 0x0021
+MA_NOACTIVATE = 3
 WM_USER_APPLY = 0x8001
 WM_QUIT = 0x0012
 WM_QUIT_MESSAGE = 0x0012
@@ -649,6 +651,8 @@ class Win32OverlayPresenter:
             try:
                 if message == WM_DESTROY:
                     return 0
+                if message == WM_MOUSEACTIVATE:
+                    return MA_NOACTIVATE
                 if self._thread is None:
                     return self._user32.DefWindowProcW(
                         ctypes.c_void_p(hwnd or 0), message,

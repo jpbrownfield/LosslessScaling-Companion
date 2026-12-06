@@ -217,19 +217,19 @@ class SunshineRoutingTests(unittest.TestCase):
         import time
         self.automation._last_gpu_route_relaunch_at = time.monotonic()
         self.assertTrue(self.automation.reconcile_gpu_route())
-        self.settings.update_gpu_route.assert_called_with(self.profile.lossless_profile_title, 6, 1)
+        self.settings.update_gpu_route.assert_called_with(self.profile.lossless_profile_title, 6, 1, include_fallback=True)
         self.settings.gpu_route_changes_required.return_value = False
         self.assertFalse(self.automation.reconcile_gpu_route())
         self.assertEqual(self.watcher.stop_lossless_scaling.call_count, 1)
         self.settings.gpu_route_changes_required.return_value = True
         self.automation.sunshine_sessions.gpu_name.return_value = None
         self.assertTrue(self.automation.reconcile_gpu_route())
-        self.settings.update_gpu_route.assert_called_with(self.profile.lossless_profile_title, 3, 1)
+        self.settings.update_gpu_route.assert_called_with(self.profile.lossless_profile_title, 3, 1, include_fallback=True)
         self.automation.sunshine_sessions.gpu_name.return_value = "Encoder GPU"
         self.assertTrue(self.automation.reconcile_gpu_route())
         self.manager.config.sunshine_match_encoder_gpu = False
         self.assertTrue(self.automation.reconcile_gpu_route())
-        self.settings.update_gpu_route.assert_called_with(self.profile.lossless_profile_title, 3, 1)
+        self.settings.update_gpu_route.assert_called_with(self.profile.lossless_profile_title, 3, 1, include_fallback=True)
 
     def test_active_handoff_waits_until_scaled_target_has_focus(self):
         self.state.current_active_profile = self.profile

@@ -371,7 +371,7 @@ class LosslessSettingsXml:
 
     def profile_values_change_required(
         self, title: Optional[str], values: Dict[str, object], *, strict_title: bool = False,
-        prioritize: bool = False,
+        prioritize: bool = False, sync_fallback: bool = False,
     ) -> Optional[bool]:
         """Return whether scalar values differ without modifying Settings.xml."""
         if not self.path.is_file():
@@ -387,10 +387,21 @@ class LosslessSettingsXml:
         profiles = root.findall("./GameProfiles/Profile")
         if prioritize and profiles.index(profile) > 1:
             return True
-        for key, value in self._frame_generation_values(root, values).items():
+        effective = self._frame_generation_values(root, values)
+        for key, value in effective.items():
             expected = str(value).lower() if isinstance(value, bool) else str(value)
             if (self._text(profile, key) or "").strip().casefold() != expected.casefold():
                 return True
+        if sync_fallback:
+            fallback = profiles[0]
+            if (self._text(fallback, "Path") or "").strip():
+                return True
+            for key, value in effective.items():
+                if key in {"Title", "Path", "PreferredGpuId", "OutputDisplayId"}:
+                    continue
+                expected = str(value).lower() if isinstance(value, bool) else str(value)
+                if (self._text(fallback, key) or "").strip().casefold() != expected.casefold():
+                    return True
         return False
 
     def upsert_profile(
@@ -401,6 +412,7 @@ class LosslessSettingsXml:
         template_title: Optional[str] = None,
         backup: bool = True,
         prioritize: bool = False,
+        sync_fallback: bool = False,
     ) -> bool:
         """Update a named profile or create it from a native profile template."""
         if not self.path.is_file():
@@ -426,7 +438,8 @@ class LosslessSettingsXml:
         if title_node is None:
             title_node = ET.SubElement(target, "Title")
         title_node.text = normalized_title
-        for key, value in self._frame_generation_values(root, values).items():
+        effective = self._frame_generation_values(root, values)
+        for key, value in effective.items():
             if key == "Title":
                 continue
             if not key or not key.replace("_", "").isalnum():
@@ -442,6 +455,23 @@ class LosslessSettingsXml:
                 raise ValueError(f"XML setting {key!r} must be a scalar value")
             else:
                 node.text = str(value)
+
+        if sync_fallback:
+            # LS falls back to its selected first entry when it cannot read a
+            # protected process's MainModule. Keep that runtime entry in sync
+            # without changing its identity or the saved Companion default.
+            fallback = profiles_node.find("Profile")
+            if fallback is not target:
+                for key in effective:
+                    if key in {"Title", "Path", "PreferredGpuId", "OutputDisplayId"}:
+                        continue
+                    node = fallback.find(key)
+                    if node is None:
+                        node = ET.SubElement(fallback, key)
+                    node.text = target.findtext(key)
+            path_node = fallback.find("Path")
+            if path_node is not None:
+                path_node.text = ""
 
         # Native LS takes the first matching executable rule. Preserve its
         # first/default entry, then prefer the currently requested helper profile.
@@ -484,7 +514,8 @@ class LosslessSettingsXml:
         return profiles[0] if profiles else None
 
     def gpu_route_changes_required(
-        self, title: Optional[str], preferred_gpu_id: int, output_display_id: int
+        self, title: Optional[str], preferred_gpu_id: int, output_display_id: int,
+        *, include_fallback: bool = False,
     ) -> Optional[bool]:
         """Return whether a profile's inferred LS GPU/display route differs."""
         if preferred_gpu_id < 0 or output_display_id < 0:
@@ -499,10 +530,14 @@ class LosslessSettingsXml:
         profile = self._find_profile(root, title)
         if profile is None:
             return None
-        return (
-            (self._text(profile, "PreferredGpuId") or "0").strip() != str(preferred_gpu_id)
-            or (self._text(profile, "OutputDisplayId") or "0").strip() != str(output_display_id)
-        )
+        profiles = [profile]
+        fallback = self._find_profile(root, None)
+        if include_fallback and fallback is not None and fallback is not profile:
+            profiles.append(fallback)
+        return any(
+            (self._text(item, "PreferredGpuId") or "0").strip() != str(preferred_gpu_id)
+            or (self._text(item, "OutputDisplayId") or "0").strip() != str(output_display_id)
+            for item in profiles)
 
     def update_gpu_route(
         self,
@@ -511,8 +546,9 @@ class LosslessSettingsXml:
         output_display_id: int,
         *,
         backup: bool = True,
+        include_fallback: bool = False,
     ) -> bool:
-        """Atomically apply a GPU/display route to one Lossless Scaling profile."""
+        """Atomically route a native profile and, optionally, its runtime fallback."""
         if preferred_gpu_id < 0 or output_display_id < 0:
             raise ValueError("Lossless Scaling GPU and display IDs must be non-negative")
         if not self.path.is_file():
@@ -522,17 +558,22 @@ class LosslessSettingsXml:
         profile = self._find_profile(root, title)
         if profile is None:
             return False
+        profiles = [profile]
+        fallback = self._find_profile(root, None)
+        if include_fallback and fallback is not None and fallback is not profile:
+            profiles.append(fallback)
         changed = False
-        for name, value in (
-            ("PreferredGpuId", preferred_gpu_id),
-            ("OutputDisplayId", output_display_id),
-        ):
-            node = profile.find(name)
-            if node is None:
-                node = ET.SubElement(profile, name)
-            if (node.text or "").strip() != str(value):
-                node.text = str(value)
-                changed = True
+        for item in profiles:
+            for name, value in (
+                ("PreferredGpuId", preferred_gpu_id),
+                ("OutputDisplayId", output_display_id),
+            ):
+                node = item.find(name)
+                if node is None:
+                    node = ET.SubElement(item, name)
+                if (node.text or "").strip() != str(value):
+                    node.text = str(value)
+                    changed = True
         if not changed:
             return False
         count = root.find("GpuPreferenceChangeCount")

@@ -12,6 +12,39 @@ FIXTURE = Path(__file__).parent / "fixtures" / "lossless_scaling" / "Settings.xm
 
 
 class LosslessSettingsXmlTests(unittest.TestCase):
+    def test_runtime_route_updates_named_and_fallback_atomically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'Settings.xml'
+            shutil.copy2(FIXTURE, target)
+            settings = LosslessSettingsXml(str(target))
+            original = target.read_bytes()
+            settings.upsert_profile('COD', {'Path': 'cod.exe', 'CaptureApi': 'DXGI', 'DrawFps': True}, sync_fallback=True)
+            before = ET.parse(target).getroot().findtext('GpuPreferenceChangeCount') or '0'
+            self.assertTrue(settings.gpu_route_changes_required('COD', 6, 2, include_fallback=True))
+            self.assertTrue(settings.update_gpu_route('COD', 6, 2, include_fallback=True))
+            self.assertFalse(settings.gpu_route_changes_required('COD', 6, 2, include_fallback=True))
+            self.assertFalse(settings.update_gpu_route('COD', 6, 2, include_fallback=True))
+            self.assertEqual(ET.parse(target).getroot().findtext('GpuPreferenceChangeCount'), str(int(before) + 1))
+            for profile in (settings.get_profile(), settings.get_profile('COD')):
+                self.assertEqual((profile['PreferredGpuId'], profile['OutputDisplayId']), ('6', '2'))
+                self.assertEqual((profile['CaptureApi'], profile['DrawFps']), ('DXGI', 'true'))
+            self.assertEqual(target.with_suffix('.xml.bak').read_bytes(), original)
+
+    def test_runtime_fallback_keeps_identity_and_unrelated_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'Settings.xml'
+            shutil.copy2(FIXTURE, target)
+            settings = LosslessSettingsXml(str(target))
+            settings.update_profile('Fixture Default', {'Path': 'old.exe', 'FutureField': 7})
+            values = {'Path': 'cod.exe', 'CaptureApi': 'DXGI', 'HdrSupport': False}
+            settings.upsert_profile('COD', values)
+            self.assertTrue(settings.profile_values_change_required('COD', values, sync_fallback=True))
+            settings.upsert_profile('COD', values, sync_fallback=True)
+            self.assertFalse(settings.profile_values_change_required('COD', values, sync_fallback=True))
+            fallback = settings.get_profile()
+            self.assertEqual((fallback['Title'], fallback['Path'], fallback['FutureField']), ('Fixture Default', None, '7'))
+            self.assertEqual((fallback['CaptureApi'], fallback['HdrSupport']), ('DXGI', 'false'))
+
     def test_punctuation_scaling_shortcuts_round_trip_through_native_key_names(self):
         for key, native_key in (("=", "OemPlus"), ("-", "OemMinus"), (",", "OemComma")):
             with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:

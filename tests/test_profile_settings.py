@@ -114,7 +114,7 @@ class ProfileSettingsTests(unittest.TestCase):
             "Title": "Default", "PreferredGpuId": "2", "OutputDisplayId": "3", "ScalingType": "LS1"})
         self.assertEqual(default.native_scaling_settings["PreferredGpuId"], "0")
         self.assertEqual(default.native_scaling_settings["OutputDisplayId"], "0")
-        self.assertEqual(default.native_scaling_settings["ScalingType"], "LS1")
+        self.assertEqual(default.native_scaling_settings["ScalingType"], "NIS")
 
     def test_refreshing_native_profile_keeps_companion_routing_intent(self):
         self.profile.native_scaling_settings["PreferredGpuId"] = "0"

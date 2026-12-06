@@ -304,6 +304,7 @@ def main():
 
         enabled = control(True)
         check("Actual pipe command enabled interactive passthrough", enabled["reshade"]["interactive"], status=enabled["reshade"])
+        check("Opening input preserves game foreground", u.GetForegroundWindow() == game_window)
         check("Presentation handle remains live after enable", bool(u.IsWindow(presentation)))
         check("Transparent and noactivate styles removed", not u.GetWindowLongW(presentation, -20) & (0x20 | 0x8000000))
         if not args.ls_source:
@@ -334,12 +335,9 @@ def main():
             original_style = u.GetWindowLongW(presentation, -20)
             suspended = wait_for("replacement stays suspended", lambda: (s if not (s := status())["reshade"]["interactive"] and not s["reshade"]["controlPending"] else None))
             check("Presentation replacement preserves requested input state", suspended["reshade"]["controlRequested"])
-        returned = focus_window(game_window)
-        # The watcher may already have handed focus to the interactive
-        # presentation by the time Python samples the foreground HWND.
-        returned = returned or (u.GetForegroundWindow() == presentation and status()["reshade"]["interactive"])
-        check("Game or LS owns focus after returning to workload", returned)
+        check("Game owns focus after returning to workload", focus_window(game_window))
         wait_for("passthrough resumed", lambda: (s := status())["reshade"]["interactive"] and not s["reshade"]["controlPending"])
+        check("Resuming input preserves game foreground", u.GetForegroundWindow() == game_window)
         if args.ls_source:
             presentation = wait_for("LS presentation after resume", scaling_window)
             handles.append(presentation)

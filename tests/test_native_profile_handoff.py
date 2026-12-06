@@ -33,7 +33,10 @@ class NativeProfileHandoffTests(unittest.TestCase):
             native_scaling_settings={'FrameGeneration': 'LSFG3', 'LSFG3Mode1': 'ADAPTIVE', 'LSFG3Target': '170'})
         self.fixed = Profile(name='Fixed Game', target_process='b.exe', lossless_profile_title='Fixed Game',
             native_scaling_settings={'FrameGeneration': 'LSFG3', 'LSFG3Mode1': 'FIXED', 'LSFG3Multiplier': '2'})
-        self.manager.config.profiles = [self.dynamic, self.fixed]
+        self.default = self.manager.ensure_lossless_default_profile(self.settings.get_profile())
+        self.default_values = dict(self.default.native_scaling_settings)
+        self.manager.config.profiles = [self.default, self.dynamic, self.fixed]
+        self.manager.save_config()
         self.state = AppState()
         self.running = True
         self.events = []
@@ -79,8 +82,16 @@ class NativeProfileHandoffTests(unittest.TestCase):
     def activate(self, profile, **kwargs):
         self.owner.activate_profile(profile, suppress_auto_scale=True, **kwargs)
 
+    def assert_fallback_matches(self, profile):
+        fallback = self.settings.get_profile()
+        native = self.settings.get_profile(profile.lossless_profile_title)
+        self.assertFalse(fallback.get('Path'))
+        for key, value in native.items():
+            if key not in {'Title', 'Path'}:
+                self.assertEqual(fallback.get(key), value, key)
+        self.assertEqual(self.default.native_scaling_settings, self.default_values)
+
     def test_dynamic_then_fixed_then_dynamic_preserve_independent_native_entries(self):
-        default = self.settings.get_profile()
         for profile, mode in ((self.dynamic, 'ADAPTIVE'), (self.fixed, 'FIXED'), (self.dynamic, 'ADAPTIVE')):
             self.events.clear()
             self.activate(profile)
@@ -90,7 +101,7 @@ class NativeProfileHandoffTests(unittest.TestCase):
             self.assertEqual(native['AutoScale'], 'false')
             self.assertEqual(self.events, ['stop', 'write', 'launch'])
             self.assertFalse(self.owner._native_profile_change_required(profile))
-        self.assertEqual(self.settings.get_profile(), default)
+            self.assert_fallback_matches(profile)
         self.assertEqual(self.settings.get_profile(self.fixed.name)['LSFG3Multiplier'], '2')
         self.assertEqual(self.settings.get_profile(self.fixed.name)['LSFG3Mode1'], 'FIXED')
         self.assertEqual(self.settings.get_profile(self.dynamic.name)['LSFG3Target'], '170')
@@ -113,8 +124,51 @@ class NativeProfileHandoffTests(unittest.TestCase):
         self.activate(self.fixed)
         self.assertEqual(self.events, [])
 
+    def test_cod_settings_work_when_native_executable_lookup_falls_back(self):
+        self.fixed.target_process = 'COD.EXE'
+        self.fixed.native_scaling_settings.update({'DrawFps': 'true', 'CaptureApi': 'DXGI'})
+        self.dynamic.native_scaling_settings.update({'DrawFps': 'false', 'CaptureApi': 'WGC'})
+        self.owner._desired_gpu_route.return_value = {'lsGpuId': 6, 'lsDisplayId': 2}
+        for profile, mode, fps, capture in (
+                (self.dynamic, 'ADAPTIVE', 'false', 'WGC'),
+                (self.fixed, 'FIXED', 'true', 'DXGI'),
+                (self.dynamic, 'ADAPTIVE', 'false', 'WGC'),
+                (self.fixed, 'FIXED', 'true', 'DXGI')):
+            self.activate(profile)
+            # LS uses the selected first profile when Process.MainModule fails.
+            fallback = self.settings.read()['profiles'][0]
+            self.assertEqual(fallback['LSFG3Mode1'], mode)
+            self.assertEqual(fallback['DrawFps'], fps)
+            self.assertEqual(fallback['CaptureApi'], capture)
+            self.assertEqual((fallback['PreferredGpuId'], fallback['OutputDisplayId']), ('6', '2'))
+        self.assertEqual(fallback['LSFG3Multiplier'], '2')
+        self.assertEqual(self.settings.get_profile(self.fixed.name)['Path'], 'COD.EXE')
+
+    def test_stale_fallback_for_warm_profile_is_repaired(self):
+        self.activate(self.fixed)
+        self.running = False
+        self.settings.update_profile(self.default.lossless_profile_title, {'LSFG3Mode1': 'ADAPTIVE'})
+        self.running = True
+        self.events.clear()
+        self.assertTrue(self.owner._live_deployment_stale(self.fixed))
+        self.activate(self.fixed)
+        self.assertEqual(self.settings.get_profile()['LSFG3Mode1'], 'FIXED')
+        self.assertEqual(self.events, ['stop', 'write', 'launch'])
+
+    def test_runtime_fallback_cannot_overwrite_saved_game_default_after_restart(self):
+        original = self.settings_path.read_bytes()
+        self.fixed.native_scaling_settings.update({'DrawFps': 'true', 'CaptureApi': 'DXGI'})
+        self.activate(self.fixed)
+        reloaded = ProfileManager(self.manager.config_dir)
+        default = reloaded.ensure_lossless_default_profile(self.settings.get_profile())
+        self.assertEqual(default.native_scaling_settings, self.default_values)
+        self.activate(self.default)
+        for key, value in self.default_values.items():
+            if key not in {'PreferredGpuId', 'OutputDisplayId'}:
+                self.assertEqual(self.settings.get_profile()[key], value, key)
+        self.assertEqual(self.settings_path.with_suffix('.xml.bak').read_bytes(), original)
+
     def test_new_native_profile_gets_destination_route_during_restart_cooldown(self):
-        default = self.settings.get_profile()
         self.owner._last_gpu_route_relaunch_at = time.monotonic()
         self.owner._desired_gpu_route.return_value = {'lsGpuId': 6, 'lsDisplayId': 2}
 
@@ -122,7 +176,7 @@ class NativeProfileHandoffTests(unittest.TestCase):
 
         native = self.settings.get_profile(self.fixed.lossless_profile_title)
         self.assertEqual((native['PreferredGpuId'], native['OutputDisplayId']), ('6', '2'))
-        self.assertEqual(self.settings.get_profile(), default)
+        self.assert_fallback_matches(self.fixed)
         self.assertEqual(self.events, ['stop', 'write', 'write', 'launch'])
         self.assertEqual(self.state.current_gpu_route_key, '6:2:')
 
@@ -256,11 +310,13 @@ class NativeProfileHandoffTests(unittest.TestCase):
         self.running = True
         self.activate(self.dynamic)
         self.assertNotEqual(self.dynamic.lossless_profile_title, original['Title'])
-        self.assertEqual(self.settings.get_profile(), original)
+        self.assertEqual(self.settings.get_profile()['Title'], original['Title'])
+        self.assert_fallback_matches(self.dynamic)
         self.assertEqual(self.settings.get_profile(self.dynamic.lossless_profile_title)['Path'], 'a.exe')
         self.fixed.target_process = 'a.exe'
         self.activate(self.fixed)
-        self.assertEqual(self.settings.get_profile(), original)
+        self.assertEqual(self.settings.get_profile()['Title'], original['Title'])
+        self.assert_fallback_matches(self.fixed)
         self.assertEqual(self.settings.read()['profiles'][1]['LSFG3Mode1'], 'FIXED')
 
     def test_old_schema_does_not_receive_unsupported_current_fields(self):

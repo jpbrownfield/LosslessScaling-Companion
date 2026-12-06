@@ -4,8 +4,8 @@ static void CompanionPassthroughOnce() {
     WindowThread window;
     window.Start();
     const HWND hwnd = window.hwnd;
-    // Plain input flags exercise subclass/restore without raising or focusing it.
-    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, WS_EX_TOOLWINDOW);
+    // Exercise the real overlay-style BringForward path, without activation.
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT);
     const auto original = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
     ConfigManager::Instance().Set("ReShadePassthrough", "companion_control", "1");
     features::SetOn(0, true);
@@ -32,6 +32,8 @@ static void CompanionPassthroughOnce() {
     // changes are used; other overlay windows cannot be mistaken for the game.
     features::reshade::RequestCompanionPassthrough(true,GetCurrentProcessId(),reinterpret_cast<unsigned long long>(hwnd));
     Check("verified target enables input without guessing from Z order",wait(true));
+    Check("opening overlay input preserves foreground",GetForegroundWindow()==foreground);
+    Check("overlay can receive deliberate mouse clicks",!(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_TRANSPARENT));
     Check("valid target clears the previous rejection",!*features::reshade::CompanionControlError());
     features::reshade::RequestCompanionPassthrough(false);
     Check("verified target can close input",wait(false));
@@ -46,6 +48,7 @@ static void CompanionPassthroughOnce() {
     Check("suspended presentation is not topmost", !(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_TOPMOST));
     features::reshade::CompanionFocusForTest(1);
     Check("returning focus resumes native input", wait(true));
+    Check("resuming overlay input preserves foreground",GetForegroundWindow()==foreground);
     Check("returning focus restores topmost", (GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0);
     features::reshade::RequestCompanionPassthrough(false);
     Check("explicit close restores the original window procedure", wait(false));

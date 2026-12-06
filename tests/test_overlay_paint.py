@@ -2,10 +2,26 @@
 import ctypes
 import sys
 import unittest
+from unittest.mock import Mock
 
 
 @unittest.skipUnless(sys.platform == "win32", "Win32 paint ABI")
 class OverlayPaintTests(unittest.TestCase):
+    def test_passive_overlay_rejects_mouse_activation(self):
+        from companion.services import overlay_window as overlay
+        presenter = overlay.Win32OverlayPresenter()
+        presenter._user32 = Mock()
+        presenter._kernel32 = Mock()
+        presenter._kernel32.GetModuleHandleW.return_value = 1
+        presenter._user32.RegisterClassExW.return_value = 1
+        presenter._user32.CreateWindowExW.return_value = 123
+        for layered in (False, True):
+            self.assertEqual(presenter._make_window('NoFocusTest', layered=layered), 123)
+            proc = presenter._procs[-1]
+            self.assertEqual(proc(123, overlay.WM_MOUSEACTIVATE, 0, 0), overlay.MA_NOACTIVATE)
+            self.assertTrue(presenter._user32.CreateWindowExW.call_args.args[0] & overlay.WS_EX_NOACTIVATE)
+        presenter._user32.DefWindowProcW.assert_not_called()
+
     def test_paint_layout_matches_windows_sdk(self):
         from companion.services.overlay_window import _PaintStruct
 

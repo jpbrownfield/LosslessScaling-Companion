@@ -2223,7 +2223,7 @@ class AutomationController:
                             continue
                         self._last_gpu_route_relaunch_at = time.monotonic()
                     if not self.lossless_settings.update_gpu_route(
-                            title, ls_gpu, ls_display):
+                            title, ls_gpu, ls_display, include_fallback=True):
                         continue
                     if not self.process_watcher.launch_lossless_scaling(force=True):
                         continue
@@ -2254,7 +2254,7 @@ class AutomationController:
         try:
             if self.process_watcher.check_is_lossless_scaling_running():
                 self.process_watcher.stop_lossless_scaling()
-            self.lossless_settings.update_gpu_route(title, *original)
+            self.lossless_settings.update_gpu_route(title, *original, include_fallback=True)
             if self.process_watcher.launch_lossless_scaling(force=True):
                 self.set_scaling(
                     True, profile, reason=f"{reason}_route_restore",
@@ -3017,7 +3017,7 @@ class AutomationController:
                     self.overlay_indicator.log(f"GPU recalibration underway: index {index}", kind="armed", anchor_hwnd=target_hwnd)
                     attempted.append(index)
                     logger.info("Targeted GPU test %s: trying index %s on PID %s / HWND %s", run_id, index, target_pid, target_hwnd)
-                    if not self.lossless_settings.update_gpu_route(title, index, original[1]):
+                    if not self.lossless_settings.update_gpu_route(title, index, original[1], include_fallback=True):
                         raise RuntimeError("The LS GPU index could not be written")
                     if not watcher.launch_lossless_scaling(force=True):
                         continue
@@ -3064,7 +3064,7 @@ class AutomationController:
                 if not found:
                     try:
                         stop_host()
-                        self.lossless_settings.update_gpu_route(title, *original)
+                        self.lossless_settings.update_gpu_route(title, *original, include_fallback=True)
                         watcher.launch_lossless_scaling(force=True)
                     except Exception as error:
                         error_message += f"; cleanup: {error}"
@@ -3206,7 +3206,7 @@ class AutomationController:
         except Exception:
             logger.debug("Stored LS profile route migration skipped", exc_info=True)
         try:
-            updated = self.lossless_settings.update_gpu_route(title, *wanted)
+            updated = self.lossless_settings.update_gpu_route(title, *wanted, include_fallback=True)
         except (OSError, ValueError) as error:
             logger.error("Route correction write failed (%s)", error)
             updated = False
@@ -3269,7 +3269,7 @@ class AutomationController:
     def _native_profile_change_required(self, profile: Optional[Profile]) -> bool:
         plan = self._native_profile_plan(profile)
         return bool(plan and self.lossless_settings.profile_values_change_required(
-            plan[0], plan[1], strict_title=True, prioritize=plan[2]) is True)
+            plan[0], plan[1], strict_title=True, prioritize=plan[2], sync_fallback=True) is True)
 
     def _apply_native_profile(self, profile: Optional[Profile]) -> None:
         plan = self._native_profile_plan(profile)
@@ -3278,14 +3278,14 @@ class AutomationController:
         title, values, prioritize = plan
         # The host has already stopped. LS reads these profiles on startup and
         # chooses the first executable match when its scaling hotkey is pressed.
-        if not self.lossless_settings.upsert_profile(title, values, prioritize=prioritize):
+        if not self.lossless_settings.upsert_profile(title, values, prioritize=prioritize, sync_fallback=True):
             raise RuntimeError("Could not apply native Lossless Scaling profile settings")
         if self._native_profile_change_required(profile):
             raise RuntimeError("Native Lossless Scaling profile settings did not verify")
         if profile.lossless_profile_title != title:
             profile.lossless_profile_title = title
             self.profile_manager.save_config()
-        logger.info("Applied saved native settings and executable mapping for '%s'", profile.name)
+        logger.info("Applied saved native settings, executable mapping and runtime fallback for '%s'", profile.name)
 
     def _live_deployment_stale(self, profile: Optional[Profile], *, target_hwnd: Optional[int] = None) -> bool:
         """Whether the Lossless Scaling host needs saved settings or DLLs applied.
@@ -3394,6 +3394,7 @@ class AutomationController:
                 profile.lossless_profile_title,
                 int(route.get("lsGpuId", 0)),
                 int(route.get("lsDisplayId", 0)),
+                include_fallback=True,
             )
             if route_change is None:
                 self._set_control_status("error", "Lossless Scaling GPU routing settings are unavailable")
@@ -3421,6 +3422,7 @@ class AutomationController:
                     profile.lossless_profile_title,
                     int(route.get("lsGpuId", 0)),
                     int(route.get("lsDisplayId", 0)),
+                    include_fallback=True,
                 )
             except (OSError, ValueError) as error:
                 logger.error("GPU handoff settings update failed: %s", error)
@@ -3549,6 +3551,7 @@ class AutomationController:
                         profile.lossless_profile_title,
                         int(gpu_route.get("lsGpuId", 0)),
                         int(gpu_route.get("lsDisplayId", 0)),
+                        include_fallback=True,
                     )
                 except (OSError, ValueError, RuntimeError) as error:
                     logger.error("Could not refresh profile '%s' GPU route: %s", profile.name, error)
@@ -3581,6 +3584,7 @@ class AutomationController:
                         profile.lossless_profile_title,
                         int(gpu_route.get("lsGpuId", 0)),
                         int(gpu_route.get("lsDisplayId", 0)),
+                        include_fallback=True,
                     )
                     if route_updated:
                         self.state.current_gpu_route_key = self._gpu_route_key(gpu_route)
@@ -3649,6 +3653,7 @@ class AutomationController:
                     profile.lossless_profile_title,
                     int(gpu_route.get("lsGpuId", 0)),
                     int(gpu_route.get("lsDisplayId", 0)),
+                    include_fallback=True,
                 ) if profile and gpu_route else False
                 if bool(gpu_route_change) and not (
                     deployment_change or native_settings_change
@@ -3791,11 +3796,13 @@ class AutomationController:
                     profile.lossless_profile_title if profile else None,
                     int(gpu_route.get("lsGpuId", 0)),
                     int(gpu_route.get("lsDisplayId", 0)),
+                    include_fallback=True,
                 )
                 route_updated = self.lossless_settings.update_gpu_route(
                     profile.lossless_profile_title if profile else None,
                     int(gpu_route.get("lsGpuId", 0)),
                     int(gpu_route.get("lsDisplayId", 0)),
+                    include_fallback=True,
                 ) if route_change else False
                 if route_change is False or route_updated:
                     self.state.current_gpu_route_key = self._gpu_route_key(gpu_route)

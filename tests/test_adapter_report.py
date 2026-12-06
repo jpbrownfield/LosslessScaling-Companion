@@ -378,7 +378,8 @@ class AdoptAdapterReportTests(unittest.TestCase):
         automation._verify_active_route = Mock(return_value=False)
         seen = []
 
-        def record(title, gpu, disp):
+        def record(title, gpu, disp, *, include_fallback=False):
+            self.assertTrue(include_fallback)
             seen.append((gpu, disp))
             return True
 

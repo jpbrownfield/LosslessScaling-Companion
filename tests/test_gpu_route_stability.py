@@ -538,7 +538,7 @@ class RouteVerifyRepairTests(unittest.TestCase):
         self.assertFalse(automation._repair_route(
             profile, "focus", target_pid=None, target_hwnd=None))
         # Original route (2, 1) is written back after exhaustion.
-        self.assertIn(unittest.mock.call("Default", 2, 1),
+        self.assertIn(unittest.mock.call("Default", 2, 1, include_fallback=True),
                       settings.update_gpu_route.call_args_list)
 
     def test_no_repair_during_benchmarks(self):

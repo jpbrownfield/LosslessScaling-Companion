@@ -124,7 +124,7 @@ class GpuHandoffTests(unittest.TestCase):
 
             self.assertTrue(automation.reconcile_gpu_route())
 
-            settings.update_gpu_route.assert_called_once_with("Gaming", 2, 2)
+            settings.update_gpu_route.assert_called_once_with("Gaming", 2, 2, include_fallback=True)
             watcher.stop_lossless_scaling.assert_called_once_with()
             automation.set_scaling.assert_called_once()
             self.assertTrue(automation.set_scaling.call_args.args[0])
