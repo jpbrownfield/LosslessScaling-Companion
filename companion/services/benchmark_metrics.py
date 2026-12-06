@@ -129,9 +129,12 @@ def summarize_dynamic_limiter(samples: Iterable[Dict], *, target_percent: float,
 
 
 def presentmon_time_seconds(row: Dict[str, str]) -> Optional[float]:
-    # PresentMon 2.x CPUStartTime is milliseconds; legacy TimeInSeconds is seconds.
+    # PresentMon 2.x and its legacy CSV output use different millisecond names.
     # https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md#csv-columns
-    for name, scale in (("TimeInSeconds", 1.), ("CPUStartTimeInSeconds", 1.), ("CPUStartTime", .001), ("CPUStartQPCTime", .001)):
+    for name, scale in (("TimeInSeconds", 1.), ("CPUStartTimeInSeconds", 1.),
+                        ("CPUStartTime", .001), ("CPUStartQPCTime", .001),
+                        ("CPUStartQPCTimeInMs", .001),
+                        ("CPUStartTimeInMs", .001), ("TimeInMs", .001)):
         value = _number(row.get(name))
         if value is not None:
             return value*scale

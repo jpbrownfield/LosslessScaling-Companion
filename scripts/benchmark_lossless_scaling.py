@@ -449,6 +449,70 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             report["single_gpu_request"] = {"requested": args.single_gpu_name, "selected": single_gpu_setup.gpu,
                                             "adapter_display": single_gpu_setup.adapter_display,
                                             "profile": single_gpu_setup.profile.model_dump(mode="json")}
+        default_limiter = default_profile_limiter_settings(
+            default_profile,
+            globally_enabled=manager.config.rtss_frame_limiting_enabled,
+            global_mode=manager.config.rtss_default_limit_mode,
+        ) if args.use_default_profile and default_profile else None
+        if default_limiter and default_profile:
+            limiter_profile = default_profile.model_copy(deep=True)
+            limiter_profile.id = f"benchmark-{uuid.uuid4().hex}"
+            limiter_profile.target_process = benchmark_exe.name
+            limiter_profile.target_executable_path = str(benchmark_exe)
+            rtss = RtssProfileManager(args.rtss_path or manager.config.rtss_install_path)
+            rtss.apply_profile(
+                limiter_profile,
+                configured_path=args.rtss_path or manager.config.rtss_install_path,
+                framerate_limit=default_limiter["configured_limit"],
+            )
+            report["default_profile_rtss"] = {
+                "enabled": True,
+                **default_limiter,
+                "settings_adjusted": False,
+            }
+        elif args.dynamic_limiter:
+            rtss = RtssProfileManager(args.rtss_path or manager.config.rtss_install_path)
+            rtss_status = rtss.status(args.rtss_path or manager.config.rtss_install_path)
+            if not rtss_status.get("installed") or not rtss_status.get("running"):
+                raise RuntimeError("Dynamic limiter benchmarking requires RTSS installed and running")
+            limiter_manager = ProfileManager(run_dir / "limiter-state")
+            limiter_profile = Profile(
+                id=f"benchmark-{uuid.uuid4().hex}",
+                name="Temporary LS performance benchmark",
+                target_process=benchmark_exe.name,
+                target_executable_path=str(benchmark_exe),
+                rtss=RtssLimiterConfig(
+                    enabled=True,
+                    limit_mode="dynamic",
+                    framerate_limit=args.maximum_fps,
+                    gpu_target_percent=args.ls_gpu_target,
+                    minimum_framerate_limit=args.minimum_fps,
+                    maximum_framerate_limit=args.maximum_fps,
+                ),
+            )
+            limiter_manager.config.profiles = [limiter_profile]
+            limiter_manager.config.active_profile_id = limiter_profile.id
+            limiter_manager.config.lossless_scaling_exe_path = manager.config.lossless_scaling_exe_path
+            limiter_manager.config.addon_manager_enabled = manager.config.addon_manager_enabled
+            limiter_manager.config.addon_manager = manager.config.addon_manager.model_copy(deep=True)
+            limiter_manager.config.rtss_frame_limiting_enabled = True
+            limiter_manager.config.rtss_install_path = args.rtss_path or manager.config.rtss_install_path
+            rtss.apply_profile(limiter_profile, configured_path=args.rtss_path or manager.config.rtss_install_path,
+                               framerate_limit=args.maximum_fps)
+            limiter_manager.save_config()
+        else:
+            report["default_profile_rtss"] = {
+                "enabled": False,
+                "settings_adjusted": False,
+            }
+
+        if rtss and limiter_profile:
+            expected_cap = default_limiter["configured_limit"] if default_limiter else args.maximum_fps
+            readback = rtss.read_limit(limiter_profile)
+            report["rtss_prelaunch"] = {"requested_cap": expected_cap, "stored_cap": readback,
+                                       "runtime_enforcement_verified": False}
+            if readback != expected_cap:
+                raise RuntimeError("RTSS prelaunch profile readback did not match the requested cap")
         workload_command = [str(benchmark_exe)]
         if bundled_workload:
             workload_command.extend(
@@ -534,55 +598,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
         report["latency_output_hwnd"] = output_hwnd
         process_ids = [workload.pid, *([lossless_pid] if lossless_pid else [])]
 
-        default_limiter = default_profile_limiter_settings(
-            default_profile,
-            globally_enabled=manager.config.rtss_frame_limiting_enabled,
-            global_mode=manager.config.rtss_default_limit_mode,
-        ) if args.use_default_profile and default_profile else None
-        if default_limiter and default_profile:
-            limiter_profile = default_profile.model_copy(deep=True)
-            limiter_profile.id = f"benchmark-{uuid.uuid4().hex}"
-            limiter_profile.target_process = benchmark_exe.name
-            limiter_profile.target_executable_path = str(benchmark_exe)
-            rtss = RtssProfileManager(args.rtss_path or manager.config.rtss_install_path)
-            rtss.apply_profile(
-                limiter_profile,
-                configured_path=args.rtss_path or manager.config.rtss_install_path,
-                framerate_limit=default_limiter["configured_limit"],
-            )
-            report["default_profile_rtss"] = {
-                "enabled": True,
-                **default_limiter,
-                "settings_adjusted": False,
-            }
-        elif args.dynamic_limiter:
-            rtss = RtssProfileManager(args.rtss_path or manager.config.rtss_install_path)
-            rtss_status = rtss.status(args.rtss_path or manager.config.rtss_install_path)
-            if not rtss_status.get("installed") or not rtss_status.get("running"):
-                raise RuntimeError("Dynamic limiter benchmarking requires RTSS installed and running")
-            limiter_manager = ProfileManager(run_dir / "limiter-state")
-            limiter_profile = Profile(
-                id=f"benchmark-{uuid.uuid4().hex}",
-                name="Temporary LS performance benchmark",
-                target_process=benchmark_exe.name,
-                target_executable_path=str(benchmark_exe),
-                rtss=RtssLimiterConfig(
-                    enabled=True,
-                    limit_mode="dynamic",
-                    framerate_limit=args.maximum_fps,
-                    gpu_target_percent=args.ls_gpu_target,
-                    minimum_framerate_limit=args.minimum_fps,
-                    maximum_framerate_limit=args.maximum_fps,
-                ),
-            )
-            limiter_manager.config.profiles = [limiter_profile]
-            limiter_manager.config.active_profile_id = limiter_profile.id
-            limiter_manager.config.lossless_scaling_exe_path = manager.config.lossless_scaling_exe_path
-            limiter_manager.config.addon_manager_enabled = manager.config.addon_manager_enabled
-            limiter_manager.config.addon_manager = manager.config.addon_manager.model_copy(deep=True)
-            limiter_manager.config.rtss_frame_limiting_enabled = True
-            limiter_manager.config.rtss_install_path = args.rtss_path or manager.config.rtss_install_path
-            limiter_manager.save_config()
+        if args.dynamic_limiter:
             limiter_state = AppState()
             limiter_state.is_scaling_active = True
             limiter_state.current_active_profile = limiter_profile
@@ -594,18 +610,31 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             limiter = DynamicLimiterController(limiter_manager, limiter_state, rtss)
             limiter._lossless_pid = lossless_pid
             limiter_state.scaling_target_hwnd = hwnd
-        else:
-            report["default_profile_rtss"] = {
-                "enabled": False,
-                "settings_adjusted": False,
-            }
-
         capture = PresentMonCapture(presentmon_exe, run_dir, qpc_time_ms=args.dynamic_limiter)
         process_names = [benchmark_exe.name]
         if lossless_pid:
             process_names.append("LosslessScaling.exe")
+        if args.dynamic_limiter:
+            from companion.services.adaptive_benchmark import cap_enforcement_preflight
+            def cap_progress(phase):
+                if progress_callback:
+                    progress_callback({"type": "DYNAMIC_LIMITER_PROGRESS", "sample": {
+                        "state": "cap_preflight", "message": f"Verifying RTSS enforcement: {phase}"}})
+            report["cap_response"] = cap_enforcement_preflight(
+                rtss=rtss, profile=limiter_profile, presentmon=presentmon_exe, directory=run_dir,
+                process_names=process_names, source_pid=workload.pid, fixed_cap=args.maximum_fps,
+                minimum=args.minimum_fps, sample_callback=cap_progress)
+            if report["cap_response"]["status"] != "pass":
+                check = report["cap_response"]
+                measurements = [f"initial cap={args.maximum_fps}, FPS={check.get('initial', {}).get('measured_fps')}"]
+                if "trial_cap" in check:
+                    measurements.append(f"trial cap={check['trial_cap']}, FPS={check.get('after_fps')}")
+                if "restored" in check:
+                    measurements.append(f"restored FPS={check['restored'].get('measured_fps')}")
+                raise RuntimeError("RTSS runtime cap verification failed before the long test: "
+                    + check["reason"] + " (" + "; ".join(measurements) + ")")
         if args.adaptive_acceptance:
-            from companion.services.adaptive_benchmark import monitoring_comparison, cap_response_check
+            from companion.services.adaptive_benchmark import monitoring_comparison
             from companion.services.addon_host import presentation_status
             initial_host = presentation_status(manager.config.lossless_scaling_exe_path, instance)
             monitoring_restore = (manager.config.lossless_scaling_exe_path, instance, initial_host["presentationPacing"]["enabled"])
@@ -651,10 +680,6 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                 phase_seconds=args.monitoring_phase_seconds, cancelled=lambda: workload.poll() is not None,
                 sample_callback=monitoring_progress,
                 expected_luid=report.get("source_adapter", {}).get("adapterLuid"))
-            report["cap_response"] = cap_response_check(rtss=rtss, profile=limiter_profile,
-                presentmon=presentmon_exe, directory=run_dir, process_names=process_names,
-                source_pid=workload.pid, fixed_cap=limiter._session.current_limit,
-                minimum=args.minimum_fps, baseline_phases=report["monitoring_overhead"].get("phases", []))
             limiter.shadow_only = False
             # The adaptive arm starts with fresh history, and does not write during ABBA.
             limiter.clear_sessions()

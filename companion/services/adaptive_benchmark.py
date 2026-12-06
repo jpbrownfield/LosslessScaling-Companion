@@ -162,8 +162,11 @@ def cap_response_check(*, rtss, profile, presentmon, directory, process_names, s
         source = capture_metrics(capture.csv_files(), source_pid)
         baseline = [p.get("source",{}).get("metrics",{}).get("frame_time_ms",{}).get("mean") for p in baseline_phases]
         mean = source["metrics"]["frame_time_ms"]["mean"]
-        if not mean or not baseline or any(x is None or x <= 0 for x in baseline) or source["span_seconds"] < seconds-4:
-            return {"status":"inconclusive", "reason":"Insufficient source-rate ETW evidence"}
+        if (not mean or not baseline or any(x is None or x <= 0 for x in baseline)
+                or source["rows"] < 30 or source["span_seconds"] < seconds-2):
+            return {"status":"inconclusive", "reason":"Insufficient source-rate ETW evidence",
+                    "source_rows": source["rows"], "source_span_seconds": source["span_seconds"],
+                    "initial_cap": fixed_cap, "trial_cap": trial}
         before, after = statistics.mean(1000/x for x in baseline), 1000/mean
         was_limited = abs(before-fixed_cap) <= max(1., fixed_cap*.03)
         matched = abs(after-trial) <= max(1.,trial*.03) and before-after >= (fixed_cap-trial)*.4
@@ -180,6 +183,56 @@ def cap_response_check(*, rtss, profile, presentmon, directory, process_names, s
                 raise RuntimeError("Could not restore the fixed RTSS cap after actuator test")
 
 
+def cap_enforcement_preflight(*, rtss, profile, presentmon, directory, process_names,
+                              source_pid, fixed_cap, minimum, seconds=8., sample_callback=None):
+    """Prove the initial cap, a lower cap, and restoration before the long run."""
+    def measure(label):
+        if sample_callback:
+            sample_callback(label)
+        if rtss.read_limit(profile) != fixed_cap:
+            raise RuntimeError("RTSS initial/restored cap readback failed")
+        capture = PresentMonCapture(presentmon, Path(directory)/label)
+        try:
+            capture.start(process_names, seconds)
+            capture.wait(timeout=seconds+15)
+            return capture_metrics(capture.csv_files(), source_pid)
+        finally:
+            capture.stop()
+
+    def evidence(summary, cap):
+        mean = summary["metrics"]["frame_time_ms"]["mean"]
+        fps = 1000/mean if mean and mean > 0 else None
+        enough = summary["rows"] >= 30 and summary["span_seconds"] >= seconds-2
+        matched = enough and fps is not None and abs(fps-cap) <= max(1., cap*.03)
+        return {"requested_cap": cap, "measured_fps": fps, "rows": summary["rows"],
+                "span_seconds": summary["span_seconds"], "sufficient_evidence": enough,
+                "runtime_enforced": bool(matched)}
+
+    baseline = measure("cap-baseline")
+    initial = evidence(baseline, fixed_cap)
+    if not initial["runtime_enforced"]:
+        excessive = initial["sufficient_evidence"] and initial["measured_fps"] is not None and initial["measured_fps"] > fixed_cap+max(1., fixed_cap*.03)
+        return {"status": "fail" if excessive else "inconclusive", "initial": initial,
+                "initial_cap": fixed_cap, "runtime_enforcement_verified": False,
+                "reason": "Measured source FPS exceeds the requested RTSS cap; check RTSS application detection and hook attachment"
+                    if excessive else "The source is below the requested cap or source-rate ETW evidence is insufficient"}
+    if sample_callback:
+        sample_callback("cap-response")
+    result = cap_response_check(rtss=rtss, profile=profile, presentmon=presentmon,
+        directory=directory, process_names=process_names, source_pid=source_pid,
+        fixed_cap=fixed_cap, minimum=minimum, baseline_phases=[{"source": baseline}], seconds=seconds)
+    result.update(initial=initial, runtime_enforcement_verified=False)
+    if result["status"] != "pass":
+        return result
+    restored = evidence(measure("cap-restored"), fixed_cap)
+    result["restored"] = restored
+    result["runtime_enforcement_verified"] = restored["runtime_enforced"]
+    if not restored["runtime_enforced"]:
+        result.update(status="fail" if restored["sufficient_evidence"] else "inconclusive",
+                      reason="Source FPS did not return to the initial RTSS cap after the controlled step")
+    return result
+
+
 def presentmon_trial_evidence(paths, source_pid, ls_pid, decisions):
     # --qpc_time_ms puts native completed windows and ETW frames on the same
     # clock. Never align by file creation time or an assumed LSFG multiplier.
@@ -194,8 +247,8 @@ def presentmon_trial_evidence(paths, source_pid, ls_pid, decisions):
             if chain is not None and _chain(row.get("SwapChainAddress")) != chain:
                 continue
             try:
-                stamp = float(row["CPUStartQPCTime"])
-            except (ValueError, KeyError):
+                stamp = float(row.get("CPUStartQPCTime", row.get("CPUStartQPCTimeInMs", "nan")))
+            except (ValueError, TypeError):
                 continue
             if not math.isfinite(stamp):
                 continue
