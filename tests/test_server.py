@@ -1261,6 +1261,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                 "CaptureApi": "DXGI",
                 "MaxFrameLatency": "1",
                 "QueueTarget": "0",
+                "Path": "native-settings.exe",
             },
             template_title=None,
         )
