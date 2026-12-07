@@ -84,7 +84,9 @@ class NativeToastTests(unittest.TestCase):
             self.assertTrue(presenter._toast_shown)
             handles = [*presenter._toast_hwnds, presenter._header_hwnd]
             deadline = time.monotonic() + 2
-            while presenter._toast_shown and time.monotonic() < deadline:
+            # Hiding the last card precedes header/timer cleanup on the pump
+            # thread. Wait for the complete asynchronous teardown state.
+            while (presenter._toast_shown or presenter._toast_timer or presenter._header_visible) and time.monotonic() < deadline:
                 threading.Event().wait(0.01)
             self.assertFalse(presenter._toast_shown)
             self.assertFalse(presenter._toast_timer)

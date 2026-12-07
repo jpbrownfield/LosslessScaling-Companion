@@ -195,7 +195,7 @@ cleanup failures remain visible and prevent success.
 
 ## Validation and remaining hardware acceptance
 
-The December 7 upload (`ls-companion-diagnostics-20261207T025005Z.zip`)
+The uploaded diagnostic (`ls-companion-diagnostics-20261207T025005Z.zip`)
 launched the workload on the display-associated 3090 Ti and stored the initial
 240 FPS RTSS cap. The eight-second preflight captured 3,648 LS rows and no source
 rows or source CSV. It stopped before the long adaptive and overhead stages.
