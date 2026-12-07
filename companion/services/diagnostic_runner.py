@@ -2205,6 +2205,7 @@ class DiagnosticRunner:
                                  singleGpuSettingsRestored=report.get("single_gpu_settings_restored"),
                                  rtssRestored=report.get("rtss_profile_restored"), error=report.get("error"),
                                  workloadStartup=report.get("workload_startup"),
+                                 workloadPresentation=report.get("workload_presentation"),
                                  workloadExitCode=report.get("workload_exit_code_before_cleanup"))
         finally:
             try:

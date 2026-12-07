@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes
+import json
+import logging
 import os
 import subprocess
 import threading
@@ -18,6 +20,7 @@ from .gpu_telemetry import WindowsGpuTelemetry
 
 
 CREATE_NO_WINDOW = 0x08000000
+logger = logging.getLogger("LSCompanion.Benchmark")
 SW_RESTORE = 9
 _EnumWindowProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM) if os.name == "nt" else None
 user32 = ctypes.WinDLL("user32", use_last_error=True) if os.name == "nt" else None
@@ -32,6 +35,7 @@ if user32 is not None:
         ("ShowWindow", [wintypes.HWND, ctypes.c_int], wintypes.BOOL),
         ("BringWindowToTop", [wintypes.HWND], wintypes.BOOL),
         ("SetForegroundWindow", [wintypes.HWND], wintypes.BOOL),
+        ("PostMessageW", [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM], wintypes.BOOL),
         ("AttachThreadInput", [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL], wintypes.BOOL),
     ):
         function = getattr(user32, name)
@@ -50,6 +54,36 @@ if user32 is not None:
     user32.ReleaseDC.restype = ctypes.c_int
     gdi32.GetPixel.argtypes = (wintypes.HDC, ctypes.c_int, ctypes.c_int)
     gdi32.GetPixel.restype = wintypes.DWORD
+
+
+def request_workload_close(process_id: int, hwnd: int) -> bool:
+    """Ask only the owned workload window to exit, without activating it."""
+    if user32 is None or not hwnd or not process_id:
+        return False
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value == process_id and bool(user32.PostMessageW(hwnd, 0x0010, 0, 0))
+
+
+def workload_presentation_evidence(path: Path, process_id: int) -> dict:
+    snapshots = []
+    error = None
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    except OSError as failure:
+        text, error = "", str(failure)
+    if text:
+        for line in text.splitlines():
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(value, dict) and value.get("kind") == "workload_presentation"
+                    and value.get("version") == 1 and value.get("pid") == process_id):
+                snapshots.append(value)
+    return {"available": bool(snapshots), "snapshots": snapshots,
+            "readError": error,
+            "scope": "Workload Present() return values; not delivered FPS or independent ETW cap verification"}
 
 
 def find_largest_window(process_id: int, timeout: float = 15.0, *, process=None) -> int:
@@ -199,16 +233,22 @@ def measure_visible_marker(
 
 
 class PresentMonCapture:
-    def __init__(self, executable: Path, output_dir: Path, *, qpc_time_ms: bool = False):
+    def __init__(self, executable: Path, output_dir: Path, *, qpc_time_ms: bool = False,
+                 process_id: Optional[int] = None):
+        if process_id is not None and (type(process_id) is not int or process_id <= 0):
+            raise ValueError("PresentMon process ID must be a positive integer")
+        self.process_id = process_id
         self.qpc_time_ms = qpc_time_ms
         self.executable = executable.resolve(strict=True)
         self.output_dir = output_dir.resolve()
         self.process: Optional[subprocess.Popen] = None
         self.session_name = f"LSHelperBenchmark-{uuid.uuid4().hex}"
         self._stderr_stream = None
+        self._stdout_stream = None
+        self._manifest = None
 
     def command(self, process_names: Sequence[str], seconds: float) -> List[str]:
-        if not process_names:
+        if not process_names and self.process_id is None:
             raise ValueError("PresentMon capture requires at least one process name")
         output = self.output_dir / "presentmon.csv"
         command = [
@@ -228,28 +268,38 @@ class PresentMonCapture:
         for name in dict.fromkeys(process_names):
             if not name or name != Path(name).name:
                 raise ValueError(f"Unsafe PresentMon process name: {name!r}")
-            command.extend(("--process_name", name))
+            if self.process_id is None:
+                command.extend(("--process_name", name))
+        if self.process_id is not None:
+            command.extend(("--process_id", str(self.process_id)))
         return command
 
     def start(self, process_names: Sequence[str], seconds: float) -> None:
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        command = self.command(process_names, seconds)
+        self._manifest = {"command": command, "sessionName": self.session_name,
+                          "targetPid": self.process_id, "processNames": list(process_names),
+                          "startedQpcMs": time.perf_counter()*1000,
+                          "seconds": seconds, "returnCode": None}
+        self._write_manifest()
         self._stderr_stream = (self.output_dir / "presentmon.stderr.log").open(
-            "w", encoding="utf-8"
+            "wb"
         )
-        self.process = subprocess.Popen(
-            self.command(process_names, seconds),
-            cwd=self.output_dir,
-            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
-            stdout=subprocess.DEVNULL,
-            stderr=self._stderr_stream,
-            text=True,
-        )
+        self._stdout_stream = (self.output_dir / "presentmon.stdout.log").open("wb")
+        try:
+            self.process = subprocess.Popen(
+                command, cwd=self.output_dir,
+                creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+                stdout=self._stdout_stream, stderr=self._stderr_stream,
+            )
+            self._manifest["recorderPid"] = self.process.pid
+        except Exception:
+            self._close_stderr()
+            raise
         time.sleep(0.5)
         if self.process.poll() is not None:
             self._close_stderr()
-            error = (self.output_dir / "presentmon.stderr.log").read_text(
-                encoding="utf-8", errors="replace"
-            ).strip()
+            error = self._read_stderr()
             raise RuntimeError(f"PresentMon exited before capture began: {error}")
 
     def wait(self, timeout: float) -> None:
@@ -261,9 +311,7 @@ class PresentMonCapture:
             raise RuntimeError("PresentMon capture did not finish on time") from error
         self._close_stderr()
         if code != 0:
-            error = (self.output_dir / "presentmon.stderr.log").read_text(
-                encoding="utf-8", errors="replace"
-            ).strip()
+            error = self._read_stderr()
             raise RuntimeError(f"PresentMon exited with code {code}: {error}")
 
     def stop(self) -> None:
@@ -298,6 +346,26 @@ class PresentMonCapture:
         if self._stderr_stream is not None:
             self._stderr_stream.close()
             self._stderr_stream = None
+        if self._stdout_stream is not None:
+            self._stdout_stream.close()
+            self._stdout_stream = None
+        self._write_manifest()
+
+    def _read_stderr(self) -> str:
+        raw = (self.output_dir / "presentmon.stderr.log").read_bytes()
+        return raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff"))
+                          else "utf-8-sig", errors="replace").strip()
+
+    def _write_manifest(self) -> None:
+        if self._manifest is not None:
+            self._manifest["returnCode"] = self.process.poll() if self.process is not None else None
+            if self._manifest["returnCode"] is not None:
+                self._manifest.setdefault("finishedQpcMs", time.perf_counter()*1000)
+            try:
+                (self.output_dir / "presentmon-capture.json").write_text(
+                    json.dumps(self._manifest, indent=2), encoding="utf-8")
+            except OSError:
+                logger.warning("Could not save PresentMon capture metadata", exc_info=True)
 
     def csv_files(self) -> List[Path]:
         return list(self.output_dir.glob("presentmon*.csv"))

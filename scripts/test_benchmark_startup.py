@@ -38,6 +38,7 @@ def check(benchmark: Path, fixture: Path) -> None:
                 ("missing-display", benchmark, ["--adapter-name", "LSC missing adapter",
                                                 "--adapter-display", r"\\.\DISPLAY-LSC-MISSING"], 15),
                 ("warp-ready", fixture, [], 0),
+                ("present-failure", fixture, ["--fail-present-for-test"], 17),
             ):
                 receipt, adapter = root / (label + ".json"), root / (label + "-adapter.json")
                 command = [str(executable.resolve()), "--width", "320", "--height", "240",
@@ -47,7 +48,8 @@ def check(benchmark: Path, fixture: Path) -> None:
                 startup.lpDesktop = desktop_name
                 startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 startup.wShowWindow = 0  # Reproduce a hidden parent's startup request.
-                with (root / (label + ".log")).open("wb") as log:
+                output = root / (label + ".log")
+                with output.open("wb") as log:
                     with external_dll_search():
                         process = subprocess.Popen(command, cwd=executable.resolve().parent,
                                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log,
@@ -62,17 +64,35 @@ def check(benchmark: Path, fixture: Path) -> None:
                 assert code == expected, (label, code, data, (root / (label + ".log")).read_text(errors="replace"))
                 assert data.get("exitCode") == expected, (label, data)
                 if expected:
-                    stage = "resolve_adapter_display" if expected == 15 else "select_adapter"
+                    stage = "present" if expected == 17 else "resolve_adapter_display" if expected == 15 else "select_adapter"
                     assert data.get("status") == "failed" and data.get("stage") == stage, data
                     if expected == 11:
                         assert data.get("hresult") == "0x887A0002", data
                         assert isinstance(data.get("adapterCandidates"), list), data
-                    else:
+                    elif expected == 15:
                         assert data.get("requestedDisplay") == r"\\.\DISPLAY-LSC-MISSING", data
-                    assert not adapter.exists(), "Explicit adapter failure silently fell back"
+                    if expected != 17:
+                        assert not adapter.exists(), "Explicit adapter failure silently fell back"
+                    else:
+                        assert data.get("hresult") == "0x80004005", data
+                        assert '"failed":1' in output.read_text(), output.read_text()
                 else:
                     assert data.get("status") == "ready" and data.get("visible") is True, data
                     assert data.get("hwnd") and json.loads(adapter.read_text()).get("adapterLuid"), data
+                    snapshots = []
+                    for line in output.read_text(errors="replace").splitlines():
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(row, dict) and row.get("kind") == "workload_presentation":
+                            snapshots.append(row)
+                    assert snapshots[0]["stage"] == "first_present", snapshots
+                    assert snapshots[-1]["stage"] == "finished", snapshots
+                    assert snapshots[0]["calls"] == 1 and snapshots[-1]["calls"] >= 1, snapshots
+                    for row in snapshots:
+                        assert row["pid"] == process.pid and row["version"] == 1, row
+                        assert row["calls"] == sum(row[key] for key in ("submitted", "occluded", "failed", "other")), row
                 print(f"{label}: native exit {code}, stage={data['stage']}, visible={data['visible']}")
     finally:
         user.CloseDesktop(desktop)

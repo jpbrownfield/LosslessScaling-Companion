@@ -45,6 +45,8 @@ from companion.services.performance_benchmark import (
     find_process_id,
     focus_window,
     measure_visible_marker,
+    request_workload_close,
+    workload_presentation_evidence,
 )
 from companion.services.process_watcher import ProcessWatcher
 from companion.services.release_providers import ReleaseManager
@@ -868,6 +870,12 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                 exit_code = max(exit_code, 3)
         if workload is not None:
             try:
+                if (workload.poll() is None and bundled_workload
+                        and request_workload_close(workload.pid, report.get("benchmark_hwnd"))):
+                    try:
+                        workload.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        pass
                 if workload.poll() is None:
                     workload.terminate()
                     try:
@@ -882,6 +890,9 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
         for stream in (workload_stdout, workload_stderr):
             if stream is not None:
                 stream.close()
+        if workload is not None:
+            report["workload_presentation"] = workload_presentation_evidence(
+                run_dir / "workload-stdout.log", workload.pid)
         startup_report = run_dir / "workload-startup.json"
         if startup_report.is_file():
             try:

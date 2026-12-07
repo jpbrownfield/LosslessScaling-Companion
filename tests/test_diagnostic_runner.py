@@ -694,7 +694,8 @@ class DiagnosticRunnerTests(unittest.TestCase):
                 target.mkdir(parents=True)
                 (target/"frames.csv").write_text("frame evidence")
                 (target/"result.json").write_text(json.dumps({"dynamic_limiter_benchmark": {"status": "inconclusive"},
-                    "rtss_profile_restored": True, "single_gpu_settings_restored": True}))
+                    "rtss_profile_restored": True, "single_gpu_settings_restored": True,
+                    "workload_presentation": {"available": True, "snapshots": [{"calls": 100, "occluded": 100}]}}))
                 return 4
             with patch("companion.services.rtss_manager.RtssProfileManager") as rtss, patch(
                     "scripts.benchmark_lossless_scaling.main", side_effect=run):
@@ -702,6 +703,7 @@ class DiagnosticRunnerTests(unittest.TestCase):
                 result = runner._rtss_adaptive_benchmark()
             self.assertEqual(result["status"], "warn")
             self.assertTrue(result["details"]["singleGpuSettingsRestored"])
+            self.assertTrue(result["details"]["workloadPresentation"]["available"])
             self.assertFalse(runner.server.state.benchmark_mode_active)
             with zipfile.ZipFile(Path(directory)/result["details"]["evidenceArchive"]) as archive:
                 self.assertIn("run/frames.csv", archive.namelist())

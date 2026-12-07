@@ -27,6 +27,9 @@ struct Options {
     int shader_load = 64;
     int duration_seconds = 0;
     bool vsync = false;
+#ifdef LSC_BENCHMARK_TEST_WARP
+    bool fail_present_for_test = false;
+#endif
     std::wstring event_log;
     std::wstring adapter_name, adapter_report;
     std::wstring startup_report;
@@ -34,6 +37,26 @@ struct Options {
 };
 
 Options g_options;
+struct PresentationStats {
+    unsigned long long calls=0, submitted=0, occluded=0, failed=0, other=0;
+    HRESULT last=S_OK;
+    void record(HRESULT result) {
+        ++calls;last=result;
+        if(result==S_OK)++submitted;
+        else if(result==DXGI_STATUS_OCCLUDED)++occluded;
+        else if(FAILED(result))++failed;
+        else ++other;
+    }
+    void write(const char* stage) const {
+        LARGE_INTEGER qpc{},frequency{};
+        QueryPerformanceCounter(&qpc);QueryPerformanceFrequency(&frequency);
+        fprintf(stdout,"{\"kind\":\"workload_presentation\",\"version\":1,\"pid\":%lu,\"stage\":\"%s\","
+                "\"calls\":%llu,\"submitted\":%llu,\"occluded\":%llu,\"failed\":%llu,\"other\":%llu,"
+                "\"lastHresult\":\"0x%08X\",\"qpcMs\":%.3f}\n",GetCurrentProcessId(),stage,calls,submitted,occluded,failed,other,unsigned(last),
+                1000.*double(qpc.QuadPart)/double(frequency.QuadPart));
+        fflush(stdout);
+    }
+};
 bool g_running = true;
 std::vector<DXGI_ADAPTER_DESC1> g_adapter_candidates;
 benchmark::AdapterChoice g_adapter_choice;
@@ -69,6 +92,9 @@ Options parse_options() {
         else if (arg == L"--adapter-display") result.adapter_display = argument_value(argc, argv, i);
         else if (arg == L"--startup-report") result.startup_report = argument_value(argc, argv, i);
         else if (arg == L"--vsync") result.vsync = true;
+#ifdef LSC_BENCHMARK_TEST_WARP
+        else if (arg == L"--fail-present-for-test") result.fail_present_for_test = true;
+#endif
     }
     LocalFree(argv);
     result.width = std::clamp(result.width, 320, 7680);
@@ -399,11 +425,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     SetForegroundWindow(hwnd);
     const auto started = std::chrono::steady_clock::now();
     MSG message{};
+    PresentationStats presentation;
+    bool reported_abnormal_present=false;
+    int exit_code=0;
     while (g_running) {
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+        if (!g_running) break;
         const float elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count();
         if (g_options.duration_seconds && elapsed >= g_options.duration_seconds) break;
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -423,8 +453,25 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         context->PSSetShader(pixel_shader, nullptr, 0);
         context->PSSetConstantBuffers(0, 1, &constant_buffer);
         context->Draw(3, 0);
-        swap_chain->Present(g_options.vsync ? 1 : 0, 0);
+        const HRESULT present_result=
+#ifdef LSC_BENCHMARK_TEST_WARP
+            g_options.fail_present_for_test ? E_FAIL :
+#endif
+            swap_chain->Present(g_options.vsync ? 1 : 0, 0);
+        presentation.record(present_result);
+        // No periodic logging or file writes on the steady rendering path.
+        if(presentation.calls==1)presentation.write("first_present");
+        if(present_result!=S_OK && !reported_abnormal_present) {
+            reported_abnormal_present=true;
+            if(presentation.calls!=1)presentation.write("first_non_success");
+        }
+        if(FAILED(present_result)) {
+            fprintf(stderr,"Device removal reason: 0x%08X\n",unsigned(device->GetDeviceRemovedReason()));
+            exit_code=startup_failure("present",17,present_result,hwnd);
+            break;
+        }
     }
+    presentation.write("finished");
 
     release(constant_buffer);
     release(pixel_shader);
@@ -434,5 +481,5 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     release(context);
     release(device);
     DestroyWindow(hwnd);
-    return 0;
+    return exit_code;
 }

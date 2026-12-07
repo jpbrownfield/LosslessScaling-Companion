@@ -23,13 +23,19 @@ def _chain(value):
 
 
 def capture_metrics(paths, pid, chain=None, warmup=2.):
-    rows = [row for path in paths for row in read_presentmon_csv(path)
-            if str(row.get("ProcessID", "")).strip() == str(pid)
-            and (chain is None or _chain(row.get("SwapChainAddress")) == chain)]
+    rows, observed = [], {}
+    for path in paths:
+        for row in read_presentmon_csv(path):
+            row_pid = str(row.get("ProcessID", "")).strip()
+            observed[row_pid] = observed.get(row_pid, 0)+1
+            if row_pid == str(pid) and (chain is None or _chain(row.get("SwapChainAddress")) == chain):
+                rows.append(row)
     summary = summarize_presentmon_rows(rows, warmup_seconds=warmup)
     times = [value for row in rows for value in [presentmon_time_seconds(row)] if value is not None]
     summary["span_seconds"] = max(times)-min(times) if times else 0
     summary["swapchain_verified"] = chain is not None and bool(rows)
+    summary["raw_rows"] = len(rows)
+    summary["observed_process_rows"] = observed
     return summary
 
 
@@ -152,7 +158,7 @@ def cap_response_check(*, rtss, profile, presentmon, directory, process_names, s
     trial = max(minimum, int(fixed_cap*.9))
     if trial == fixed_cap:
         return {"status": "inconclusive", "reason": "FPS bounds leave no room for an actuator test"}
-    capture = PresentMonCapture(presentmon, Path(directory)/"cap-response")
+    capture = PresentMonCapture(presentmon, Path(directory)/"cap-response", process_id=source_pid)
     try:
         rtss.apply_profile(profile, profile, framerate_limit=trial)
         if rtss.read_limit(profile) != trial:
@@ -191,7 +197,7 @@ def cap_enforcement_preflight(*, rtss, profile, presentmon, directory, process_n
             sample_callback(label)
         if rtss.read_limit(profile) != fixed_cap:
             raise RuntimeError("RTSS initial/restored cap readback failed")
-        capture = PresentMonCapture(presentmon, Path(directory)/label)
+        capture = PresentMonCapture(presentmon, Path(directory)/label, process_id=source_pid)
         try:
             capture.start(process_names, seconds)
             capture.wait(timeout=seconds+15)
@@ -206,16 +212,22 @@ def cap_enforcement_preflight(*, rtss, profile, presentmon, directory, process_n
         matched = enough and fps is not None and abs(fps-cap) <= max(1., cap*.03)
         return {"requested_cap": cap, "measured_fps": fps, "rows": summary["rows"],
                 "span_seconds": summary["span_seconds"], "sufficient_evidence": enough,
-                "runtime_enforced": bool(matched)}
+                "runtime_enforced": bool(matched), "raw_rows": summary["raw_rows"],
+                "observed_process_rows": summary["observed_process_rows"], "source_pid": source_pid}
 
     baseline = measure("cap-baseline")
     initial = evidence(baseline, fixed_cap)
     if not initial["runtime_enforced"]:
         excessive = initial["sufficient_evidence"] and initial["measured_fps"] is not None and initial["measured_fps"] > fixed_cap+max(1., fixed_cap*.03)
+        if not initial["raw_rows"]:
+            reason = f"PresentMon recorded no source frames for workload PID {source_pid}; inspect the source capture and workload presentation logs"
+        elif excessive:
+            reason = "Measured source FPS exceeds the requested RTSS cap; check RTSS application detection and hook attachment"
+        else:
+            reason = "The source is below the requested cap or source-rate ETW evidence is insufficient"
         return {"status": "fail" if excessive else "inconclusive", "initial": initial,
                 "initial_cap": fixed_cap, "runtime_enforcement_verified": False,
-                "reason": "Measured source FPS exceeds the requested RTSS cap; check RTSS application detection and hook attachment"
-                    if excessive else "The source is below the requested cap or source-rate ETW evidence is insufficient"}
+                "reason": reason}
     if sample_callback:
         sample_callback("cap-response")
     result = cap_response_check(rtss=rtss, profile=profile, presentmon=presentmon,

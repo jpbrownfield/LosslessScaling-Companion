@@ -1,6 +1,6 @@
 # RTSS Dynamic Limiting Notes
 
-Updated: 2026-11-25. Implementation: policy 2, host build-7-lsc.15.
+Updated: 2026-12-07. Implementation: policy 2, host build-7-lsc.17.
 
 ## Objective and implementation status
 
@@ -194,6 +194,36 @@ cleanup failures remain visible and prevent success.
 ```
 
 ## Validation and remaining hardware acceptance
+
+The December 7 upload (`ls-companion-diagnostics-20261207T025005Z.zip`)
+launched the workload on the display-associated 3090 Ti and stored the initial
+240 FPS RTSS cap. The eight-second preflight captured 3,648 LS rows and no source
+rows or source CSV. It stopped before the long adaptive and overhead stages.
+This does not establish runtime cap enforcement, actual LS adapter identity, or
+adaptive benefit. Cleanup reported restoration of RTSS and private LS settings.
+
+Source-cap captures now select the owned workload PID directly with
+`--process_id`, instead of depending on executable-name resolution. The initial,
+reduced and restored caps all use this same capture mode. ABBA and adaptive
+source/LS captures retain their existing measurement settings. Missing source
+frames remain inconclusive and never pass using LS frames or workload counters.
+
+Each capture retains its command, target, recorder PID, exit code, QPC boundaries,
+and stdout/stderr. Missing-source results include the PIDs actually seen. The
+bundled workload reports its first `Present()` result, first abnormal result and
+final cumulative submitted/occluded/failed counts with QPC timestamps. A failed
+`Present()` ends the workload with its HRESULT and device-removal reason rather
+than silently continuing. The runner requests a graceful close only for its own
+bundled workload window, with bounded termination fallback, to preserve the final
+snapshot. These counters describe API return values and cannot certify delivered
+FPS or replace ETW enforcement evidence. There is no periodic render-thread log
+or telemetry polling; ordinary rendering updates only local counters.
+
+The exact uploaded PresentMon 2.5.1 binary was verified by SHA-256 locally. Live
+ETW reproduction here returned access denied even on a private test desktop;
+the next target-machine ZIP is needed to distinguish process-name exclusion,
+failed/occluded rendering and missing ETW completion evidence. Private-desktop
+WARP checks validate the native reporting paths, not live RTSS enforcement.
 
 Deterministic Python/native checks cover low LS utilization, isolated/persistent
 stalls, useful/ineffective trials, shadow mode, uniform slowdown, cap response,

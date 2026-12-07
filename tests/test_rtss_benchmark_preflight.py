@@ -12,6 +12,27 @@ from scripts.benchmark_lossless_scaling import main
 
 
 class CapPreflightTests(unittest.TestCase):
+    def test_ls_rows_cannot_substitute_for_missing_source_frames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root/'ls-only.csv'
+            path.write_text('Application,ProcessID,TimeInMs,MsBetweenPresents\n'+
+                            '\n'.join(f'LosslessScaling.exe,200,{i*4},4' for i in range(2000)))
+            with patch('companion.services.adaptive_benchmark.PresentMonCapture') as capture:
+                capture.return_value.csv_files.return_value = [path]
+                rtss = Mock()
+                rtss.read_limit.return_value = 240
+                result = cap_enforcement_preflight(rtss=rtss, profile=Mock(), presentmon=root/'p.exe',
+                    directory=root, process_names=['LSBenchmark.exe', 'LosslessScaling.exe'],
+                    source_pid=100, fixed_cap=240, minimum=30)
+            self.assertEqual(result['status'], 'inconclusive')
+            self.assertIn('no source frames', result['reason'])
+            self.assertEqual(result['initial']['observed_process_rows'], {'200': 2000})
+            self.assertEqual(result['initial']['raw_rows'], 0)
+            self.assertFalse(result['runtime_enforcement_verified'])
+            capture.assert_called_once_with(root/'p.exe', root/'cap-baseline', process_id=100)
+            rtss.apply_profile.assert_not_called()
+
     def run_preflight(self, root, rates, *, seconds=8., fail_capture=None):
         limit = [240]
         rtss = Mock()
@@ -19,7 +40,8 @@ class CapPreflightTests(unittest.TestCase):
         rtss.apply_profile.side_effect = lambda *_, **kw: limit.__setitem__(0, kw['framerate_limit'])
         captures = []
 
-        def capture_factory(_exe, directory):
+        def capture_factory(_exe, directory, *, process_id):
+            self.assertEqual(process_id, 100)
             index = len(captures)
             capture = Mock()
             captures.append(capture)
