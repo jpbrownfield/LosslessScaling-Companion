@@ -28,6 +28,7 @@ def diagnostic():
         config.preferred_scaling_gpu_name = "NVIDIA GeForce RTX 5050"
         config.auto_route_gpu_to_display = False
         config.ls_gpu_id_map = {RTX_3090: 1, RTX_5050: 6}
+        config.ls_display_id_map = {r"\\.\DISPLAY1": 1, r"\\.\DISPLAY2": 2}
         router = GpuRouter(lambda: [
             {"deviceName": r"\\.\DISPLAY1", "name": "NVIDIA GeForce RTX 3090",
              "deviceId": RTX_3090, "primary": True},
@@ -63,6 +64,15 @@ def diagnostic():
 
 
 class GpuRouteDiagnosticTests(unittest.TestCase):
+    def test_incomplete_display_calibration_warns_even_when_gpu_matches(self):
+        with diagnostic() as (runner, automation, server):
+            server.config.ls_display_id_map.pop(r"\\.\DISPLAY2")
+            result = runner._gpu_route_validation()
+            self.assertEqual(result["status"], "warn")
+            self.assertTrue(result["details"]["checks"]["renderingGpuMatchesRequestedGpu"])
+            automation.set_scaling.assert_not_called()
+            server.profile_manager.save_config.assert_not_called()
+
     def test_correct_rendering_gpu_with_wrong_output_monitor_fails(self):
         with diagnostic() as (runner, automation, server):
             server.process_watcher.scaling_output_display.return_value = r'\\.\DISPLAY1'
