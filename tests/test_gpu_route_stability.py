@@ -312,7 +312,8 @@ class GpuMapFreshnessTests(unittest.TestCase):
         live = inventory_fingerprint(
             GpuRouter(lambda: adapters(), lambda hwnd: None).detect())
         automation, _ = self._controller(
-            ls_gpu_id_map={RTX_3090: 2, RTX_5050: 1}, ls_gpu_map_fingerprint=live)
+            ls_gpu_id_map={RTX_3090: 2, RTX_5050: 1}, ls_gpu_map_fingerprint=live,
+            ls_display_id_map={r"\\.\DISPLAY1": 1, r"\\.\DISPLAY2": 2})
         status = automation.gpu_map_status()
         self.assertEqual(status["state"], "ok")
         self.assertEqual(status["mappedGpus"], 2)
@@ -385,6 +386,7 @@ class GpuMapFreshnessTests(unittest.TestCase):
         self.assertEqual(stale["status"], "fail")
         automation.profile_manager.config.ls_gpu_id_map[RTX_3090] = 2
         automation.profile_manager.config.ls_gpu_map_fingerprint = live
+        automation.profile_manager.config.ls_display_id_map = {r"\\.\DISPLAY1": 1, r"\\.\DISPLAY2": 2}
         self.assertEqual(runner._gpu_routing()["status"], "pass")
 
 

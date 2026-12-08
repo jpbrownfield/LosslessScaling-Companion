@@ -83,7 +83,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument("--adaptive-acceptance", action="store_true", help="Add fixed-cap monitoring ABBA and independent LS feedback acceptance verdicts")
     parser.add_argument("--monitoring-phase-seconds", type=float, default=20.)
-    parser.add_argument("--single-gpu-name", help="Adaptive acceptance only: temporarily run the workload and LS on this uniquely named GPU, with NR off")
+    gpu_selection = parser.add_mutually_exclusive_group()
+    gpu_selection.add_argument("--single-gpu-name", help="Adaptive acceptance only: temporarily run the workload and LS on this uniquely named GPU, with NR off")
+    gpu_selection.add_argument("--single-gpu-auto", action="store_true", help="Adaptive acceptance only: use the initial monitor and its GPU, with NR off")
     parser.add_argument("--rtss-path")
     parser.add_argument("--minimum-fps", type=int, default=30)
     parser.add_argument("--maximum-fps", type=int, default=120)
@@ -110,7 +112,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def monitor_workload_bounds() -> Dict:
     class MonitorInfo(ctypes.Structure):
         _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
-                    ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+                    ("work", wintypes.RECT), ("flags", wintypes.DWORD),
+                    ("device", wintypes.WCHAR * 32)]
 
     native = ctypes.windll.user32
     native.GetForegroundWindow.argtypes = []
@@ -133,7 +136,8 @@ def monitor_workload_bounds() -> Dict:
         width, height = rect.right - rect.left, rect.bottom - rect.top
         if not 320 <= width <= 7680 or not 240 <= height <= 4320:
             raise ValueError("Monitor resolution is outside the bundled workload's supported range")
-        return {"left": rect.left, "top": rect.top, "width": width, "height": height}
+        return {"left": rect.left, "top": rect.top, "width": width, "height": height,
+                "deviceName": info.device}
     finally:
         if previous:
             dpi_context(previous)
@@ -316,15 +320,18 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             file=sys.stderr,
         )
         return 2
-    if args.single_gpu_name and not (args.adaptive_acceptance and args.dynamic_limiter):
-        print("--single-gpu-name requires --dynamic-limiter --adaptive-acceptance", file=sys.stderr)
+    single_gpu = args.single_gpu_name or args.single_gpu_auto
+    if single_gpu and not (args.adaptive_acceptance and args.dynamic_limiter):
+        print("Single-GPU selection requires --dynamic-limiter --adaptive-acceptance", file=sys.stderr)
         return 2
 
     try:
         benchmark_exe, bundled_workload = resolve_benchmark_executable(args.benchmark_exe)
-        if args.single_gpu_name and not bundled_workload:
+        if single_gpu and not bundled_workload:
             raise ValueError("Single-GPU acceptance requires the bundled workload for verified adapter selection")
-        monitor_bounds = monitor_workload_bounds() if args.monitor_resolution else None
+        monitor_bounds = monitor_workload_bounds() if args.monitor_resolution or args.single_gpu_auto else None
+        if args.single_gpu_auto and not monitor_bounds.get("deviceName"):
+            raise RuntimeError("Could not identify the initial benchmark display")
         if monitor_bounds:
             if not bundled_workload:
                 raise ValueError("--monitor-resolution requires the bundled workload")
@@ -445,10 +452,11 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
     }
     exit_code = 0
     try:
-        if args.single_gpu_name:
+        if single_gpu:
             from companion.services.single_gpu_benchmark import SingleGpuSetup
-            single_gpu_setup = SingleGpuSetup(manager, automation, watcher, args.single_gpu_name, run_dir)
-            report["single_gpu_request"] = {"requested": args.single_gpu_name, "selected": single_gpu_setup.gpu,
+            single_gpu_setup = SingleGpuSetup(manager, automation, watcher, args.single_gpu_name, run_dir,
+                display_device=monitor_bounds["deviceName"] if args.single_gpu_auto else None)
+            report["single_gpu_request"] = {"requested": args.single_gpu_name or "initial-monitor", "selected": single_gpu_setup.gpu,
                                             "adapter_display": single_gpu_setup.adapter_display,
                                             "profile": single_gpu_setup.profile.model_dump(mode="json")}
         default_limiter = default_profile_limiter_settings(
@@ -654,6 +662,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                     report["single_gpu_host"] = host
                     if host.get("capture", {}).get("captures", 0) > 0 and host.get("presentationPacing", {}).get("presentationLuid"):
                         report["single_gpu_identity"] = verify_gpu_context(report["source_adapter"], host, single_gpu_setup.gpu["name"])
+                        report["single_gpu_output"] = single_gpu_setup.verify_output_display()
                         break
                     if workload.poll() is not None or time.monotonic() >= route_deadline:
                         pacing = host.get("presentationPacing", {})
@@ -815,6 +824,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             if single_gpu_setup:
                 context = presentation_status(manager.config.lossless_scaling_exe_path, instance, binding=limiter._session.binding)
                 report["single_gpu_identity_final"] = verify_gpu_context(report["source_adapter"], context, single_gpu_setup.gpu["name"])
+                report["single_gpu_output_final"] = single_gpu_setup.verify_output_display()
             if convergence["status"] != "pass":
                 exit_code = 4
     except KeyboardInterrupt:

@@ -36,7 +36,7 @@ class SingleGpuBenchmarkTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 verify_gpu_context(source, invalid, GPU["name"])
 
-    def setup_session(self, directory, inventory=None):
+    def setup_session(self, directory, inventory=None, requested="3090", display_device=None):
         settings = Path(directory) / "Settings.xml"
         settings.write_bytes(b"original private settings")
         default = Profile(id="default", name="Default", is_default=True,
@@ -50,8 +50,37 @@ class SingleGpuBenchmarkTests(unittest.TestCase):
         watcher = Mock()
         watcher.check_is_lossless_scaling_running.return_value = False
         with patch("companion.services.single_gpu_benchmark.assert_private_settings"):
-            setup = SingleGpuSetup(manager, automation, watcher, "3090", directory)
+            setup = SingleGpuSetup(manager, automation, watcher, requested, directory, display_device=display_device)
         return setup, automation, watcher, settings, default
+
+    def test_auto_selection_uses_initial_nonprimary_monitor_and_any_gpu_model(self):
+        gpu = {"name": "AMD Radeon RX 7900 XTX", "deviceId": "pci-amd", "lsGpuId": 3}
+        displays = [
+            {"gpuDeviceId": GPU["deviceId"], "deviceName": r"\\.\DISPLAY1", "lsDisplayId": 2, "primary": True},
+            {"gpuDeviceId": gpu["deviceId"], "deviceName": r"\\.\DISPLAY2", "lsDisplayId": 1},
+            {"gpuDeviceId": gpu["deviceId"], "deviceName": r"\\.\DISPLAY3", "lsDisplayId": 4},
+        ]
+        inventory = {"gpus": [GPU, gpu], "displays": displays}
+        with tempfile.TemporaryDirectory() as directory:
+            setup, automation, *_ = self.setup_session(directory, inventory, requested=None,
+                                                      display_device=r"\\.\DISPLAY3")
+            self.assertEqual(setup.gpu, gpu)
+            self.assertEqual(setup.adapter_display, r"\\.\DISPLAY3")
+            self.assertEqual(setup.profile.native_scaling_settings["OutputDisplayId"], "4")
+            automation._scaling_output_display.return_value = r"\\.\DISPLAY3"
+            self.assertTrue(setup.verify_output_display()["verified"])
+            for actual in (None, r"\\.\DISPLAY2"):
+                automation._scaling_output_display.return_value = actual
+                with self.assertRaisesRegex(RuntimeError, "output monitor"):
+                    setup.verify_output_display()
+
+    def test_auto_selection_disambiguates_identical_gpu_names_by_display_owner(self):
+        other = {**GPU, "deviceId": "other-card", "lsGpuId": 1}
+        inventory = {"gpus": [other, GPU], "displays": [
+            {"gpuDeviceId": GPU["deviceId"], "deviceName": r"\\.\DISPLAY2"}]}
+        self.assertEqual(select_gpu(inventory, display_device=r"\\.\display2"), GPU)
+        with self.assertRaisesRegex(RuntimeError, "display is unavailable"):
+            select_gpu(inventory, display_device=r"\\.\DISPLAY9")
 
     def test_source_display_belongs_to_selected_gpu_and_prefers_its_primary_display(self):
         displays = [

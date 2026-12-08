@@ -21,6 +21,14 @@ runner already existed in the released application. Revision 15 separates source
 observation from NR and adds the dedicated 3090 acceptance recipe; those changes
 still require live acceptance on the target machine.
 
+The debug acceptance recipe now selects the initial foreground monitor and its
+attached GPU automatically (`--single-gpu-auto`), regardless of GPU model. It
+pins the workload adapter using that display, sets LS's output to the same
+display, and verifies both the actual GPU LUIDs and the output monitor. The
+explicit `--single-gpu-name` override remains available for manual CLI runs.
+GPU/display calibration now probes every connected display, including multiple
+displays on one GPU, and reports partial results until every display is verified.
+
 | Component | Implementation |
 | --- | --- |
 | Native timing and identity | `native/addon_manager/hdr_probe.cpp`, `pacing_probe.h` |
@@ -147,9 +155,9 @@ The existing RTSS manager restores/removes only its managed limiter keys.
 
 ## Acceptance benchmark and reports
 
-The last **Debug / Application tests** item is **Adaptive RTSS: single-GPU 3090
-and monitoring overhead (about 8 minutes)**. It explicitly selects the uniquely
-mapped 3090 (including a 3090 Ti), runs both the workload and LS on it, and uses
+The last **Debug / Application tests** item is **Adaptive RTSS: initial monitor GPU
+and monitoring overhead (about 8 minutes)**. It selects the initial foreground
+monitor's GPU, runs both the workload and LS on that GPU and display, and uses
 temporary WGC / LSFG 3 / Scaling Off / SDR settings with NR and ReShade disabled.
 The workload reports its actual D3D11 device; capture and presentation LUIDs must
 match that device. Missing/ambiguous adapters or mismatched routes fail instead
@@ -157,7 +165,7 @@ of falling back to another GPU. The private XML and prior deployment are restore
 afterward, including failure paths. No saved profile or learned cap is replaced.
 
 The existing **Run limiter benchmark** button uses the same measurement runner
-with the current routing/settings, without forcing a 3090. Both require RTSS installed/running, verified
+with the current routing/settings. Both require RTSS installed/running, verified
 PresentMon, the bundled workload and a current Companion host.
 
 The run includes:
@@ -190,7 +198,7 @@ Exceptions/interruptions restore the monitoring state and temporary RTSS profile
 cleanup failures remain visible and prevent success.
 
 ```powershell
-.\.venv\Scripts\python.exe scripts/benchmark_lossless_scaling.py --dynamic-limiter --adaptive-acceptance --single-gpu-name 3090 --monitor-resolution --duration 300 --gpu-headroom 15 --input-probes 0 --yes
+.\.venv\Scripts\python.exe scripts/benchmark_lossless_scaling.py --dynamic-limiter --adaptive-acceptance --single-gpu-auto --monitor-resolution --duration 300 --gpu-headroom 15 --input-probes 0 --yes
 ```
 
 ## Validation and remaining hardware acceptance

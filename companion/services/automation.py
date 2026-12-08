@@ -1866,23 +1866,27 @@ class AutomationController:
         """Report whether the calibrated LS GPU map matches this machine.
 
         Returns one of ok (map present and fingerprint matches), stale
-        (topology changed since calibration), missing (multi-GPU box with no
-        calibration yet), or unnecessary (zero/one GPU: enumeration order is
-        unambiguous). Callers should fail loudly on stale and warn on missing.
+        (topology changed since calibration), missing (GPU/display routes are
+        incomplete), or unnecessary (at most one GPU and one display).
+        Callers should fail loudly on stale and warn on missing.
         """
         from .gpu_router import inventory_fingerprint, _ls_id_for_device, _normalize_gpu_map
 
         inventory = self.gpu_router.detect()
         live = inventory_fingerprint(inventory)
         gpu_count = len(inventory.get("gpus", []))
+        displays = inventory.get("displays", [])
         config = self.profile_manager.config
+        display_map = _normalize_gpu_map(getattr(config, "ls_display_id_map", None))
+        mapped_displays = sum(str(item.get("deviceName") or "").casefold() in display_map
+                              for item in displays)
         stored = dict(getattr(config, "ls_gpu_id_map", None) or {})
         recorded = getattr(config, "ls_gpu_map_fingerprint", None)
         normalized = _normalize_gpu_map(stored)
         slots = [_ls_id_for_device(gpu.get("deviceId", ""), normalized)
                  for gpu in inventory.get("gpus", [])]
         mapped_count = sum(slot is not None for slot in slots)
-        if gpu_count < 2:
+        if gpu_count < 2 and len(displays) < 2:
             state = "unnecessary"
         elif not stored:
             state = "missing"
@@ -1892,6 +1896,8 @@ class AutomationController:
             state = "missing"
         elif len(set(slots)) != gpu_count:
             state = "stale"
+        elif len(displays) > 1 and mapped_displays != len(displays):
+            state = "missing"
         else:
             state = "ok"
         from .gpu_router import ghost_signature, GpuRouter
@@ -1904,6 +1910,8 @@ class AutomationController:
             "liveFingerprint": live,
             "recordedFingerprint": recorded,
             "mappedGpus": mapped_count,
+            "displayCount": len(displays),
+            "mappedDisplays": mapped_displays,
             "ghostSignature": ghost_signature(counts),
             "ghosts": ghosts,
         }
@@ -2302,7 +2310,7 @@ class AutomationController:
         """Identify the correct LS GPU/display indices via the benchmark workload.
 
         Launches the benchmark workload as a scaling target, places it on each
-        physical GPU's display in turn, and sweeps LS GPU ids until PresentMon
+        connected display in turn, and sweeps LS GPU/output ids until PresentMon
         proves Lossless Scaling emits frames and its current device report
         identifies the requested physical GPU. Winners persist through
         _persist_verified_route, so later scaling resolves stable PCI
@@ -2335,10 +2343,11 @@ class AutomationController:
             raise RuntimeError(f"GPU calibration cannot enumerate displays ({error})")
         gpus = list(inventory.get("gpus", []) or [])
         displays = list(inventory.get("displays", []) or [])
-        if len(gpus) < 2:
+        if len(gpus) < 2 and len(displays) < 2:
             return {"state": "unnecessary", "gpuCount": len(gpus),
+                    "displayCount": len(displays), "mappedDisplays": {},
                     "mapped": {}, "tried": 0,
-                    "detail": "Single-GPU system: enumeration order is unambiguous"}
+                    "detail": "Only one GPU and display route is available"}
         default_profile = next(
             (item for item in self.profile_manager.config.profiles
              if item.is_default),
@@ -2385,14 +2394,28 @@ class AutomationController:
             self.process_watcher.check_is_lossless_scaling_running())
         workload = None
         mapped: Dict[str, int] = {}
+        mapped_displays: Dict[str, int] = {}
         missing_device_report = False
         missing_output_report = False
         tried = 0
-        budget = self.ROUTE_REPAIR_BUDGET * max(1, len(gpus))
+        targets = []
+        for gpu in gpus:
+            connected = [item for item in displays
+                         if str(item.get("gpuDeviceId") or "").casefold()
+                         == str(gpu.get("deviceId") or "").casefold()]
+            connected.sort(key=lambda item: (not bool(item.get("primary")),
+                                              int(item.get("lsDisplayId") or 0)))
+            targets.extend((gpu, item) for item in connected)
+        ordered_ids = self._repair_gpu_order(adapter_report, len(gpus), title)
+        # A ghost-heavy GPU list and reordered outputs can require finding
+        # the adapter first, then continuing through the output candidates.
+        # Give each display its own bounded allowance.
+        attempt_budget = max(self.ROUTE_REPAIR_BUDGET, len(ordered_ids) + len(displays))
+        budget = attempt_budget * max(1, len(targets))
         self._verifying_route = True
         try:
             notify("starting",
-                   f"Probing {len(gpus)} GPUs with {workload_path.name}")
+                   f"Probing {len(gpus)} GPUs and {len(displays)} displays with {workload_path.name}")
             workload = subprocess.Popen(
                 [str(workload_path)], cwd=str(workload_path.parent))
             hwnd = find_largest_window(workload.pid, timeout=window_timeout)
@@ -2403,21 +2426,10 @@ class AutomationController:
                 target_pid=workload.pid, target_hwnd=hwnd,
                 suppress_auto_scale=True,
             )
-            ordered_ids = self._repair_gpu_order(
-                adapter_report, len(gpus), title)
-            for gpu in gpus:
+            for gpu, target_display in targets:
                 pci = str(gpu.get("deviceId") or "")
-                gpu_name = str(gpu.get("name") or "GPU")
-                connected = [
-                    item for item in displays
-                    if str(item.get("gpuDeviceId") or "").casefold() == pci.casefold()
-                ]
-                connected.sort(key=lambda item: (
-                    not bool(item.get("primary")),
-                    int(item.get("lsDisplayId") or 0),
-                ))
-                display_device = str((connected[0].get("deviceName") or "")
-                                     if connected else "")
+                display_device = str(target_display.get("deviceName") or "")
+                gpu_name = f"{gpu.get('name') or 'GPU'} / {target_display.get('name') or display_device}"
                 if display_device:
                     try:
                         if not self.window_manager.move_window_to_display(
@@ -2447,18 +2459,21 @@ class AutomationController:
                 except (TypeError, ValueError):
                     ls_display = 0
                 if not ls_display:
-                    ls_display = int((connected[0].get("lsDisplayId") or 1)
-                                     if connected else 1)
+                    ls_display = int(target_display.get("lsDisplayId") or 1)
                 notify("probing", f"{gpu_name}: sweeping LS GPU ids")
                 # GPU identity alone cannot prove output placement. A stale
                 # display map can render on the 5050 while presenting on the
                 # 3090 monitor. Try the current recipe first, then other outputs.
                 display_ids = list(dict.fromkeys([ls_display, *range(1, len(displays) + 2)]))
-                proven_gpu = None
+                # One GPU map is shared by its displays. Preserve a GPU slot
+                # already proven on an earlier output while finding each
+                # display's own output slot.
+                proven_gpu = mapped.get(pci)
+                target_budget = min(budget, tried + attempt_budget)
                 for ls_gpu, ls_display in ((slot, output) for output in display_ids for slot in ordered_ids):
                     if proven_gpu is not None and ls_gpu != proven_gpu:
                         continue
-                    if tried >= budget:
+                    if tried >= target_budget:
                         break
                     tried += 1
                     notify("attempt",
@@ -2517,22 +2532,24 @@ class AutomationController:
                         self._persist_verified_route(
                             pci, window_device, ls_gpu, ls_display)
                         mapped[pci] = ls_gpu
+                        mapped_displays[window_device] = ls_display
                         notify("verified",
-                               f"{gpu_name} renders as LS GPU {ls_gpu}")
+                               f"{gpu_name} uses LS GPU {ls_gpu}, output {ls_display}")
                         break
                 if tried >= budget:
                     break
             if mapped:
                 self.refresh_gpu_selections()
-            state = ("ok" if len(mapped) == len(gpus)
-                     else "partial" if mapped else "failed")
+            complete = len(mapped) == len(gpus) and len(mapped_displays) == len(displays)
+            state = "ok" if complete else "partial" if mapped else "failed"
             if state != "ok":
                 self.profile_manager.config.ls_gpu_map_fingerprint = None
                 self.profile_manager.save_config()
             notify("done",
-                   f"{len(mapped)}/{len(gpus)} GPUs identified after "
+                   f"{len(mapped)}/{len(gpus)} GPUs and {len(mapped_displays)}/{len(displays)} displays identified after "
                    f"{tried} attempt(s)")
             return {"state": state, "gpuCount": len(gpus), "mapped": mapped,
+                    "displayCount": len(displays), "mappedDisplays": mapped_displays,
                     "tried": tried,
                     "detail": ("LS rendering GPU report is unavailable; enable the Adapter Report add-on and retry."
                                 if missing_device_report and state != "ok" else

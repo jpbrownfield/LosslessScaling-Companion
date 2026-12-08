@@ -213,8 +213,8 @@ class CalibrateGpuMapTests(unittest.TestCase):
         self.assertEqual(result["mapped"], {})
 
     def run_flowing_calibration(self, report_for_slot, initial_report=None, output_for_slot=None,
-                                native_output_reset=None, unchanged_first_route=False):
-        inventory = two_gpu_inventory()
+                                native_output_reset=None, unchanged_first_route=False, inventory=None):
+        inventory = inventory if inventory is not None else two_gpu_inventory()
         automation, manager, _, _, settings = make_automation(inventory)
         automation.presentmon_provider = lambda: Path("PresentMon.exe")
         workload = manager.config_dir / "LSBenchmark.exe"
@@ -249,6 +249,49 @@ class CalibrateGpuMapTests(unittest.TestCase):
             result = automation.calibrate_gpu_map(workload)
         return result, manager
 
+    @staticmethod
+    def shared_gpu_inventory():
+        inventory = two_gpu_inventory()
+        inventory["gpus"] = inventory["gpus"][:1]
+        inventory["displays"][1].update(gpuDeviceId=RTX_3090, deviceId=RTX_3090)
+        return inventory
+
+    def test_one_gpu_calibrates_each_display_with_reversed_output_numbers(self):
+        result, manager = self.run_flowing_calibration(
+            lambda slot: {"device": {"vendorId": 0x10DE, "deviceId": 0x2203}},
+            inventory=self.shared_gpu_inventory(),
+            output_for_slot=lambda slot: r"\\.\DISPLAY2" if slot == 1 else r"\\.\DISPLAY1")
+        self.assertEqual(result["state"], "ok")
+        self.assertEqual(result["gpuCount"], 1)
+        self.assertEqual(result["displayCount"], 2)
+        self.assertEqual(result["mapped"], {RTX_3090: 1})
+        self.assertEqual(result["mappedDisplays"], {r"\\.\DISPLAY1": 2, r"\\.\DISPLAY2": 1})
+        self.assertEqual(manager.config.ls_display_id_map, result["mappedDisplays"])
+
+    def test_one_gpu_never_reports_complete_when_second_display_cannot_be_verified(self):
+        result, manager = self.run_flowing_calibration(
+            lambda slot: {"device": {"vendorId": 0x10DE, "deviceId": 0x2203}},
+            inventory=self.shared_gpu_inventory(), output_for_slot=lambda slot: r"\\.\DISPLAY1")
+        self.assertEqual(result["state"], "partial")
+        self.assertEqual(result["mappedDisplays"], {r"\\.\DISPLAY1": 1})
+        self.assertIsNone(manager.config.ls_gpu_map_fingerprint)
+
+    def test_calibration_status_requires_all_displays_even_with_one_gpu(self):
+        from companion.services.gpu_router import inventory_fingerprint
+
+        inventory = self.shared_gpu_inventory()
+        automation, manager, *_ = make_automation(inventory)
+        with patch.object(GpuRouter, "detect", return_value=inventory):
+            self.assertEqual(automation.gpu_map_status()["state"], "missing")
+            manager.config.ls_gpu_id_map = {RTX_3090: 1}
+            manager.config.ls_gpu_map_fingerprint = inventory_fingerprint(inventory)
+            manager.config.ls_display_id_map = {r"\\.\DISPLAY1": 2}
+            self.assertEqual(automation.gpu_map_status()["state"], "missing")
+            manager.config.ls_display_id_map[r"\\.\DISPLAY2"] = 1
+            status = automation.gpu_map_status()
+        self.assertEqual(status["state"], "ok")
+        self.assertEqual(status["mappedDisplays"], 2)
+
     def test_frames_on_3090_never_validate_5050(self):
         result, manager = self.run_flowing_calibration(
             lambda slot: {"device": {"vendorId": 0x10DE, "deviceId": 0x2203}})
@@ -269,6 +312,16 @@ class CalibrateGpuMapTests(unittest.TestCase):
             initial_report={"lsAdapterNames": names})
         self.assertEqual(result["state"], "ok")
         self.assertEqual(manager.config.ls_gpu_id_map[RTX_5050], 6)
+
+    def test_ghost_adapter_sweep_can_continue_to_a_reordered_output(self):
+        result, manager = self.run_flowing_calibration(
+            lambda slot: {"device": {"vendorId": 0x10DE,
+                                    "deviceId": 0x2D83 if slot == 6 else 0x2203}},
+            initial_report={"lsAdapterNames": ["3090"] * 5 + ["5050"]},
+            output_for_slot=lambda slot: r"\\.\DISPLAY2" if slot == 1 else r"\\.\DISPLAY1")
+        self.assertEqual(result["state"], "ok")
+        self.assertEqual(manager.config.ls_gpu_id_map[RTX_5050], 6)
+        self.assertEqual(result["mappedDisplays"], {r"\\.\DISPLAY1": 2, r"\\.\DISPLAY2": 1})
 
     def test_output_monitor_is_verified_independently_of_rendering_gpu(self):
         # Both GPU slots render frames, but native output numbering is the

@@ -680,7 +680,7 @@ class DiagnosticRunnerTests(unittest.TestCase):
         self.assertIn("rtss",plan)
         self.assertIn("rtss_adaptive_benchmark",runner.LS_MUTATING_TESTS)
 
-    def test_adaptive_debug_test_requests_3090_and_bundles_csv_evidence(self):
+    def test_adaptive_debug_test_uses_initial_monitor_gpu_and_bundles_csv_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             runner = DiagnosticRunner.__new__(DiagnosticRunner)
             runner._behavior_root = Path(directory)/"sandbox"
@@ -689,7 +689,8 @@ class DiagnosticRunnerTests(unittest.TestCase):
                 _verified_benchmark_executable=lambda _: "PresentMon.exe",
                 _benchmark_launch_command=lambda *a, **k: ["--report-dir", "placeholder", "--dynamic-limiter", "--adaptive-acceptance"])
             def run(command):
-                self.assertEqual(command[command.index("--single-gpu-name")+1], "3090")
+                self.assertIn("--single-gpu-auto", command)
+                self.assertNotIn("--single-gpu-name", command)
                 target = Path(command[command.index("--report-dir")+1])/"run"
                 target.mkdir(parents=True)
                 (target/"frames.csv").write_text("frame evidence")

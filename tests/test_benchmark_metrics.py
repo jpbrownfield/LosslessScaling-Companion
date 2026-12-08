@@ -101,18 +101,23 @@ class BenchmarkMetricTests(unittest.TestCase):
             info.monitor.top = 0
             info.monitor.right = 0
             info.monitor.bottom = 2160
+            info.device = r"\\.\DISPLAY3"
             return True
 
         native.GetMonitorInfoW.side_effect = monitor_info
         with patch('scripts.benchmark_lossless_scaling.ctypes.windll.user32', native):
             bounds = monitor_workload_bounds()
-        self.assertEqual(bounds, {'left': -3840, 'top': 0, 'width': 3840, 'height': 2160})
+        self.assertEqual(bounds, {'left': -3840, 'top': 0, 'width': 3840, 'height': 2160,
+                                  'deviceName': r"\\.\DISPLAY3"})
         self.assertEqual(native.SetThreadDpiAwarenessContext.call_args.args, (123,))
 
     def test_dynamic_benchmark_options_and_rtss_readback(self):
         args = parse_args(['--dynamic-limiter', '--monitor-resolution', '--duration', '300', '--ls-gpu-target', '25'])
         self.assertTrue(args.monitor_resolution)
         self.assertEqual(args.ls_gpu_target, 25)
+        self.assertTrue(parse_args(['--single-gpu-auto']).single_gpu_auto)
+        with self.assertRaises(SystemExit):
+            parse_args(['--single-gpu-auto', '--single-gpu-name', '3090'])
         rtss = Mock()
         rtss._profiles_dir.return_value = Path('C:/RTSS/Profiles')
         rtss._get_value.return_value = '91'

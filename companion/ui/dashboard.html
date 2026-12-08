@@ -730,7 +730,7 @@
           <div class="settings-group-content">
             <section class="general-settings-section" aria-label="GPU selection">
               <h3>GPU selection</h3>
-              <div class="form-group section-primary-field"><label for="preferredScalingGpu">Default Scaling GPU</label><div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap"><select id="preferredScalingGpu" style="flex:1; min-width:200px"><option value="__auto__">Match Application Monitor GPU</option></select><button id="calibrateGpusBtn" class="btn btn-secondary" type="button" title="Scale the benchmark workload on each GPU to identify the correct GPU indices">Calibrate GPUs</button></div><div id="gpuCalibrationStatus" class="item-sub" style="white-space:normal"></div></div>
+              <div class="form-group section-primary-field"><label for="preferredScalingGpu">Default Scaling GPU</label><div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap"><select id="preferredScalingGpu" style="flex:1; min-width:200px"><option value="__auto__">Match Application Monitor GPU</option></select><button id="calibrateGpusBtn" class="btn btn-secondary" type="button" title="Scale the benchmark on every connected display to identify its GPU and output indices, including displays sharing one GPU">Calibrate GPUs &amp; Displays</button></div><div id="gpuCalibrationStatus" class="item-sub" style="white-space:normal"></div></div>
               <p class="item-sub" style="white-space:normal;margin-top:8px">Auto uses the GPU connected to the app’s monitor. Choose a GPU to use it by default.</p>
             </section>
             <section class="general-settings-section" aria-label="Window behavior">
@@ -2525,13 +2525,13 @@
       }
       const result = msg.result || {};
       if (result.state === 'unnecessary') {
-        status.textContent = 'Calibration not needed: single-GPU system.';
+        status.textContent = 'Calibration not needed: only one GPU and display route is available.';
       } else if (result.state === 'ok') {
         const mapped = result.mapped || {};
         const ids = [...new Set(Object.values(mapped))].sort();
-        status.textContent = `GPU calibration complete: ${Object.keys(mapped).length} GPU(s) identified (LS GPU ${ids.join(', ')}). GPU indices are now correct.`;
+        status.textContent = `GPU/display calibration complete: ${Object.keys(mapped).length} GPU(s) identified (LS GPU ${ids.join(', ')}), ${Object.keys(result.mappedDisplays || {}).length} display(s) verified.`;
       } else if (result.state === 'partial') {
-        status.textContent = `GPU calibration partial: ${Object.keys(result.mapped || {}).length} of ${result.gpuCount || '?'} GPUs identified after ${result.tried || 0} attempts. ${result.detail || 'Check the log and retry.'}`;
+        status.textContent = `GPU/display calibration partial: ${Object.keys(result.mapped || {}).length} of ${result.gpuCount || '?'} GPUs, ${Object.keys(result.mappedDisplays || {}).length} of ${result.displayCount || '?'} displays verified after ${result.tried || 0} attempts. ${result.detail || 'Check the log and retry.'}`;
       } else {
         status.textContent = `GPU calibration could not identify any GPU after ${result.tried || 0} attempts. ${result.detail || 'Check the log and retry.'}`;
       }

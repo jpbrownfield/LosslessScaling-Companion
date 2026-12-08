@@ -8,7 +8,22 @@ from companion.core.models import Profile
 from .managed_runtime import assert_private_settings
 
 
-def select_gpu(inventory, requested):
+def select_gpu(inventory, requested=None, *, display_device=None):
+    if requested is None:
+        displays = list(inventory.get("displays", []))
+        if display_device:
+            displays = [item for item in displays if str(item.get("deviceName") or "").casefold()
+                        == display_device.casefold()]
+        else:
+            displays.sort(key=lambda item: not item.get("primary", False))
+        if not displays:
+            raise RuntimeError("The initial benchmark display is unavailable; cannot select its GPU")
+        owner = str(displays[0].get("gpuDeviceId") or "").casefold()
+        matches = [gpu for gpu in inventory.get("gpus", [])
+                   if owner and str(gpu.get("deviceId") or "").casefold() == owner]
+        if len(matches) != 1 or not matches[0].get("lsGpuId"):
+            raise RuntimeError("The initial benchmark display needs one mapped GPU; run GPU/display calibration if needed")
+        return matches[0]
     matches = [gpu for gpu in inventory.get("gpus", [])
                if requested.casefold() in str(gpu.get("name") or "").casefold()]
     exact = [gpu for gpu in matches if str(gpu["name"]).casefold() == requested.casefold()]
@@ -39,17 +54,22 @@ def verify_gpu_context(source, host, expected_name):
 
 
 class SingleGpuSetup:
-    def __init__(self, manager, automation, watcher, requested, directory):
+    def __init__(self, manager, automation, watcher, requested, directory, *, display_device=None):
         self.manager, self.automation, self.watcher = manager, automation, watcher
         self.directory = Path(directory)
         inventory = automation.gpu_router.detect()
-        self.gpu = select_gpu(inventory, requested)
+        self.gpu = select_gpu(inventory, requested, display_device=display_device)
         # GDI identifies the physical card's active displays even when DXGI
         # exposes several same-name ghost adapters with different LUIDs.
         displays = [item for item in inventory.get("displays", [])
                     if str(item.get("gpuDeviceId") or "").casefold() == self.gpu["deviceId"].casefold()
                     and item.get("deviceName")]
         displays.sort(key=lambda item: not item.get("primary", False))
+        if display_device:
+            displays = [item for item in displays if item["deviceName"].casefold() == display_device.casefold()]
+            if not displays:
+                raise RuntimeError("The initial benchmark display is not connected to the selected GPU")
+        self.display = displays[0] if displays else None
         self.adapter_display = displays[0]["deviceName"] if displays else None
         default = next((p for p in manager.config.profiles if p.is_default), None)
         self.previous = manager.get_profile_by_id(manager.config.active_profile_id) or default
@@ -60,12 +80,22 @@ class SingleGpuSetup:
                                native_scaling_settings={"CaptureApi": "WGC", "FrameGeneration": "LSFG3",
                                                         "ScalingType": "Off", "HdrSupport": "false",
                                                         "PreferredGpuId": str(self.gpu["lsGpuId"])})
+        if self.display and self.display.get("lsDisplayId"):
+            self.profile.native_scaling_settings["OutputDisplayId"] = str(self.display["lsDisplayId"])
+            self.profile.output_display_device_id = self.display.get("deviceId")
+            self.profile.output_display_name = self.display.get("name")
         self.settings_path = automation.lossless_settings.path
         assert_private_settings(self.settings_path)
         self.settings = self.settings_path.read_bytes()
         self.restore_plan = automation.resolve_deployment_files(self.previous)
         self.was_running = watcher.check_is_lossless_scaling_running()
         self.changed = False
+
+    def verify_output_display(self):
+        actual = self.automation._scaling_output_display()
+        if not self.adapter_display or not actual or actual.casefold() != self.adapter_display.casefold():
+            raise RuntimeError(f"Single-GPU output monitor was not verified: expected {self.adapter_display}, observed {actual}")
+        return {"expected": self.adapter_display, "actual": actual, "verified": True}
 
     def apply(self, hwnd, pid, executable):
         if self.watcher.check_is_lossless_scaling_running():

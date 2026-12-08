@@ -130,7 +130,7 @@ class DiagnosticRunner:
             ("rtss", "RTSS integration readiness", self._rtss),
             ("startup", "Windows startup integration", self._startup),
             ("runtime", "Companion runtime and WebSocket state", self._runtime),
-            ("rtss_adaptive_benchmark", "Adaptive RTSS: single-GPU 3090 and monitoring overhead (about 8 minutes)", self._rtss_adaptive_benchmark),
+            ("rtss_adaptive_benchmark", "Adaptive RTSS: initial monitor GPU and monitoring overhead (about 8 minutes)", self._rtss_adaptive_benchmark),
         )
 
     def _nr_capture_trace(self) -> Dict:
@@ -2080,15 +2080,15 @@ class DiagnosticRunner:
         if state == "stale":
             return self._result(
                 "fail",
-                "The GPU map is stale or contains conflicting slots; recalibrate with "
-                "run_monitor_benchmarks.py --calibrate before trusting LS GPU routes.",
+                "The GPU/display map is stale or contains conflicting slots; use "
+                "Calibrate GPUs & Displays before trusting LS routes.",
                 **details,
             )
         if state == "missing":
             return self._result(
                 "warn",
-                "Multiple GPUs with a missing or incomplete LS GPU map; unmapped routes use "
-                "enumeration order until run_monitor_benchmarks.py --calibrate runs.",
+                "The LS GPU/display map is missing or incomplete; unmapped routes use "
+                "enumeration order until Calibrate GPUs & Displays runs.",
                 **details,
             )
         if self.server.state.gpu_mapping_status.get("state") in {"error", "needs_validation"}:
@@ -2100,7 +2100,7 @@ class DiagnosticRunner:
             "pass",
             "The saved LS GPU map is consistent with this machine; live rendering is not verified by this test."
             if state == "ok" else
-            "A single GPU makes LS GPU calibration unnecessary.",
+            "Only one GPU and display route is available; calibration is unnecessary.",
             **details,
         )
 
@@ -2179,7 +2179,7 @@ class DiagnosticRunner:
         report_root = self._behavior_root.parent / "adaptive-benchmark"
         command = self.server._benchmark_launch_command(workload, presentmon, dynamic_limiter=True)
         command[command.index("--report-dir")+1] = str(report_root)
-        command.extend(["--single-gpu-name", "3090"])
+        command.append("--single-gpu-auto")
         try:
             self._claim_benchmark()
             if self.server.state.is_scaling_active:
@@ -2202,6 +2202,8 @@ class DiagnosticRunner:
                                 ". Telemetry, source-cap response, LS benefit, and observer overhead are reported separately.",
                                 exitCode=code, verdict=verdict, evidenceArchive=Path(archive).name if archive else None,
                                  singleGpuIdentity=report.get("single_gpu_identity"),
+                                 singleGpuRequest=report.get("single_gpu_request"),
+                                 singleGpuOutput=report.get("single_gpu_output"),
                                  singleGpuSettingsRestored=report.get("single_gpu_settings_restored"),
                                  rtssRestored=report.get("rtss_profile_restored"), error=report.get("error"),
                                  workloadStartup=report.get("workload_startup"),
