@@ -22,6 +22,10 @@ class Toast:
     target_y: float
     move_at: float
 
+    @property
+    def height(self) -> int:
+        return self.line.get("height", TOAST_HEIGHT)
+
     def y(self, now: float) -> float:
         progress = min(1.0, max(0.0, (now - self.move_at) / TOAST_MOVE_SECONDS))
         eased = 1 - (1 - progress) ** 3
@@ -52,7 +56,7 @@ class ToastStack:
                 created = float(line.get("created_at", now))
                 expires = (float("inf") if line.get("persistent")
                            else float(line.get("expires_at", created + TOAST_SECONDS)))
-                target = len(updated) * (TOAST_HEIGHT + TOAST_GAP)
+                target = sum(item.height + TOAST_GAP for item in updated)
                 toast = Toast(key, dict(line), created, expires,
                               target + 8, target, now)
             if now < toast.expires_at:
@@ -62,10 +66,11 @@ class ToastStack:
 
     def frames(self, now: float) -> list[Toast]:
         self.toasts = [toast for toast in self.toasts if now < toast.expires_at]
-        for index, toast in enumerate(self.toasts):
-            target = index * (TOAST_HEIGHT + TOAST_GAP)
+        target = 0
+        for toast in self.toasts:
             if target != toast.target_y:
                 toast.source_y = toast.y(now)
                 toast.target_y = target
                 toast.move_at = now
+            target += toast.height + TOAST_GAP
         return list(self.toasts)

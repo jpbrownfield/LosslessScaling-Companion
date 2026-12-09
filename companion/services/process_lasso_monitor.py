@@ -403,7 +403,6 @@ class ProcessLassoScalingMonitor:
             target_hwnd=window.hwnd,
             suppress_auto_scale=True,
             source="Process Lasso",
-            for_scaling=True,
         )
         if not self.state.current_active_profile or self.state.current_active_profile.id != profile.id:
             logger.warning("Process Lasso profile activation did not complete for %s", profile.name)

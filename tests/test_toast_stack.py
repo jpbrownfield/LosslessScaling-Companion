@@ -98,6 +98,28 @@ class NativeToastTests(unittest.TestCase):
             presenter.close()
         self.assertTrue(all(not presenter._user32.IsWindow(hwnd) for hwnd in handles))
 
+    def test_multiline_toast_grows_without_overlapping_or_activating(self):
+        from companion.services import overlay_window as overlay
+
+        presenter = overlay.Win32OverlayPresenter()
+        user32 = presenter._user32
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        long_line = {**line(1), "text": "A long overlay message that needs to wrap across multiple lines. " * 4}
+        try:
+            self.assertTrue(presenter._create_windows())
+            foreground = user32.GetForegroundWindow()
+            with patch.object(overlay._time, "monotonic", return_value=101):
+                presenter._draw_pill([long_line, line(2, 101)], None)
+            presenter._animate_toasts(102)
+            first, second = overlay._Rect(), overlay._Rect()
+            self.assertTrue(user32.GetWindowRect(presenter._toast_slots[1], ctypes.byref(first)))
+            self.assertTrue(user32.GetWindowRect(presenter._toast_slots[2], ctypes.byref(second)))
+            self.assertGreater(first.bottom - first.top, presenter._px(TOAST_HEIGHT))
+            self.assertGreaterEqual(second.top - first.bottom, presenter._px(TOAST_GAP) - 1)
+            self.assertEqual(user32.GetForegroundWindow(), foreground)
+        finally:
+            presenter._teardown_windows()
+
     def test_independent_windows_fade_reflow_and_release_handles(self):
         from companion.services import overlay_window as overlay
 

@@ -1,7 +1,7 @@
 # Companion bridge to FriedSnowman's addon manager
 
 The source of truth is `upstream.lock.json`. Current baseline: **build-7**, commit
-`d13c33ed5f3e094812f2258bb95c523d73047ccb`; Companion revision **14**. This replaces
+`d13c33ed5f3e094812f2258bb95c523d73047ccb`; Companion revision **9**. This replaces
 Echo's integration. There is no conversion of Echo NR settings or package pins.
 
 ## Reproduce the package
@@ -15,10 +15,9 @@ python scripts/build_addon_manager.py
 
 Both source and release downloads are SHA-256 pinned. The script builds the MIT
 host from source, extracts the verified release using its documented `--extract`
-mode, replaces `Lossless.dll` and the rebuilt NR addon/forwarder, and emits
-`build/native/LSAddonManager-Companion.zip`. Other upstream addon binaries,
-runtimes and licences come from that release. Both source ZIPs include the
-patched NR source, pinned dependencies and reproduction commands.
+mode, replaces only `Lossless.dll`, and emits
+`build/native/LSAddonManager-Companion.zip`. The unchanged NR/upscaler binaries
+and all accompanying source, runtimes and licences come from that release.
 The package never includes `nvngx_dlssnr.dll` or user configuration.
 The builder also builds and bundles `LSC-AdapterReport` and the separate MIT
 `LSC-AMDNR` addon. Their sources/licences are in the host source archive.
@@ -29,19 +28,6 @@ not replace our host with an unreviewed upstream release. New upstream versions
 are incorporated by rebuilding and releasing Companion.
 
 ## Deliberate patch surface
-
-Revision 14 removes render-thread waits after NR failures or unsupported profiles.
-The original capture continues unchanged and the failure remains visible until
-explicit retry, reconfiguration or disable. Untagged compute shaders (including
-ReShade's own passes) are skipped rather than treated as failed LS captures.
-Missing models are checked before GPU initialization, with the attempted path in
-the error. Blank model paths use the running executable's default; Companion
-removes captured defaults pointing at retired managed clones. Explicit external
-model paths remain authoritative. `neural_statustest` exercises the actual addon
-on WARP with a missing model, blank default and callback failure status; the
-routing fixture checks that a required callback returning false cannot freeze LS.
-Companion reads explicit addon failures in the background at most once a second
-when the overlay does not already need telemetry, and shows them in runtime status.
 
 Revision 9 adds capture progress diagnostics to the existing host status pipe.
 `capture.traceVersion=1`, `capture.progress` and `capture.shaderSamples` distinguish
@@ -71,19 +57,8 @@ contains `nr_capture_trace.log`, with capture snapshots under
 checks. A successful reproduction requires processed NR frames and complete
 capture telemetry; merely loading the addon or collecting snapshots cannot pass.
 
-For an already failing session, run **DLSS5 NR: inspect current application
-without restarting** (`nr_capture_current`) in Application tests. This read-only
-test preserves the application, settings, deployment and LS process. It exports
-the active preset, observed native settings, actual capture adapter and three
-capture-progress/NR-metric snapshots. Loading the addon or retaining historical
-processed-frame counts cannot produce a processing pass: the frame counts must
-advance during collection. A known requested GPU mismatch remains a warning.
-
-The benchmark reproduction now uses the actual capture adapter from telemetry
-when available and requires a requested GPU to be positively identified. A 3090
-run cannot pass a benchmark requested on the 5050 just because frames processed.
-
-The same read-only collector is also available from the command line:
+For read-only collection from an already failing session, use the same collector
+from the command line instead (this mode never restarts LS):
 
 ```powershell
 .venv/Scripts/python.exe run_live_diagnostics.py --capture-trace <LS_PID> > nr-capture-trace.json
@@ -161,14 +136,7 @@ ReShade and whether passthrough is enabled. `cursor` telemetry reports guard
 installation, Windows errors and suppressed self-replacement count.
 
 Companion also requests WM_SETCURSOR when the verified scaled game regains
-focus, with at most three attempts at 0, 200 and 600 ms. A Companion-owned,
-out-of-context EVENT_SYSTEM_FOREGROUND observer records transitions even when
-an entire Alt-Tab away/return happens between process-monitor polls. Its callback
-only advances an epoch and wakes the worker; all requests run afterward with
-current foreground and session checks. The worker sleeps until a foreground or
-settings/session notification, or the next bounded retry deadline; it adds no
-fast idle polling or render-thread work. Observer failure retains the existing
-one-second polling fallback. The
+focus, with at most three attempts on subsequent process-monitor ticks. The
 recipient must remain in the target process and its foreground window family,
 with the pointer inside the game's client area. A bounded SendMessageTimeout
 lets the game select its own shape (including intentionally no cursor). This
@@ -185,38 +153,6 @@ The real-engine headless test additionally verifies guard installation and
 native status with the supplied LS engine. Neither claims live Alt-Tab coverage.
 See Microsoft's [SetSystemCursor ownership contract](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setsystemcursor)
 and [WM_SETCURSOR handling](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-setcursor).
-
-Revision 10 additionally recovers the engine's custom cursor image cache while
-keeping Multi-display mode enabled. The supplied LS 3.2.2.0 engine publishes the
-HCURSOR before converting it into a renderable image, and an unchanged HCURSOR
-skips conversion. Its foreground callback now advances a cache generation; at
-the next eligible cursor-image update, the render thread clears only the cached
-identity so LS releases and rebuilds its image. This also refreshes custom cursor
-pixels changed by a game without a new handle. A missing image can retry at
-bounded intervals, with at most four build attempts per shape/focus generation.
-Stable valid images are retained. Hidden cursors, nonforeground games and other
-GetCursorInfo callers are unchanged; no synthetic activation, pointer movement,
-visibility override or replacement arrow is used.
-
-Private cache access requires exact PE identity and instruction signatures for
-the cursor update, foreground callback, target window and Multi-display setting.
-An unknown engine disables this recovery and reports ERROR_REVISION_MISMATCH,
-while retaining the existing shared-handle guard. Native `cursor` telemetry
-includes `cacheRecovery`, `cacheRecoveryError`, `cacheInvalidations`,
-`cacheMissingImageRetries` and `cacheFocusEvents`. Native policy tests exercise
-same-handle recovery, intentional hiding, unrelated focus, successful cache
-retention and bounded missing-image retries; the supplied-engine test verifies
-installation. Interactive game Alt-Tab validation remains necessary.
-
-Settings → Display & scaling → Window behavior exposes **Restore custom game
-cursors after Alt+Tab**, enabled by default for existing and new configurations.
-The global preference overrides stale per-profile host snapshots and controls
-both the native cache refresh and the bounded WM_SETCURSOR requests. Host pipe
-receipts `C`/`c` enable/disable recovery immediately and persist it under
-`global.companion.cursor_cache_recovery`; `cursor.controlProtocol=1` advertises
-support and `cursor.recoveryEnabled` confirms the requested state. Disabling
-recovery retains the shared-handle ownership guard and never changes native
-Multi-display mode, cursor visibility settings or window focus.
 
 Revision 6 keeps LS capture running when Companion activates the presentation
 for overlay keyboard input. The managed app and native engine both subscribe
@@ -509,100 +445,40 @@ permissions, recovery and hardware validation limits.
 5. Verify `NeuralRendering-source.zip`, all NR licence files, host source archive,
    this note and the lock survive deployment. Record any new patches here.
 
-## LS-only pacing observer, protocol 2
+## LS-only relative pacing probe
 
-Host build-7-lsc.11 publishes `presentationPacing.version=2` and
-`controlProtocol=1`. The existing validated status pipe accepts these ephemeral
-receipts in addition to the cursor and ReShade controls:
+The host reuses its DXGI Present/Present1 hooks to retain at most 512 successful
+LS presentation intervals, plus CPU time spent inside Present. It excludes
+DXGI_PRESENT_TEST, non-S_OK returns, hidden/minimized/tiny and known helper
+windows, and nested Present calls. Only one active swapchain is measured;
+switches after inactivity and gaps longer than two seconds reset the baseline.
+No source/game process counters are inputs. Snapshots older than two seconds
+return no samples, rather than a stale healthy result.
 
-- `B` plus three zero bytes, uint32 source PID, uint64 source HWND, uint64 LS
-  output HWND, uint64 session-context key (32 bytes, little-endian).
-- `P` enables timing collection; `p` bypasses it for benchmark off arms.
+`presentationPacing` in the existing status pipe and read-only capture report
+contains median/p95/maximum interval, p95 Present call duration, and relative
+stall count (interval greater than 1.5 times the recent median, with at least
+30 intervals). This is measurement-only: a sustained lower rate establishes a
+new baseline, and no FPS cap or headroom reserve is changed. These are submitted
+Present timings, not displayed-frame deadlines, GPU execution durations, or a
+diagnosis of resource starvation. Present blocking includes intentional pacing.
+There are no GPU readbacks or per-frame disk writes for this probe.
 
-Binding validates HWND ownership and the actual `LosslessScaling` output title.
-Unbound snapshots cannot authorize adaptive writes. Output device token and LUID
-come from that swapchain, with metadata refreshed at most once per two seconds.
-Resize/color-space changes, focus, window state/size and monitor/refresh changes
-invalidate the generation. Capture and presentation adapter LUIDs remain separate.
-
-The payload retains median/p95/max interval, p95 time inside Present, relative
-stalls and coverage counters, and adds `sequence`, `generation`, `context`,
-`startedMs`, `endedMs`, `ageMs`, `sourcePid`, `sourceWindow`, `outputWindow`,
-`swapchain`, `device`, `presentationLuid`, `monitor`, `refreshHz`, `monitorWidth`,
-`monitorHeight`, `enabled`, `identityVerified`, `focused`, `dropped`, `totalDropped`
-and `overflow`. Start/end use QPC milliseconds. `dropped` belongs to that completed
-window; `totalDropped` is cumulative. Completed windows are disjoint two-second
-intervals with at most 2,048 retained observations, not a rolling evidence window.
-
-Present/Present1 test calls, failed returns and nested calls are excluded. Fixed
-buffers and a try-lock keep collection bounded; contention drops data instead of
-blocking rendering. Sorting occurs on the telemetry reader after copying/unlocking.
-No GPU waits/readbacks, per-frame allocations or disk logging are added. A disabled
-observer bypasses QPC/timing collection. Unbound legacy profiling remains available
-for the existing capture fixture and never establishes adaptive identity.
-
-Python policy 2 consumes fresh bound windows once, and handles source-cap trials.
-Present submissions and capture-intake response do not prove display deadlines or
-GPU processing time. The acceptance benchmark joins QPC-aligned PresentMon frames
-and separately measures fixed-cap off/on overhead. See
-[`rtss dynamic limiting notes.md`](../../rtss%20dynamic%20limiting%20notes.md).
-
-The release builder runs `lsc_pacing_probe_test`, including duration windows,
-repeated readers, overflow and a CPU collection microbenchmark. The latter is not
-a live GPU frametime verdict. Existing opt-in real-engine capture fixtures remain
-available via `LSC_TEST_CAPTURE_PROBE` and `EAM_PROBE_LS_PACING=1`.
-
-## Standalone HDR probe build (revision 12)
-
-The bridge passes the cursor focus-event epoch into `PresentationPacingSnapshot`.
-This preserves focus-change invalidation in the host while allowing the standalone
-HDR probe to link without the cursor hook implementation. Standalone probes use
-an epoch of zero. Validate with the complete `scripts/build_addon_manager.py`
-build, including the final HDR fixture build, rather than selected host targets.
-
-## ReShade context identity and cursor resume (revision 13)
-
-The November 23 live Warframe trace has a loaded NR addon but zero observed
-dispatches. ReShade was loaded; the successful November 20 benchmark did not load
-it. ReShade wraps the immediate context, while the runtime Dispatch detour receives
-the underlying context. Registering only the wrapper caused the identity filter to
-reject that work before capture diagnostics ran. Device attachment now resolves
-ReShade's owned `IID_UnwrappedObject` interface and verifies its D3D11 context
-interface once. The host retains the public wrapper; the render hook compares the
-native identity. There is no additional per-dispatch query, lock, allocation or
-readback. See ReShade v6.8.0's `source/com_utils.hpp` and
-`source/d3d11/d3d11_device_context.cpp`.
-
-`lsc_routing_test` validates the unwrapping contract, software-device dispatch and
-shader identity, exactly-once callbacks and shutdown. An optional official ReShade
-DLL argument exercises its real hardware proxy, requiring a supported GPU.
-The HDR DLSS5 NR benchmark now enables the latest installed ReShade runtime too.
-It requires ReShade to be installed, verifies its deployed DLL and runtime
-initialization alongside NR frame processing, and restores the previous settings
-and deployment afterward. Its existing capture trace includes cursor counters.
-
-GPU diagnostic fixtures must identify real capture samples with
-`adapterSource="capture_frame"`; a device-creation adapter is not capture proof.
-Both CI test gates save JUnit results and expose individual failures through
-`scripts/report_pytest_failures.py` annotations, including assertion details.
-
-The same trace reports enabled cursor recovery and 56 focus events but no cache
-invalidations. It cannot establish which cursor gate prevented a refresh. New
-`cacheQueries`, `cacheImageQueries`, `cacheHiddenSkips`, `cacheUnfocusedSkips` and
-`cacheSettlingRetries` counters distinguish those paths. Counters use relaxed
-atomics and do not add logging or GPU work to stable frames. A same-handle focus
-return now permits three delayed rechecks even if the cached image pointer is
-non-null: a pointer does not prove its pixels survived resume. The four-attempt
-limit, foreground and visibility requirements remain; Multi-display stays enabled.
-An unhandled WM_SETCURSOR request is reported as `unhandled`, rather than evidence
-of cursor restoration. Interactive Prey and Warframe validation remains required.
+The release builder runs `lsc_pacing_probe_test` (steady cadence, injected stall,
+bounded recovery, rate change, invalid samples). For a real-engine local check,
+build `eam_captureprobe`, set `LSC_TEST_CAPTURE_PROBE` to its absolute path, and run
+`pytest tests/test_addon_host.py -k ls_relative_pacing`. It uses a read-only copy
+of the locally supplied engine at `build/overlay-input-ls/Lossless.dll` and a
+temporary source window with LSFG3 + WGC + HDR + scaling Off. It requires at least
+30 LS intervals but deliberately has no hardware-dependent smoothness threshold.
+Set `EAM_PROBE_LS_PACING=1` when invoking that native probe directly to print the
+measurement line. Installed LS settings and saved limiter calibration are untouched.
 
 ## Distribution and validation limits
 
-The host is MIT; the NR addon is GPL-3.0-only. Its corresponding source ZIP
-contains the patched NR source, recovery tests and build commands. Our package
-also includes `CompanionHost-source.zip` with the same complete source, patched
-host, overlay, build script and exact ImGui/MinHook dependencies.
+The host is MIT; the NR addon is GPL-3.0-only. Its verified corresponding source
+ZIP is retained unchanged. Our package also includes `CompanionHost-source.zip`
+with the patched host, overlay, build script and exact ImGui/MinHook dependencies.
 Other runtimes retain their own notices. Neither the proprietary NR model nor
 Lossless Scaling's engine is redistributed.
 

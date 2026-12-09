@@ -1309,13 +1309,22 @@ class ProfileEffectsTests(unittest.TestCase):
             state.scaling_target_pid = 4242
             state.scaling_target_hwnd = 4343
             state.scaling_owner_profile_id = "game"
-            automation = AutomationController(manager, state, watcher)
+            state.auto_scale_enabled = True
+            manager.config.disable_native_auto_scale = True
+            hotkey = Mock(return_value=True)
+            automation = AutomationController(manager, state, watcher, hotkey_trigger=hotkey)
             seen = []
             automation.overlay_indicator = OverlayIndicator(
                 presenter=seen.append)
             automation.overlay_indicator.log("Scaling started", anchor_hwnd=4343)
             automation.handle_scaling_target_closed()
+            automation._trigger_profile_runtime_actions(
+                Profile(name="Next window", auto_scale=False), reshade_swapped=False,
+                target_pid=5252, target_hwnd=5353,
+            )
 
+            self.assertEqual(events, ["stop"])
+            hotkey.assert_not_called()
             self.assertFalse(state.is_scaling_active)
             self.assertIsNone(state.scaling_target_pid)
             self.assertIsNone(state.scaling_target_hwnd)

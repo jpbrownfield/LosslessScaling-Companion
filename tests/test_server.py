@@ -5,7 +5,7 @@ import urllib.request
 import json
 import threading
 from pathlib import Path
-from unittest.mock import ANY, AsyncMock, Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from companion.core.profile_manager import ProfileManager
 from companion.core.state import AppState
@@ -70,50 +70,6 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
-
-    async def test_nr_health_is_polled_without_reshade_at_most_once_per_second(self):
-        from companion.services.server import addon_runtime_status
-        self.state.is_scaling_active = True
-        clock = [0.0]
-        status = {"available": True, "addons": [{"id": "DLSSNR02", "enabled": True,
-                  "level": 3, "status": "NR model was not found"}]}
-        async def sleep(_):
-            clock[0] += 0.25
-            if clock[0] >= 1.5:
-                raise asyncio.CancelledError
-        async def background(function, *args):
-            return status if function is addon_runtime_status else None
-        with patch.object(self.server.reshade_overlay, "eligible", return_value=False), \
-             patch.object(self.server, "_run_background_thread", new=AsyncMock(side_effect=background)) as run, \
-             patch.object(self.server.live_performance, "refresh"), \
-             patch("companion.services.server.time.monotonic", side_effect=lambda: clock[0]), \
-             patch("companion.services.server.asyncio.sleep", side_effect=sleep):
-            with self.assertRaises(asyncio.CancelledError):
-                await self.server._reshade_overlay_loop()
-        self.assertEqual(sum(call.args[0] is addon_runtime_status for call in run.call_args_list), 2)
-        self.assertEqual(self.state.scaling_runtime_error, "DLSSNR02: NR model was not found")
-        self.assertEqual(self.server._runtime_payload()["scalingRuntimeError"], self.state.scaling_runtime_error)
-        self.state.is_scaling_active = False
-        self.assertEqual(self.server._runtime_payload()["scalingRuntimeError"], "")
-
-    async def test_lost_host_telemetry_reports_unverified_scaling_after_a_grace_period(self):
-        self.state.is_scaling_active = True
-        clock = [0.0]
-        async def sleep(_):
-            if clock[0] < 3:
-                self.assertEqual(self.state.scaling_runtime_error, "")
-            clock[0] += 0.25
-            if clock[0] >= 4:
-                raise asyncio.CancelledError
-        with patch.object(self.server.reshade_overlay, "eligible", return_value=False), \
-             patch.object(self.server, "_run_background_thread", new=AsyncMock(return_value={"available": False, "reason": "Host stopped responding"})), \
-             patch.object(self.server.live_performance, "refresh"), \
-             patch("companion.services.server.time.monotonic", side_effect=lambda: clock[0]), \
-             patch("companion.services.server.asyncio.sleep", side_effect=sleep):
-            with self.assertRaises(asyncio.CancelledError):
-                await self.server._reshade_overlay_loop()
-        self.assertIn("Cannot verify scaling", self.state.scaling_runtime_error)
-        self.assertIn("Host stopped responding", self.state.scaling_runtime_error)
 
     async def test_general_settings_reads_overlap_without_blocking_event_loop(self):
         websocket = self.FakeWebSocket()
@@ -603,30 +559,6 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("checkbox", websocket.messages[-1])
         self.assertTrue(self.manager.config.sunshine_match_encoder_gpu)
 
-    async def test_window_behavior_cursor_setting_defaults_on_persists_and_applies_live(self):
-        self.server.startup_manager = FakeStartupManager()
-        self.server.process_watcher = Mock()
-        self.server.process_watcher.enforce_helper_scaling_control.return_value = True
-        websocket = self.FakeWebSocket()
-        self.server.client_authority[websocket] = "dashboard"
-        self.assertTrue(self.server._control_settings_payload()["restoreGameCursorOnFocus"])
-        for request, enabled in (("SAVE_GENERAL_SETTINGS", False), ("SAVE_CONTROL_SETTINGS", True)):
-            await self.server.process_message(websocket, json.dumps({
-                "type": request, "restoreGameCursorOnFocus": enabled,
-            }))
-            response = json.loads(websocket.messages[-1])
-            self.assertIs(response["controlSettings"]["restoreGameCursorOnFocus"], enabled, response)
-            self.assertIs(ProfileManager(self.manager.config_dir).config.restore_game_cursor_on_focus, enabled)
-        self.assertEqual(self.server.process_watcher.sync_cursor_recovery_setting.call_count, 2)
-        await self.server.process_message(websocket, json.dumps({"type": "SAVE_GENERAL_SETTINGS"}))
-        self.assertEqual(self.server.process_watcher.sync_cursor_recovery_setting.call_count, 2)
-        for request in ("SAVE_GENERAL_SETTINGS", "SAVE_CONTROL_SETTINGS"):
-            await self.server.process_message(websocket, json.dumps({
-                "type": request, "restoreGameCursorOnFocus": "false",
-            }))
-            self.assertIn("checkbox", websocket.messages[-1])
-            self.assertTrue(self.manager.config.restore_game_cursor_on_focus)
-
     async def test_general_settings_save_configures_editable_hotkey_override(self):
         self.server.startup_manager = FakeStartupManager()
         self.server.hotkey_listener = Mock()
@@ -839,19 +771,16 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             dynamic_limiter=True, target_percent=25,
         )
         self.assertIn('--dynamic-limiter', command)
-        self.assertIn('--adaptive-acceptance', command)
         self.assertIn('--monitor-resolution', command)
         self.assertNotIn('--use-default-profile', command)
         self.assertEqual(command[command.index('--duration') + 1], '300')
         self.assertEqual(command[command.index('--gpu-headroom') + 1], '25')
 
-    def test_only_explicit_manual_caps_are_reused_across_dynamic_sessions(self):
+    def test_only_current_headroom_calibration_is_reused_for_dynamic_limits(self):
         from companion.core.models import Profile
         profile = Profile(name='Game', rtss=RtssLimiterConfig(limit_mode='dynamic', learned_framerate_limit=60))
         self.assertEqual(self.server._rtss_limit_for_profile(profile), 240)
         profile.rtss.calibration_policy_version = 1
-        self.assertEqual(self.server._rtss_limit_for_profile(profile), 240)
-        profile.rtss.automatic_calibration_disabled = True
         self.assertEqual(self.server._rtss_limit_for_profile(profile), 60)
 
     def test_dynamic_benchmark_summary_retains_trace_and_convergence(self):
@@ -993,7 +922,6 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(item["type"] == "COMPANION_UPDATE_DOWNLOAD_STARTED" for item in payloads))
         self.assertTrue(any(item["type"] == "COMPANION_UPDATE_DOWNLOADED" for item in payloads))
         self.assertTrue(any(item["type"] == "COMPANION_INSTALLER_LAUNCHED" for item in payloads))
-        self.server.companion_updater.launch_installer.assert_called_once_with("1.1.0", automatic=True)
         self.server.on_installer_launched.assert_called_once_with()
 
     async def test_dashboard_can_download_and_launch_update_in_one_operation(self):
@@ -1025,7 +953,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("COMPANION_UPDATE_DOWNLOADED", types)
         self.assertIn("COMPANION_INSTALLER_STARTING", types)
         self.assertIn("COMPANION_INSTALLER_LAUNCHED", types)
-        self.server.companion_updater.launch_installer.assert_called_once_with("1.1.0", automatic=True)
+        self.server.companion_updater.launch_installer.assert_called_once_with("1.1.0")
         self.server.on_installer_launched.assert_called_once_with()
 
     async def test_tray_can_download_and_launch_detected_update(self):
@@ -1051,7 +979,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, expected)
         self.server.companion_updater.download.assert_called_once_with("1.1.0", progress_callback=ANY)
-        self.server.companion_updater.launch_installer.assert_called_once_with("1.1.0", automatic=True)
+        self.server.companion_updater.launch_installer.assert_called_once_with("1.1.0")
         self.server.on_installer_launched.assert_called_once_with()
 
     async def test_dashboard_can_import_a_detected_graphics_source(self):
@@ -1060,7 +988,6 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         package = {"provider": "reshade", "version": "6.8.0"}
         self.server.graphics_source_importer = Mock()
         self.server.graphics_source_importer.stage.return_value = package
-        self.server.reshade_profiles.prepare_builtin_profiles = Mock(return_value={})
 
         await self.server.process_message(websocket, json.dumps({
             "type": "IMPORT_GRAPHICS_SOURCE",
@@ -1071,39 +998,9 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.server.graphics_source_importer.stage.assert_called_once_with(
             "reshade", "test-operation"
         )
-        self.server.reshade_profiles.prepare_builtin_profiles.assert_called_once_with()
         self.assertEqual(next(json.loads(item) for item in websocket.messages if json.loads(item)["type"] == "GRAPHICS_RELEASE_STAGED"), {
             "type": "GRAPHICS_RELEASE_STAGED", "package": package,
         })
-
-    async def test_reshade_import_reports_a_default_download_failure(self):
-        websocket = self.FakeWebSocket()
-        self.server.client_authority[websocket] = "dashboard"
-        self.server.graphics_source_importer = Mock()
-        self.server.graphics_source_importer.stage.return_value = {"provider": "reshade", "version": "6.8.0"}
-        with patch.object(self.server.reshade_profiles, "prepare_builtin_profiles",
-                          side_effect=ValueError("Default shader download failed")) as prepare:
-            await self.server.process_message(websocket, json.dumps({"type": "IMPORT_GRAPHICS_SOURCE", "provider": "reshade"}))
-        prepare.assert_called_once_with()
-        messages = [json.loads(item) for item in websocket.messages]
-        self.assertFalse(any(item["type"] == "GRAPHICS_RELEASE_STAGED" for item in messages))
-        self.assertTrue(any("Default shader download failed" in item.get("message", "") for item in messages))
-
-    async def test_enabling_reshade_prepares_defaults_before_profile_save(self):
-        websocket = self.FakeWebSocket()
-        self.server.client_authority[websocket] = "dashboard"
-        profile = self.manager.get_profile_by_id("default-browser")
-        data = profile.model_dump(mode="json")
-        data["graphics"]["reshade"]["enabled"] = True
-        with patch.object(self.automation, "refresh_gpu_selections", return_value={}), patch.object(
-            self.automation.gpu_selections, "capture_profile"
-        ), patch.object(self.automation.graphics_resolver, "select_neural_runtime"), patch.object(
-            self.server.reshade_profiles, "prepare_builtin_profiles", side_effect=ValueError("Default shaders unavailable")
-        ) as prepare:
-            await self.server.process_message(websocket, json.dumps({"type": "SAVE_PROFILE", "profile": data}))
-        prepare.assert_called_once_with()
-        self.assertFalse(self.manager.get_profile_by_id(profile.id).graphics.reshade.enabled)
-        self.assertTrue(any("Default shaders unavailable" in json.loads(item).get("message", "") for item in websocket.messages))
 
     def test_startup_detection_accepts_only_release_digest_matched_presentmon(self):
         home = Path(self.temp_dir.name) / "user"
@@ -1261,7 +1158,6 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                 "CaptureApi": "DXGI",
                 "MaxFrameLatency": "1",
                 "QueueTarget": "0",
-                "Path": "native-settings.exe",
             },
             template_title=None,
         )
@@ -1442,7 +1338,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Community Runtime Warning", body)
             self.assertIn("Download Full Add-On build", body)
             self.assertIn('data-addon-download="reshade"', body)
-            self.assertNotIn('data-addon-download="special-k"', body)
+            self.assertIn('data-addon-download="special-k"', body)
             self.assertNotIn('data-addon-import=', body)
             self.assertNotIn('Import downloaded runtime', body)
             self.assertNotIn('Import installed runtime', body)
@@ -1711,7 +1607,6 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         for provider in ("sm86-sr", "amd-neural-render-runtime"):
             self.assertEqual(status["latestVersions"][provider], versions[provider])
         self.assertNotIn("display-commander", status["latestVersions"])
-        self.assertNotIn("special-k", status["latestVersions"])
         self.assertEqual(status["releaseUrls"]["ls-addon-manager"], "https://example.test/ls-addon-manager/v2.0.0")
 
     async def test_readonly_local_client_cannot_mutate_profiles(self):
@@ -1724,37 +1619,6 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(len(self.manager.config.profiles), initial_count)
-        self.assertIn("Dashboard capability token required", websocket.messages[-1])
-
-    async def test_default_reshade_refresh_captures_runtime_before_restoring_off_thread(self):
-        websocket = self.FakeWebSocket()
-        self.server.client_authority[websocket] = "dashboard"
-        main_thread = threading.get_ident()
-        calls = []
-
-        def capture():
-            self.assertNotEqual(threading.get_ident(), main_thread)
-            calls.append("capture")
-
-        def refresh():
-            self.assertNotEqual(threading.get_ident(), main_thread)
-            calls.append("refresh")
-            return {"profiles": [], "refreshed": ["default"], "errors": []}
-
-        with patch.object(self.automation, "capture_reshade_settings", side_effect=capture), patch.object(
-            self.server.reshade_profiles, "refresh_builtin_profiles", side_effect=refresh
-        ):
-            await self.server.process_message(websocket, json.dumps({"type": "REFRESH_RESHADE_DEFAULT_PRESETS"}))
-        self.assertEqual(calls, ["capture", "refresh"])
-        response = json.loads(websocket.messages[-1])
-        self.assertEqual(response["type"], "RESHADE_DEFAULT_PRESETS_REFRESHED")
-        self.assertEqual(response["refreshed"], ["default"])
-
-    async def test_default_reshade_refresh_requires_dashboard_authority(self):
-        websocket = self.FakeWebSocket()
-        with patch.object(self.server.reshade_profiles, "refresh_builtin_profiles") as refresh:
-            await self.server.process_message(websocket, json.dumps({"type": "REFRESH_RESHADE_DEFAULT_PRESETS"}))
-        refresh.assert_not_called()
         self.assertIn("Dashboard capability token required", websocket.messages[-1])
 
     async def test_rtss_profile_delete_requires_confirmation(self):

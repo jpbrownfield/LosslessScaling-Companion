@@ -129,15 +129,13 @@ def summarize_dynamic_limiter(samples: Iterable[Dict], *, target_percent: float,
 
 
 def presentmon_time_seconds(row: Dict[str, str]) -> Optional[float]:
-    # PresentMon 2.x and its legacy CSV output use different millisecond names.
-    # https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md#csv-columns
-    for name, scale in (("TimeInSeconds", 1.), ("CPUStartTimeInSeconds", 1.),
-                        ("CPUStartTime", .001), ("CPUStartQPCTime", .001),
-                        ("CPUStartQPCTimeInMs", .001),
-                        ("CPUStartTimeInMs", .001), ("TimeInMs", .001)):
+    for name, scale in (("TimeInSeconds", 1.0), ("CPUStartTimeInSeconds", 1.0),
+                        ("CPUStartTime", 0.001), ("CPUStartQPCTime", 0.001),
+                        ("CPUStartQPCTimeInMs", 0.001),
+                        ("CPUStartTimeInMs", 0.001), ("TimeInMs", 0.001)):
         value = _number(row.get(name))
         if value is not None:
-            return value*scale
+            return value * scale
     return None
 
 
@@ -146,7 +144,8 @@ def summarize_presentmon_rows(
 ) -> Dict:
     selected = list(rows)
     if warmup_seconds > 0 and selected:
-        times = [presentmon_time_seconds(row) for row in selected]
+        time_names = ("TimeInSeconds", "CPUStartTime", "CPUStartTimeInSeconds")
+        times = [_first(row, time_names) for row in selected]
         available = [value for value in times if value is not None]
         if available:
             cutoff = min(available) + warmup_seconds

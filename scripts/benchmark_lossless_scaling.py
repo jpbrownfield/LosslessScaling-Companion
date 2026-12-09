@@ -35,7 +35,6 @@ from companion.services.benchmark_metrics import (
     summarize_values,
 )
 from companion.services.dynamic_limiter import DynamicLimiterController
-from companion.services.external_process import external_dll_search
 from companion.services.ls_inspector import LosslessScalingInspector
 from companion.services.input_simulator import InputSimulator
 from companion.services.performance_benchmark import (
@@ -45,8 +44,6 @@ from companion.services.performance_benchmark import (
     find_process_id,
     focus_window,
     measure_visible_marker,
-    request_workload_close,
-    workload_presentation_evidence,
 )
 from companion.services.process_watcher import ProcessWatcher
 from companion.services.release_providers import ReleaseManager
@@ -81,14 +78,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--dynamic-limiter", action="store_true",
         help="Exercise the real DynamicLimiterController using a temporary RTSS profile",
     )
-    parser.add_argument("--adaptive-acceptance", action="store_true", help="Add fixed-cap monitoring ABBA and independent LS feedback acceptance verdicts")
-    parser.add_argument("--monitoring-phase-seconds", type=float, default=20.)
-    gpu_selection = parser.add_mutually_exclusive_group()
-    gpu_selection.add_argument("--single-gpu-name", help="Adaptive acceptance only: temporarily run the workload and LS on this uniquely named GPU, with NR off")
-    gpu_selection.add_argument("--single-gpu-auto", action="store_true", help="Adaptive acceptance only: use the initial monitor and its GPU, with NR off")
     parser.add_argument("--rtss-path")
     parser.add_argument("--minimum-fps", type=int, default=30)
     parser.add_argument("--maximum-fps", type=int, default=120)
+    parser.add_argument("--rtss-cap-sweep", action="store_true",
+                        help="Measure 10 FPS steps between the dynamic benchmark's maximum and minimum caps")
     parser.add_argument("--gpu-headroom", "--ls-gpu-target", dest="ls_gpu_target", type=float, default=15.0,
                         help="Minimum spare GPU capacity reserved on LS adapters (percent); old option name remains an alias")
     parser.add_argument("--saturation-threshold", type=float, default=90.0)
@@ -112,8 +106,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def monitor_workload_bounds() -> Dict:
     class MonitorInfo(ctypes.Structure):
         _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
-                    ("work", wintypes.RECT), ("flags", wintypes.DWORD),
-                    ("device", wintypes.WCHAR * 32)]
+                    ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
 
     native = ctypes.windll.user32
     native.GetForegroundWindow.argtypes = []
@@ -136,8 +129,7 @@ def monitor_workload_bounds() -> Dict:
         width, height = rect.right - rect.left, rect.bottom - rect.top
         if not 320 <= width <= 7680 or not 240 <= height <= 4320:
             raise ValueError("Monitor resolution is outside the bundled workload's supported range")
-        return {"left": rect.left, "top": rect.top, "width": width, "height": height,
-                "deviceName": info.device}
+        return {"left": rect.left, "top": rect.top, "width": width, "height": height}
     finally:
         if previous:
             dpi_context(previous)
@@ -278,7 +270,7 @@ def default_profile_limiter_settings(
     configured_limit = (
         profile.rtss.framerate_limit
         if effective_mode == "static"
-        else (profile.rtss.learned_framerate_limit if profile.rtss.automatic_calibration_disabled else None) or profile.rtss.maximum_framerate_limit
+        else profile.rtss.learned_framerate_limit or profile.rtss.maximum_framerate_limit
     )
     return {
         "effective_mode": effective_mode,
@@ -320,18 +312,10 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             file=sys.stderr,
         )
         return 2
-    single_gpu = args.single_gpu_name or args.single_gpu_auto
-    if single_gpu and not (args.adaptive_acceptance and args.dynamic_limiter):
-        print("Single-GPU selection requires --dynamic-limiter --adaptive-acceptance", file=sys.stderr)
-        return 2
 
     try:
         benchmark_exe, bundled_workload = resolve_benchmark_executable(args.benchmark_exe)
-        if single_gpu and not bundled_workload:
-            raise ValueError("Single-GPU acceptance requires the bundled workload for verified adapter selection")
-        monitor_bounds = monitor_workload_bounds() if args.monitor_resolution or args.single_gpu_auto else None
-        if args.single_gpu_auto and not monitor_bounds.get("deviceName"):
-            raise RuntimeError("Could not identify the initial benchmark display")
+        monitor_bounds = monitor_workload_bounds() if args.monitor_resolution else None
         if monitor_bounds:
             if not bundled_workload:
                 raise ValueError("--monitor-resolution requires the bundled workload")
@@ -371,12 +355,6 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
     except Exception as error:
         print(f"PresentMon preflight failed: {error}", file=sys.stderr)
         return 2
-    if args.adaptive_acceptance and not args.dynamic_limiter:
-        print("--adaptive-acceptance requires --dynamic-limiter", file=sys.stderr)
-        return 2
-    if args.adaptive_acceptance and args.monitoring_phase_seconds < 15:
-        print("Monitoring phases must last at least 15 seconds", file=sys.stderr)
-        return 2
     if args.dynamic_limiter and args.no_scale:
         print("--dynamic-limiter cannot be combined with --no-scale.", file=sys.stderr)
         return 2
@@ -412,14 +390,11 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
         scaling_state_probe=lambda: inspector.detect_lossless_scaling_overlay_window()[0],
     )
     workload: Optional[subprocess.Popen] = None
-    workload_stdout = workload_stderr = None
     capture: Optional[PresentMonCapture] = None
     recorder: Optional[GpuSampleRecorder] = None
     limiter: Optional[DynamicLimiterController] = None
     limiter_profile: Optional[Profile] = None
     rtss: Optional[RtssProfileManager] = None
-    monitoring_restore = None
-    single_gpu_setup = None
     scaling_may_have_started = False
     report = {
         "schema_version": 1,
@@ -452,13 +427,73 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
     }
     exit_code = 0
     try:
-        if single_gpu:
-            from companion.services.single_gpu_benchmark import SingleGpuSetup
-            single_gpu_setup = SingleGpuSetup(manager, automation, watcher, args.single_gpu_name, run_dir,
-                display_device=monitor_bounds["deviceName"] if args.single_gpu_auto else None)
-            report["single_gpu_request"] = {"requested": args.single_gpu_name or "initial-monitor", "selected": single_gpu_setup.gpu,
-                                            "adapter_display": single_gpu_setup.adapter_display,
-                                            "profile": single_gpu_setup.profile.model_dump(mode="json")}
+        workload_command = [str(benchmark_exe)]
+        if bundled_workload:
+            workload_command.extend(
+                (
+                    "--width", str(args.width),
+                    "--height", str(args.height),
+                    "--shader-load", str(args.shader_load),
+                    "--duration", str(int(args.duration + 30)),
+                    "--event-log", str(run_dir / "source-input-events.csv"),
+                )
+            )
+        workload_command.extend(args.benchmark_arg)
+        report["workload_command"] = workload_command
+        workload = subprocess.Popen(workload_command, cwd=benchmark_exe.parent)
+        hwnd = find_largest_window(workload.pid, timeout=args.window_timeout)
+        if monitor_bounds:
+            ctypes.windll.user32.SetWindowPos(hwnd, 0, monitor_bounds["left"], monitor_bounds["top"], 0, 0, 0x0005)
+        if not focus_window(hwnd):
+            raise RuntimeError("Windows did not grant the benchmark foreground ownership")
+        report.update({"benchmark_pid": workload.pid, "benchmark_hwnd": hwnd})
+
+        if default_profile:
+            automation.activate_profile(
+                default_profile,
+                str(benchmark_exe),
+                force=True,
+                target_pid=workload.pid,
+                target_hwnd=hwnd,
+                suppress_auto_scale=True,
+            )
+            if state.current_active_profile is not default_profile:
+                raise RuntimeError("The default profile could not be activated for the workload")
+
+        if not args.no_scale:
+            if inspector.detect_lossless_scaling_overlay_window()[0]:
+                raise RuntimeError(
+                    "Lossless Scaling is already active; stop scaling before starting a benchmark"
+                )
+            if not watcher.check_is_lossless_scaling_running() and not watcher.launch_lossless_scaling(force=True):
+                raise RuntimeError("Lossless Scaling could not be launched")
+            scaling_may_have_started = True
+            if not automation.set_scaling(
+                True,
+                profile=default_profile,
+                reason="performance_benchmark",
+                force=True,
+                target_pid=workload.pid,
+                target_hwnd=hwnd,
+                park_runtime_on_stop=False,
+            ):
+                raise RuntimeError("Lossless Scaling did not confirm activation")
+        lossless_pid = find_process_id("LosslessScaling.exe")
+        if args.dynamic_limiter:
+            from companion.services.adapter_report import configured_process
+            instance = configured_process(manager.config.lossless_scaling_exe_path)
+            if not instance:
+                raise RuntimeError("The configured LS instance is unavailable for limiter telemetry")
+            lossless_pid = instance[0]
+        report["lossless_scaling_pid"] = lossless_pid
+        output_hwnd = hwnd
+        if not args.no_scale:
+            _active, overlay_hwnd = inspector.detect_lossless_scaling_overlay_window()
+            if overlay_hwnd:
+                output_hwnd = int(overlay_hwnd)
+        report["latency_output_hwnd"] = output_hwnd
+        process_ids = [workload.pid, *([lossless_pid] if lossless_pid else [])]
+
         default_limiter = default_profile_limiter_settings(
             default_profile,
             globally_enabled=manager.config.rtss_frame_limiting_enabled,
@@ -502,198 +537,37 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             )
             limiter_manager.config.profiles = [limiter_profile]
             limiter_manager.config.active_profile_id = limiter_profile.id
-            limiter_manager.config.lossless_scaling_exe_path = manager.config.lossless_scaling_exe_path
-            limiter_manager.config.addon_manager_enabled = manager.config.addon_manager_enabled
-            limiter_manager.config.addon_manager = manager.config.addon_manager.model_copy(deep=True)
             limiter_manager.config.rtss_frame_limiting_enabled = True
             limiter_manager.config.rtss_install_path = args.rtss_path or manager.config.rtss_install_path
-            rtss.apply_profile(limiter_profile, configured_path=args.rtss_path or manager.config.rtss_install_path,
-                               framerate_limit=args.maximum_fps)
             limiter_manager.save_config()
-        else:
-            report["default_profile_rtss"] = {
-                "enabled": False,
-                "settings_adjusted": False,
-            }
-
-        if rtss and limiter_profile:
-            expected_cap = default_limiter["configured_limit"] if default_limiter else args.maximum_fps
-            readback = rtss.read_limit(limiter_profile)
-            report["rtss_prelaunch"] = {"requested_cap": expected_cap, "stored_cap": readback,
-                                       "runtime_enforcement_verified": False}
-            if readback != expected_cap:
-                raise RuntimeError("RTSS prelaunch profile readback did not match the requested cap")
-        workload_command = [str(benchmark_exe)]
-        if bundled_workload:
-            workload_command.extend(
-                (
-                    "--width", str(args.width),
-                    "--height", str(args.height),
-                    "--shader-load", str(args.shader_load),
-                    "--duration", str(int(args.duration + 120 + (4*args.monitoring_phase_seconds+35 if args.adaptive_acceptance else 0))),
-                    "--event-log", str(run_dir / "source-input-events.csv"),
-                    "--startup-report", str(run_dir / "workload-startup.json"),
-                )
-            )
-        if single_gpu_setup:
-            workload_command.extend(("--adapter-name", single_gpu_setup.gpu["name"],
-                                     "--adapter-report", str(run_dir / "source-adapter.json")))
-            if single_gpu_setup.adapter_display:
-                workload_command.extend(("--adapter-display", single_gpu_setup.adapter_display))
-        workload_command.extend(args.benchmark_arg)
-        report["workload_command"] = workload_command
-        workload_stdout = (run_dir / "workload-stdout.log").open("wb")
-        workload_stderr = (run_dir / "workload-stderr.log").open("wb")
-        startup = subprocess.STARTUPINFO()
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = 1  # SW_SHOWNORMAL: this workload must be visible.
-        with external_dll_search():
-            workload = subprocess.Popen(workload_command, cwd=benchmark_exe.parent,
-                                        stdin=subprocess.DEVNULL, stdout=workload_stdout,
-                                        stderr=workload_stderr, startupinfo=startup)
-        report["benchmark_pid"] = workload.pid
-        hwnd = find_largest_window(workload.pid, timeout=args.window_timeout, process=workload)
-        if monitor_bounds:
-            ctypes.windll.user32.SetWindowPos(hwnd, 0, monitor_bounds["left"], monitor_bounds["top"], 0, 0, 0x0005)
-        if not focus_window(hwnd):
-            raise RuntimeError("Windows did not grant the benchmark foreground ownership")
-        report.update({"benchmark_pid": workload.pid, "benchmark_hwnd": hwnd})
-        if single_gpu_setup:
-            report["source_adapter"] = json.loads((run_dir / "source-adapter.json").read_text(encoding="utf-8"))
-            single_gpu_setup.apply(hwnd, workload.pid, benchmark_exe)
-
-        if default_profile:
-            automation.activate_profile(
-                default_profile,
-                str(benchmark_exe),
-                force=True,
-                target_pid=workload.pid,
-                target_hwnd=hwnd,
-                suppress_auto_scale=True,
-            )
-            if state.current_active_profile is not default_profile:
-                raise RuntimeError("The default profile could not be activated for the workload")
-
-        if not args.no_scale:
-            if inspector.detect_lossless_scaling_overlay_window()[0]:
-                raise RuntimeError(
-                    "Lossless Scaling is already active; stop scaling before starting a benchmark"
-                )
-            if not watcher.check_is_lossless_scaling_running() and not watcher.launch_lossless_scaling(force=True):
-                raise RuntimeError("Lossless Scaling could not be launched")
-            scaling_may_have_started = True
-            if not automation.set_scaling(
-                True,
-                profile=single_gpu_setup.profile if single_gpu_setup else default_profile,
-                reason="performance_benchmark",
-                force=True,
-                target_pid=workload.pid,
-                target_hwnd=hwnd,
-                park_runtime_on_stop=False,
-            ):
-                raise RuntimeError("Lossless Scaling did not confirm activation")
-        lossless_pid = find_process_id("LosslessScaling.exe")
-        if args.dynamic_limiter:
-            from companion.services.adapter_report import configured_process
-            instance = configured_process(manager.config.lossless_scaling_exe_path)
-            if not instance:
-                raise RuntimeError("The configured LS instance is unavailable for limiter telemetry")
-            lossless_pid = instance[0]
-        report["lossless_scaling_pid"] = lossless_pid
-        output_hwnd = hwnd
-        if not args.no_scale:
-            _active, overlay_hwnd = inspector.detect_lossless_scaling_overlay_window()
-            if overlay_hwnd:
-                output_hwnd = int(overlay_hwnd)
-        report["latency_output_hwnd"] = output_hwnd
-        process_ids = [workload.pid, *([lossless_pid] if lossless_pid else [])]
-
-        if args.dynamic_limiter:
             limiter_state = AppState()
             limiter_state.is_scaling_active = True
             limiter_state.current_active_profile = limiter_profile
             limiter_state.current_scaled_target = {
                 "pid": workload.pid,
                 "processName": benchmark_exe.name,
-                "hwnd": hwnd,
             }
             limiter = DynamicLimiterController(limiter_manager, limiter_state, rtss)
             limiter._lossless_pid = lossless_pid
-            limiter_state.scaling_target_hwnd = hwnd
-        capture = PresentMonCapture(presentmon_exe, run_dir, qpc_time_ms=args.dynamic_limiter)
+        else:
+            report["default_profile_rtss"] = {
+                "enabled": False,
+                "settings_adjusted": False,
+            }
+
+        if args.dynamic_limiter and args.rtss_cap_sweep:
+            from companion.services.adaptive_benchmark import cap_enforcement_preflight
+            rtss.apply_profile(limiter_profile, framerate_limit=args.maximum_fps)
+            report["cap_response"] = cap_enforcement_preflight(
+                rtss=rtss, profile=limiter_profile, presentmon=presentmon_exe,
+                directory=run_dir, process_names=[benchmark_exe.name], source_pid=workload.pid,
+                fixed_cap=args.maximum_fps, minimum=args.minimum_fps, step_fps=10,
+            )
+
+        capture = PresentMonCapture(presentmon_exe, run_dir)
         process_names = [benchmark_exe.name]
         if lossless_pid:
             process_names.append("LosslessScaling.exe")
-        if args.dynamic_limiter:
-            from companion.services.adaptive_benchmark import cap_enforcement_preflight
-            def cap_progress(phase):
-                if progress_callback:
-                    progress_callback({"type": "DYNAMIC_LIMITER_PROGRESS", "sample": {
-                        "state": "cap_preflight", "message": f"Verifying RTSS enforcement: {phase}"}})
-            report["cap_response"] = cap_enforcement_preflight(
-                rtss=rtss, profile=limiter_profile, presentmon=presentmon_exe, directory=run_dir,
-                process_names=process_names, source_pid=workload.pid, fixed_cap=args.maximum_fps,
-                minimum=args.minimum_fps, sample_callback=cap_progress)
-            if report["cap_response"]["status"] != "pass":
-                check = report["cap_response"]
-                measurements = [f"initial cap={args.maximum_fps}, FPS={check.get('initial', {}).get('measured_fps')}"]
-                if "trial_cap" in check:
-                    measurements.append(f"trial cap={check['trial_cap']}, FPS={check.get('after_fps')}")
-                if "restored" in check:
-                    measurements.append(f"restored FPS={check['restored'].get('measured_fps')}")
-                raise RuntimeError("RTSS runtime cap verification failed before the long test: "
-                    + check["reason"] + " (" + "; ".join(measurements) + ")")
-        if args.adaptive_acceptance:
-            from companion.services.adaptive_benchmark import monitoring_comparison
-            from companion.services.addon_host import presentation_status
-            initial_host = presentation_status(manager.config.lossless_scaling_exe_path, instance)
-            monitoring_restore = (manager.config.lossless_scaling_exe_path, instance, initial_host["presentationPacing"]["enabled"])
-            presentation_status(manager.config.lossless_scaling_exe_path, instance, enabled=True)
-            # Establish the production binding and initial cap before fixed-cap A/B.
-            limiter.poll()
-            if limiter._session is None:
-                raise RuntimeError("Adaptive benchmark could not establish source/LS identity")
-            if single_gpu_setup:
-                from companion.services.single_gpu_benchmark import verify_gpu_context
-                report["single_gpu_binding"] = dict(zip(("sourcePid", "sourceWindow", "outputWindow", "context"), limiter._session.binding))
-                route_deadline = time.monotonic()+20
-                while True:
-                    host = presentation_status(manager.config.lossless_scaling_exe_path, instance, binding=limiter._session.binding)
-                    report["single_gpu_host"] = host
-                    if host.get("capture", {}).get("captures", 0) > 0 and host.get("presentationPacing", {}).get("presentationLuid"):
-                        report["single_gpu_identity"] = verify_gpu_context(report["source_adapter"], host, single_gpu_setup.gpu["name"])
-                        report["single_gpu_output"] = single_gpu_setup.verify_output_display()
-                        break
-                    if workload.poll() is not None or time.monotonic() >= route_deadline:
-                        pacing = host.get("presentationPacing", {})
-                        capture_status = host.get("capture", {})
-                        raise RuntimeError("Could not verify independent source intake and the single-GPU route: "
-                                           f"bindingError={pacing.get('bindingError') or 'none reported'}, "
-                                           f"sourcePid={pacing.get('sourcePid', 0)}, focused={pacing.get('focused')}, "
-                                           f"observationEnabled={capture_status.get('observationEnabled')}, "
-                                           f"captures={capture_status.get('captures', 0)}, "
-                                           f"presentationLuid={pacing.get('presentationLuid') or 'missing'}, "
-                                           f"workloadExitCode={workload.poll()}")
-                    time.sleep(.5)
-            limiter.shadow_only = True
-            limiter._session.policy.shadow_only = True
-            def monitoring_progress(index, enabled, pacing):
-                if enabled:
-                    limiter.poll()
-                if progress_callback:
-                    progress_callback({"type": "DYNAMIC_LIMITER_PROGRESS", "sample": {
-                        "state": "monitoring_comparison", "message": f"Monitoring {'on' if enabled else 'off'}: phase {index+1}/4", "pacing": pacing}})
-            report["monitoring_overhead"] = monitoring_comparison(
-                executable=manager.config.lossless_scaling_exe_path, instance=instance,
-                binding=limiter._session.binding, presentmon=presentmon_exe, directory=run_dir,
-                source_pid=workload.pid, process_names=process_names,
-                fixed_cap=limiter._session.current_limit, rtss=rtss, profile=limiter_profile,
-                phase_seconds=args.monitoring_phase_seconds, cancelled=lambda: workload.poll() is not None,
-                sample_callback=monitoring_progress,
-                expected_luid=report.get("source_adapter", {}).get("adapterLuid"))
-            limiter.shadow_only = False
-            # The adaptive arm starts with fresh history, and does not write during ABBA.
-            limiter.clear_sessions()
         capture.start(process_names, args.duration)
         recorder = GpuSampleRecorder(process_ids)
         recorder.start()
@@ -810,21 +684,16 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
         }
         if limiter and limiter_profile:
             report["dynamic_limiter_result"] = limiter_profile.rtss.model_dump()
-            from companion.services.adaptive_benchmark import summarize_adaptive
-            convergence = summarize_adaptive(report["limiter_status_samples"], duration=args.duration,
-                                             warmup=args.warmup, overhead=report.get("monitoring_overhead"),
-                                             csv_paths=capture.csv_files(), source_pid=workload.pid, ls_pid=lossless_pid, cap_response=report.get("cap_response"))
-            # Keep the legacy headroom result as descriptive evidence, never as
-            # the LS-performance acceptance gate.
-            convergence["headroom_observation"] = summarize_dynamic_limiter(
+            convergence = summarize_dynamic_limiter(
                 report["limiter_status_samples"], target_percent=args.ls_gpu_target,
                 duration_seconds=args.duration, warmup_seconds=args.warmup,
-                settling_seconds=args.settling_seconds, tolerance_percent=args.target_tolerance)
+                settling_seconds=args.settling_seconds, tolerance_percent=args.target_tolerance,
+            )
+            readbacks = report["limiter_status_samples"]
+            convergence["rtss_profile_verified"] = bool(readbacks and all(row["rtss_profile_verified"] for row in readbacks))
+            if not convergence["rtss_profile_verified"]:
+                convergence.update(status="fail", failure_reason="RTSS profile readback did not match the requested limits")
             report["dynamic_limiter_benchmark"] = convergence
-            if single_gpu_setup:
-                context = presentation_status(manager.config.lossless_scaling_exe_path, instance, binding=limiter._session.binding)
-                report["single_gpu_identity_final"] = verify_gpu_context(report["source_adapter"], context, single_gpu_setup.gpu["name"])
-                report["single_gpu_output_final"] = single_gpu_setup.verify_output_display()
             if convergence["status"] != "pass":
                 exit_code = 4
     except KeyboardInterrupt:
@@ -835,17 +704,10 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
         print(f"Benchmark failed: {error}", file=sys.stderr)
         exit_code = 2
     finally:
-        # Record the natural exit separately from the termination used by cleanup.
-        if workload is not None:
-            report["workload_exit_code_before_cleanup"] = workload.poll()
         if recorder:
             recorder.stop()
         if limiter:
-            try:
-                limiter.close()
-            except Exception as error:
-                report["limiter_cleanup_error"] = str(error)
-                exit_code = max(exit_code, 3)
+            limiter.close()
         if rtss and limiter_profile and limiter_profile.rtss.managed_target_process:
             try:
                 report["rtss_profile_restored"] = rtss.remove_profile(limiter_profile)
@@ -854,15 +716,6 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                 exit_code = max(exit_code, 3)
         if capture:
             capture.stop()
-        if monitoring_restore:
-            try:
-                from companion.services.addon_host import presentation_status
-                exe, original_instance, original_enabled = monitoring_restore
-                presentation_status(exe, original_instance, enabled=original_enabled)
-                report["monitoring_state_restored"] = True
-            except Exception as error:
-                report["monitoring_restore_error"] = str(error)
-                exit_code = max(exit_code, 3)
         if scaling_may_have_started:
             try:
                 overlay_active = inspector.detect_lossless_scaling_overlay_window()[0]
@@ -878,51 +731,12 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             except Exception as error:
                 report["scaling_cleanup_error"] = str(error)
                 exit_code = max(exit_code, 3)
-        if workload is not None:
+        if workload and workload.poll() is None:
+            workload.terminate()
             try:
-                if (workload.poll() is None and bundled_workload
-                        and request_workload_close(workload.pid, report.get("benchmark_hwnd"))):
-                    try:
-                        workload.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        pass
-                if workload.poll() is None:
-                    workload.terminate()
-                    try:
-                        workload.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        workload.kill()
-                        workload.wait(timeout=5)
-            except (OSError, subprocess.TimeoutExpired) as error:
-                report["workload_cleanup_error"] = str(error)
-                exit_code = max(exit_code, 3)
-            report["workload_exit_code_after_cleanup"] = workload.poll()
-        for stream in (workload_stdout, workload_stderr):
-            if stream is not None:
-                stream.close()
-        if workload is not None:
-            report["workload_presentation"] = workload_presentation_evidence(
-                run_dir / "workload-stdout.log", workload.pid)
-        startup_report = run_dir / "workload-startup.json"
-        if startup_report.is_file():
-            try:
-                startup_evidence = json.loads(startup_report.read_text(encoding="utf-8"))
-                if not isinstance(startup_evidence, dict):
-                    raise ValueError("Workload startup report must be a JSON object")
-                report["workload_startup"] = startup_evidence
-                if startup_evidence.get("status") == "failed" and "benchmark_hwnd" not in report:
-                    report["error"] = (report.get("error", "Workload startup failed")
-                                       + f"; stage={startup_evidence.get('stage')}, "
-                                       + f"HRESULT={startup_evidence.get('hresult')}")
-            except (OSError, ValueError) as error:
-                report["workload_startup_read_error"] = str(error)
-        if single_gpu_setup:
-            try:
-                single_gpu_setup.restore()
-                report["single_gpu_settings_restored"] = True
-            except Exception as error:
-                report["single_gpu_restore_error"] = str(error)
-                exit_code = max(exit_code, 3)
+                workload.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                workload.kill()
         report["finished_at"] = datetime.now(timezone.utc).isoformat()
         report["exit_code"] = exit_code
         _write_json(run_dir / "result.json", report)

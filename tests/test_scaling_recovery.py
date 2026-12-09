@@ -42,6 +42,68 @@ class ScalingRecoveryTests(unittest.TestCase):
         self.automation._verify_gpu_after_scaling = Mock(return_value="confirmed")
         self.automation._confirm_scaling_state = Mock(return_value=False)
         self.automation._wait_for_ls_ready = Mock(side_effect=lambda: self.events.append("ready") or True)
+        self.automation.activate_profile = Mock(return_value=True)
+
+    def test_unconfirmed_focus_activation_restarts_and_refreshes_before_retry(self):
+        def refresh(*_args, **_kwargs):
+            self.assertFalse(self.running)
+            self.events.append("refresh")
+            return True
+
+        self.automation.activate_profile = Mock(side_effect=refresh)
+        self.automation._confirm_scaling_state.side_effect = [False, True]
+        self.assertTrue(self.automation.set_scaling(True, self.effects, reason="focus",
+                        target_pid=42, target_hwnd=82))
+        self.assertEqual(self.events, ["key", "stop", "refresh", "launch", "ready", "key"])
+        self.automation.activate_profile.assert_called_once_with(
+            self.effects, force=True, suppress_auto_scale=True, for_scaling=True,
+            target_pid=42, target_hwnd=82)
+        self.assertFalse(self.automation._scaling_confirmation_failed)
+
+    def test_unconfirmed_activation_does_not_retry_on_a_different_window(self):
+        self.watcher.target_is_foreground.return_value = False
+        self.automation.activate_profile = Mock()
+        self.assertFalse(self.automation.set_scaling(True, self.effects, reason="focus",
+                         target_pid=42, target_hwnd=82))
+        self.assertEqual(self.events, ["key", "stop"])
+        self.automation.activate_profile.assert_not_called()
+        self.assertFalse(self.automation._scaling_confirmation_failed)
+
+    def test_unconfirmed_activation_restarts_at_most_once(self):
+        self.assertFalse(self.automation.set_scaling(True, self.effects, reason="focus",
+                         target_pid=42, target_hwnd=82))
+        self.assertEqual(self.events, ["key", "stop", "launch", "ready", "key"])
+        self.assertTrue(self.automation._scaling_confirmation_failed)
+        notices = [entry for entry in self.automation.overlay_indicator._state.current
+               if entry.text.startswith("Auto-scaling failed.")]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("manual hotkey will restart Lossless Scaling and reload the profile", notices[0].text)
+        self.assertIn("Try restarting the companion application", notices[0].text)
+        self.assertAlmostEqual(notices[0].expires_at - notices[0].created_at, 10.0)
+
+    def test_unconfirmed_activation_does_not_launch_if_refresh_fails(self):
+        self.automation.activate_profile.return_value = False
+        self.assertFalse(self.automation.set_scaling(True, self.effects, reason="focus",
+                         target_pid=42, target_hwnd=82))
+        self.assertEqual(self.events, ["key", "stop"])
+        self.assertTrue(self.automation._scaling_confirmation_failed)
+
+    def test_unconfirmed_activation_rechecks_focus_after_startup_before_retrying(self):
+        self.watcher.target_is_foreground.side_effect = [True, False]
+        self.assertFalse(self.automation.set_scaling(True, self.effects, reason="manual",
+                         target_pid=42, target_hwnd=82))
+        self.assertEqual(self.events, ["key", "stop", "launch", "ready"])
+        self.assertFalse(self.automation._scaling_confirmation_failed)
+        self.assertEqual(self.state.scaling_control_status["state"], "idle")
+
+    def test_retry_can_restore_focus_from_lossless_scaling_after_startup(self):
+        self.watcher.maintain_scaling_target_foreground.return_value = True
+        self.watcher.target_is_foreground.side_effect = [True, True]
+        self.automation._confirm_scaling_state.side_effect = [False, True]
+        self.assertTrue(self.automation.set_scaling(True, self.effects, reason="manual",
+                        target_pid=42, target_hwnd=82))
+        self.watcher.maintain_scaling_target_foreground.assert_called_once_with(42, 82)
+        self.assertEqual(self.events, ["key", "stop", "launch", "ready", "key"])
 
     def stop(self):
         self.events.append("stop")
@@ -58,7 +120,7 @@ class ScalingRecoveryTests(unittest.TestCase):
         self.assertFalse(self.automation.set_scaling(True, self.effects, reason=reason,
             target_pid=42, target_hwnd=82))
         self.assertTrue(self.automation._scaling_confirmation_failed)
-        self.assertEqual(self.events, ["key"])
+        self.assertEqual(self.events, ["key", "stop", "launch", "ready", "key"])
 
     def assert_silent_log_activation_confirms(self, reason):
         log = self.manager.config_dir / "LosslessScaling.log"
@@ -99,16 +161,17 @@ class ScalingRecoveryTests(unittest.TestCase):
 
     def test_failure_pauses_later_automatic_requests_across_profiles_and_targets(self):
         self.fail_start("focus")
+        self.events.clear()
         for reason in ("focus", "browser_video", "process_lasso_performance_mode:game"):
             for profile, pid in ((self.effects, 42), (self.default, 43)):
                 with self.subTest(reason=reason, profile=profile.id):
                     self.assertFalse(self.automation.set_scaling(True, profile, reason=reason,
                         target_pid=pid, target_hwnd=82, force=True))
-        self.assertEqual(self.events, ["key"])
+        self.assertEqual(self.events, [])
         self.assertEqual(self.state.scaling_control_status["state"], "error")
         for reason in ("display_gpu_handoff", "display_gpu_handoff_recovery", "profile_edit"):
             self.assertFalse(self.automation.set_scaling(True, self.default, reason=reason, force=True))
-        self.assertEqual(self.events, ["key"])
+        self.assertEqual(self.events, [])
 
     def test_default_hotkey_after_effects_failure_stops_before_applying_and_restarting(self):
         self.fail_start()
@@ -131,21 +194,26 @@ class ScalingRecoveryTests(unittest.TestCase):
         self.fail_start()
         self.events.clear()
         self.assertFalse(self.automation.set_scaling(True, self.default, reason="manual", force=True))
-        self.assertEqual(self.events, ["stop", "launch", "ready", "key"])
+        self.assertEqual(self.events, ["stop", "launch", "ready", "key", "stop", "launch", "ready", "key"])
         self.assertTrue(self.automation._scaling_confirmation_failed)
         self.assertFalse(self.automation.set_scaling(True, self.default, reason="focus", force=True))
-        self.assertEqual(self.events.count("key"), 1)
+        self.assertEqual(self.events.count("key"), 2)
 
     def configure_rebuild(self):
         self.manager.config.lossless_source_exe_path = "C:/Steam/LS/LosslessScaling.exe"
         self.manager.managed_runtime = Mock()
-        self.manager.managed_runtime.rebuild.side_effect = lambda *_: self.events.append("rebuild")
         self.deployment_ready = False
+
+        def rebuild(*_args):
+            self.events.append("rebuild")
+            self.deployment_ready = False
 
         def apply(*_args, **_kwargs):
             self.events.append("apply")
             self.deployment_ready = True
+            return True
 
+        self.manager.managed_runtime.rebuild.side_effect = rebuild
         self.automation.activate_profile = Mock(side_effect=apply)
         self.automation.resolve_deployment_files = Mock(return_value=[])
         self.automation.deployment_manager = Mock()
@@ -164,11 +232,12 @@ class ScalingRecoveryTests(unittest.TestCase):
         self.assertFalse(self.automation.set_scaling(True, self.default, reason="focus", force=True))
         self.assertEqual(self.events, [])
         self.assertFalse(self.automation.set_scaling(True, self.default, reason="manual", force=True))
-        self.assertEqual(self.events, ["stop", "rebuild", "apply", "launch", "ready", "key"])
+        self.assertEqual(self.events, ["stop", "rebuild", "apply", "launch", "ready", "key",
+                           "stop", "apply", "launch", "ready", "key"])
         self.manager.managed_runtime.rebuild.assert_called_once()
         self.events.clear()
         self.assertFalse(self.automation.set_scaling(True, self.default, reason="manual", force=True))
-        self.assertEqual(self.events, ["stop", "launch", "ready", "key"])
+        self.assertEqual(self.events, ["stop", "launch", "ready", "key", "stop", "apply", "launch", "ready", "key"])
         self.manager.managed_runtime.rebuild.assert_called_once()
         self.automation._confirm_scaling_state.return_value = True
         self.assertTrue(self.automation.set_scaling(True, self.default, reason="manual", force=True))
@@ -184,7 +253,8 @@ class ScalingRecoveryTests(unittest.TestCase):
         self.assertEqual(self.automation._consecutive_failed_starts, 3)
         self.events.clear()
         self.assertFalse(self.automation.set_scaling(True, self.default, reason="manual", force=True))
-        self.assertEqual(self.events, ["rebuild", "apply", "launch", "ready", "key"])
+        self.assertEqual(self.events, ["rebuild", "apply", "launch", "ready", "key",
+                           "stop", "apply", "launch", "ready", "key"])
 
     def test_failed_stop_or_rebuild_never_launches_or_emits_a_key(self):
         self.configure_rebuild()
@@ -215,6 +285,7 @@ class ScalingRecoveryTests(unittest.TestCase):
         self.configure_rebuild()
         self.three_failed_starts()
         self.events.clear()
+        self.automation.activate_profile.reset_mock()
         self.automation._confirm_scaling_state.return_value = True
         self.assertTrue(self.automation.handle_override_hotkey())
         self.assertEqual(self.events, ["stop", "rebuild", "apply", "launch", "ready", "key"])

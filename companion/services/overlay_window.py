@@ -84,6 +84,11 @@ WM_QUIT = 0x0012
 WM_QUIT_MESSAGE = 0x0012
 TRANSPARENT = 1
 DT_SINGLELINE = 0x00000020
+DT_WORDBREAK = 0x00000010
+DT_CALCRECT = 0x00000400
+DT_NOPREFIX = 0x00000800
+TOAST_TEXT_FLAGS = DT_WORDBREAK | DT_NOPREFIX
+TOAST_TEXT_PADDING = 16
 DT_END_ELLIPSIS = 0x00000020 | 0x00008000
 MONITOR_DEFAULTTONEAREST = 2
 
@@ -945,7 +950,8 @@ class Win32OverlayPresenter:
         self._ui_scale = scale
         self._header_icon = None
         for hwnd in self._toast_hwnds:
-            self._size_ui_window(hwnd, "_pill_rgn", WIDTH, HEIGHT, TOAST_RADIUS)
+            height = self._toast_lines.get(hwnd, {}).get("height", HEIGHT)
+            self._size_ui_window(hwnd, "_pill_rgn", WIDTH, height, TOAST_RADIUS)
         for hwnd, slot, width, height, radius in (
             (self._header_hwnd, "_header_rgn", HEADER_WIDTH, HEADER_HEIGHT, 10),
             (self._hint_hwnd, "_hint_rgn", HINT_WIDTH, self._hint_height, 12),
@@ -1164,7 +1170,14 @@ class Win32OverlayPresenter:
     def _draw_pill(self, lines: List[Dict], anchor: Optional[int]) -> None:
         try:
             now = _time.monotonic()
-            self._toast_stack.sync(lines, now)
+            heights = {toast.line.get("text"): toast.height for toast in self._toast_stack.toasts}
+            measured = []
+            for line in lines[-MAX_TOASTS:]:
+                text = str(line.get("text") or "")
+                if text not in heights:
+                    heights[text] = self._measure_toast_height(text)
+                measured.append({**line, "height": heights[text]})
+            self._toast_stack.sync(measured, now)
             self._place_pill(anchor)
             self._animate_toasts(now)
             if self._toast_stack.toasts and not self._toast_timer:
@@ -1200,7 +1213,7 @@ class Win32OverlayPresenter:
                 hwnd = next(handle for handle in self._toast_hwnds if handle not in used)
                 self._toast_slots[toast.key] = hwnd
                 self._toast_lines[hwnd] = toast.line
-                self._user32.InvalidateRect(ctypes.c_void_p(hwnd), None, False)
+                self._size_ui_window(hwnd, "_pill_rgn", WIDTH, toast.height, TOAST_RADIUS)
             if self._toast_origin is None:
                 self._user32.ShowWindow(ctypes.c_void_p(hwnd), SW_HIDE)
                 self._toast_shown.discard(hwnd)
@@ -1279,10 +1292,31 @@ class Win32OverlayPresenter:
                 self._gdi32.SelectObject(memory, previous_font)
             self._gdi32.DeleteObject(font)
 
-    def _paint_pill(self, memory, lines: List[Dict]) -> None:
-        self._paint_card(memory, WIDTH, HEIGHT, TOAST_RADIUS)
-        font = self._gdi32.CreateFontW(
+    def _toast_font(self):
+        return self._gdi32.CreateFontW(
             -15, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, "Segoe UI")
+
+    def _measure_toast_height(self, text: str) -> int:
+        hdc = self._user32.GetDC(None)
+        if not hdc:
+            return HEIGHT
+        font = self._toast_font()
+        previous_font = self._gdi32.SelectObject(hdc, font)
+        try:
+            rect = _Rect(38, 0, WIDTH - 16, 0)
+            height = self._user32.DrawTextW(
+                hdc, text, -1, ctypes.byref(rect), TOAST_TEXT_FLAGS | DT_CALCRECT)
+            return max(HEIGHT, height + 2 * TOAST_TEXT_PADDING)
+        finally:
+            if previous_font:
+                self._gdi32.SelectObject(hdc, previous_font)
+            self._gdi32.DeleteObject(font)
+            self._user32.ReleaseDC(None, hdc)
+
+    def _paint_pill(self, memory, lines: List[Dict]) -> None:
+        height = lines[0].get("height", HEIGHT) if lines else HEIGHT
+        self._paint_card(memory, WIDTH, height, TOAST_RADIUS)
+        font = self._toast_font()
         previous_font = None
         try:
             previous_font = self._gdi32.SelectObject(memory, font)
@@ -1302,10 +1336,9 @@ class Win32OverlayPresenter:
                 finally:
                     self._gdi32.DeleteObject(bullet)
                 self._gdi32.SetTextColor(memory, self._rgb(TEXT_COLOR))
-                rect = _Rect(38, 0, WIDTH - 16, HEIGHT)
+                rect = _Rect(38, TOAST_TEXT_PADDING, WIDTH - 16, height - TOAST_TEXT_PADDING)
                 self._user32.DrawTextW(
-                    memory, text, -1, ctypes.byref(rect),
-                    DT_SINGLELINE | DT_END_ELLIPSIS | 0x0004)  # DT_VCENTER
+                    memory, text, -1, ctypes.byref(rect), TOAST_TEXT_FLAGS)
         finally:
             if previous_font:
                 self._gdi32.SelectObject(memory, previous_font)

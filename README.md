@@ -48,9 +48,6 @@ A Windows companion for **Lossless Scaling (LS)** that activates executable prof
    - Display Commander and Reflex integration have been retired. Saved RTSS Reflex limiter selections migrate to the asynchronous limiter; other RTSS, ReShade and Special K HDR/presentation settings remain supported.
    - The profile editor lists supported image processors and display/input features with a master on/off switch. Internal reporters, automatic AMD backend routing and retired integrations do not appear as separate processors. Host startup flags and unrecognized saved values are retained in the read-only advanced view. Numeric tuning values are parameters of the parent feature, so they do not each have an enable switch. Overlay input is automatic while ReShade is enabled; upscaler selections stay synchronized with Scaling Type.
    - Managed Lilium SDR-to-HDR presets prepare captured SDR before inverse tone mapping: linear scRGB is normalized using its 80-nit reference, HDR10 is decoded to linear BT.709, and Lilium uses linear input without another gamma decode. Captured SDR white defaults to **400 nits**, configured once in **Add-ons ? ReShade ? HDR display & menu settings**. Each identified monitor can override it; blank monitor entries inherit the shared default. Overrides use the monitor device identity and apply to LS's selected output display at the next scaling start. Disconnected monitor settings are retained. This is separate from HDR peak brightness and is shared across application and shader profiles. Peak brightness remains separately controlled by the HDR display setting. Use an SDR source with Windows HDR and LS HDR support; native HDR, Windows Auto HDR, RTX HDR or Special K conversion must not feed a second SDR-to-HDR conversion. Imported or explicitly input-tuned presets retain their input path. Peak refresh preserves other shader edits.
-   - **Add-ons > ReShade > Refresh default presets** restores the three included presets' effects and execution order, including SDR preparation before Lilium inverse tone mapping. It resets the managed SDR input settings while retaining other shader tuning and backs up each existing preset and its profile metadata under `reshade-profiles/<id>/default-refresh-backups/`. Custom presets are retained. The refreshed defaults apply at the next scaling start. Shader provider groups start collapsed in the wide preset editor; search and Selected only expand matching groups.
-   - The sharpening defaults use bundled **AMD FidelityFX CAS**, ported from AMD's five-sample sharpen-only path with SDR/scRGB/HDR10 support. The combined order is **Companion SDR preparation > Lilium inverse tone mapping > AMD CAS**. Standard older Lilium CAS selections migrate automatically while retaining disabled effects and approximately translating `SHARPEN_AMOUNT`; custom/imported presets retain their selected shaders. Display peak controls CAS's HDR normalization as well as inverse tone mapping. This does not add automatic HDR-source detection or bypass.
-   - Installing/importing ReShade or enabling it for a profile prepares all three default presets up front. AMD CAS is bundled; the HDR defaults download Lilium and its support files. An incomplete download reports a preparation error and can be retried after reconnecting.
    - Installs a bundled host built from pinned FriedSnowman sources, with unchanged upstream addons and a Companion panel/status bridge. Deployment is transactional; addon-host updates ship with Companion.
    - Saves one complete addon configuration per profile. Built-in controls edit inactive and active profiles; active changes apply through the safe stopped-process reload workflow.
    - Explicitly disables optional add-ons unless enabled for that profile. The editor includes a **Disable all processing** action; the **Overlay toggle** is enabled automatically for ReShade profiles when needed.
@@ -81,13 +78,13 @@ A Windows companion for **Lossless Scaling (LS)** that activates executable prof
 
 8. **RTSS Static and Dynamic Frame Limiting:**
    - Creates reversible per-executable limiter profiles inside RTSS, never inside the game directory.
-   - Static mode applies a configured source cap. Dynamic mode uses verified LS process/swapchain identity and disjoint two-second LS timing windows to test bounded source-cap changes. Low LS utilization and game GPU activity never trigger reductions by themselves.
-   - Requires a measured intake-rate response and better LS relative timing before keeping a reduction. Ineffective trials roll back; sustained stability permits slow upward recovery. FPS bounds, session reserve bounds, manual locks and benchmark ownership remain authoritative.
-   - The profile's **Measure only** option shows shadow proposals at a fixed cap. Automatic reserve and learned results stay session-local; explicit five-minute manual calibration can save and lock a confirmed cap until reset.
-   - GPU Engine counters provide supporting headroom by physical adapter/engine without adding different GPUs or engine types together. Capture and presentation LUIDs remain separate in cross-adapter setups.
-   - Monitoring uses bounded CPU buffers and a render try-lock, with statistics sorted off the render thread. It adds no GPU readback/wait or per-frame logging. Missing, stale, dropped, paused or mixed-context evidence freezes adaptation.
-   - The last **Debug ? Application tests** benchmark checks fixed-cap monitoring overhead, actual RTSS source-rate response, and independent LS timing benefit. A no-pressure run remains inconclusive for benefit. See [implementation notes](rtss%20dynamic%20limiting%20notes.md).
-
+   - Static mode applies a configured source FPS cap. Dynamic mode starts at a configured maximum and lowers the game cap one FPS per qualified five-second gameplay window when the GPU adapters used by LS lack the configured spare-capacity reserve. Low LS utilization alone never requests a reduction.
+   - Samples Windows GPU Engine counters once per second, sums activity by physical adapter and engine, and uses five-sample medians. Separate GPUs and different engine types are not added together.
+   - Resets obsolete utilization-floor calibration on the next dynamic session while preserving user FPS bounds and RTSS rollback data. The existing percentage settings now specify GPU headroom reserve.
+   - Headroom is a conservative engine-utilization heuristic, not direct frame-deadline validation. Inspect PresentMon frame pacing and the dedicated monitor-resolution benchmark before choosing a reserve for a particular game/GPU.
+   - Freezes indefinitely across dramatic game-GPU drops instead of learning a long-running menu as gameplay.
+   - Treats game processes lasting more than ten minutes with representative GPU utilization above 50% as alternate-baseline candidates. A higher candidate is promoted only after the game exits and affects the next session.
+   - Supports a five-minute manual representative-gameplay calibration. Completing it disables further automatic learning for that profile until reset; reset erases learned GPU baselines and identified limits and resumes learning.
 
 ---
 
@@ -202,11 +199,6 @@ hotkey and can disable native Auto Scale when automatic profile scaling is enabl
 The optional hotkey override preserves an editable user-facing trigger, assigns
 Lossless Scaling an unmodified F24 internally, and routes the trigger through the
 matching foreground-window profile (or the Default profile when none matches).
-
-Settings → Display & scaling → Window behavior includes **Restore custom game
-cursors after Alt+Tab**, enabled by default. It refreshes the game's cursor and
-the supported LS engine's cached cursor image after focus returns, while keeping
-Multi-display mode enabled. The setting applies to a running updated host.
 
 Companion checks GPU index mappings at startup, then compares fresh DXGI adapter
 order, identities, and duplicate counts about every three hours when idle. The
@@ -466,7 +458,7 @@ location. Its shortcut page enables a Start Menu shortcut by default and offers
 an unchecked desktop-shortcut option. The installed application retains its own
 `requireAdministrator` manifest.
 
-Packaged builds check this repository's full GitHub Releases (`x.y.0`) by default at dashboard
+Packaged builds check this repository's stable GitHub Releases at dashboard
 startup and once per day. You can also open **Settings → Updates** and
 select **Check for updates** to bypass the cached result immediately. When a newer semantic version is available, Companion
 offers to download `LosslessCompanion-Setup-x64.exe`, requires the matching
@@ -474,14 +466,7 @@ offers to download `LosslessCompanion-Setup-x64.exe`, requires the matching
 and then waits for explicit confirmation before launching it unless automatic
 installation is enabled. Source and simulation runs never download or launch
 production Companion updates. The checksum guards
-against corruption and mismatched assets. New full releases sign the application,
-installer and uninstaller with the configured Authenticode certificate.
-**Include beta versions**, below **Automatically install updates**, is off by
-default. Enabling it includes Companion betas (tags `vx.y.1-beta`, `vx.y.2-beta`,
-...) in update checks and permits their verified installation. With automatic
-installation enabled too, newer betas install during the same idle windows as
-full releases. Turning it off blocks cached beta installers and never downgrades
-an installed beta. Add-on release-channel selections are independent.
+against corruption and mismatched assets; releases are not currently code-signed.
 
 **Notify me about Companion and add-on updates** is enabled by default.
 **Automatically install updates** is opt-in and takes priority over update
@@ -566,9 +551,8 @@ workflow. Its `LosslessCompanion-windows-x64-<commit>` artifact contains the
 complete one-folder application and is retained with the workflow run for 30 days.
 The workflow can also be started manually from the Actions tab. To publish a
 versioned GitHub Release without manually creating a tag, include a semantic
-version marker such as `@0.10.0 [full]` or `@0.9.6 [beta]` at the start of a commit
-message pushed to `main`. Use the release helpers below to allocate these safely.
-The workflow creates the corresponding numeric tag and attaches the elevated
+version marker such as `@1.2.3` anywhere in a commit message pushed to `main`.
+The workflow creates release tag `v1.2.3` and attaches the elevated
 `LosslessCompanion-Setup-x64.exe` installer plus its SHA-256 checksum. The same
 version is embedded in the packaged executable for update comparison.
 Release versions are immutable through this shortcut, so reusing an existing
@@ -585,11 +569,9 @@ Both the legacy ZIP and Build 7's standalone installer are supported. The verifi
 installer is used only with `--extract` inside the build folder.
 
 After those checks pass, the workflow advances `main` without force and publishes
-the next patch-only Companion beta. It attaches the installer and checksum,
-plus `LSAddonManager-Companion.zip` and its checksum. These scheduled releases
-are GitHub prereleases, never latest, and are offered by Companion only when
-**Include beta versions** is enabled.
-A failed patch, build, test, checksum,
+the next sequential Companion release. It attaches the installer and checksum,
+plus `LSAddonManager-Companion.zip` and its checksum. Companion's existing updater
+detects the new installer release normally. A failed patch, build, test, checksum,
 or concurrent change to `main` prevents publication; uploaded files remain in a
 draft until promotion succeeds. Interrupted publication can be retried without
 allocating another version when the automation commit is still at the head of
@@ -604,65 +586,23 @@ cover startup and integration; live GPU image quality/performance still require
 hardware validation. The panel window smoke test reports a skip when the runner
 has no hardware D3D11 device; headless host and routing checks still run.
 
-To stage all non-ignored changes, commit and push from `main`, use one of the
-repository-root release helpers:
+To stage all non-ignored changes, commit and push the next sequential release
+from `main`, use the repository-root helper:
 
 ```powershell
-python create_beta_release.py --dry-run
-python create_beta_release.py --message "Describe this beta"
-python create_full_release.py --dry-run
-python create_full_release.py --message "Describe this full release"
+python create_release.py --dry-run
+python create_release.py --message "Describe this release"
 ```
 
-The helpers check commit-message versions and local/remote release tags. Betas
-increment only the patch, without rollover (`0.9.9` becomes `0.9.10`). Full
-releases increment the minor and reset the patch (`0.9.58` becomes `0.10.0`).
-The next beta is then `0.10.1`, tagged `v0.10.1-beta`. Betas are published as
-prereleases with `latest=false`; full releases use tags such as `v0.10.0` and
-become latest unless a newer full release has already finished building.
-Running either helper stages everything,
-including deletions, commits and pushes
+The helper checks commit-message versions and local/remote release tags, then
+increments with decimal rollover (`0.4.9` becomes `0.5.0`; `4.9.9` becomes
+`5.0.0`). Running it stages everything, including deletions, commits and pushes
 immediately without confirmation. Use `--dry-run` for a read-only preview.
 It refuses an out-of-date/diverged `main`
 and never force-pushes or creates release tags itself. If pushing fails after
 the commit succeeds, it retains that commit and prints a manual push command;
 retry that push rather than creating another release. A successful push starts
 the existing CI release workflow; it does not guarantee the build will pass.
-
-Generate the local signing identity once on Windows:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/new_signing_certificate.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign_release.ps1 -CheckCredentials
-```
-
-The generator creates a three-year RSA-3072/SHA-256 certificate with code-signing
-usage, a password-protected `.signing/LSCompanion.pfx`, its public `.cer`, and
-`.env.release-signing`. Private files are ignored by Git and restricted to the
-current Windows account and SYSTEM. Existing signing identities are not replaced.
-Keep an offline backup; losing the private key changes the release signing identity.
-
-To test signing without publishing or triggering updates, run **Build Windows
-executable** from the GitHub Actions tab. Set `release_version` to `0.10.0`
-and `release_channel` to `full`. A supplied test version disables publication;
-the signed application and installer remain downloadable workflow artifacts.
-Full builds also install silently on the runner, verify the installed application
-and uninstaller signatures, reject a tampered executable, and uninstall.
-
-Copy the three values from `.env.release-signing` to identically named GitHub
-Actions repository secrets: `WINDOWS_SIGNING_PFX_BASE64`,
-`WINDOWS_SIGNING_PFX_PASSWORD`, and `WINDOWS_SIGNING_CERT_SHA256`. The last value is
-the public certificate's SHA-256 fingerprint. Full-release CI stops immediately
-if these credentials are missing, mismatched or expired; betas do not need them.
-Full installers include a signed uninstaller through Inno Setup's SignTool hook.
-Signing occurs before hashes/artifact uploads. Full GitHub releases also attach
-the public `LSCompanion-CodeSigning.cer` and `release-signing.json` evidence.
-
-This is self-signing, not a publicly trusted publisher certificate. No certificate
-is installed into Windows trust stores by these scripts, so Windows/SmartScreen
-warnings may remain. Signatures currently have no timestamp and require a valid
-certificate at verification time. See [Microsoft's signing guidance](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_signing)
-and [Inno Setup's signing documentation](https://jrsoftware.org/inno-setup/documentation/topic_setup_signtool.htm).
 
 ---
 

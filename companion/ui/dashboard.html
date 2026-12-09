@@ -107,7 +107,7 @@
     .reshade-library-head, .reshade-profile-row { display:flex; align-items:center; justify-content:space-between; gap:12px; }
     .reshade-profile-list { display:grid; gap:8px; margin-top:12px; }
     .reshade-profile-row { padding:12px 14px; border:1px solid var(--card-border); border-radius:9px; background:var(--surface-bg); }
-    #reshadeProfileModal .reshade-profile-content { width: calc(100vw - 48px); max-width: none; overflow-x: hidden; }
+    .reshade-profile-content { width: min(900px, calc(100vw - 32px)); max-width: none; overflow-x: hidden; }
     .reshade-profile-content form { min-width: 0; }
     .shader-catalog { max-height:52vh; margin-top:8px; overflow:auto; border:1px solid var(--card-border); border-radius:8px; }
     .reshade-table { width:100%; border-collapse:collapse; text-align:left; font-size:12px; }
@@ -116,11 +116,6 @@
     .reshade-table input[type="number"] { width:120px; max-width:100%; }
     .reshade-table .shader-pack-heading th { background:var(--input-bg); font-weight:normal; }
     .shader-pack-heading label, .shader-choice { display:flex; align-items:center; gap:9px; cursor:pointer; }
-    .shader-pack-expand { display:flex; align-items:center; gap:9px; width:100%; padding:0; border:0; background:none; color:var(--text); text-align:left; cursor:pointer; }
-    .shader-pack-expand::before { content:'\203a'; font-size:18px; }
-    .shader-pack-expand[aria-expanded="true"]::before { transform:rotate(90deg); }
-    .reshade-table tbody[data-collapsed="true"] tr:not(.shader-pack-heading) { display:none; }
-    .reshade-table tbody[data-collapsed="true"] .shader-pack-heading th > :not(.shader-pack-expand) { display:none; }
     .shader-choice { padding-left:18px; color:var(--text); }
     .shader-table-provider { width:28%; color:var(--text-muted); }
     .shader-toolbar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:10px; }
@@ -485,8 +480,8 @@
     .addon-host-runtime { display:flex; flex-direction:column; gap:12px; padding:24px; border-left:1px solid var(--card-border); background:rgba(10,15,22,.3); }
     .addon-runtime-title { display:flex; align-items:center; gap:8px; font-size:12px; font-weight:650; }
     .addon-runtime-title::before { content:''; width:7px; height:7px; border-radius:50%; background:var(--text-muted); }
-    #addonRuntimeStatus { white-space:pre-line; overflow-wrap:anywhere; font-size:12px; line-height:1.75; }
-    #addonRuntimeStatus[data-state="error"] { color:#fca5a5; }
+    #addonRuntimeStatus, #profileAddonRuntimeStatus { white-space:pre-line; overflow-wrap:anywhere; font-size:12px; line-height:1.75; }
+    #addonRuntimeStatus[data-state="error"], #profileAddonRuntimeStatus[data-state="error"] { color:#fca5a5; }
     .addon-host-toggle { display:flex; align-items:center; justify-content:space-between; gap:20px; padding:13px 15px; border:1px solid var(--card-border); border-radius:9px; background:var(--surface-bg); }
     .addon-host-toggle strong { display:block; font-size:13px; font-weight:600; }
     .addon-host-toggle p { color:var(--text-muted); font-size:12px; margin-top:2px; }
@@ -519,9 +514,6 @@
     .profile-major-panel > summary { list-style:none; cursor:pointer; gap:10px; user-select:none; }
     .profile-major-panel > summary::-webkit-details-marker { display:none; }
     .profile-major-panel > summary::before { content:'\203a'; display:inline-block; color:var(--text-muted); font-size:22px; line-height:1; transition:transform .15s; }
-    .profile-addons-heading { font-size:16px; color:var(--text-muted); margin:24px 0 12px; }
-    .profile-addon-group { scroll-margin-top:calc(var(--profile-header-height, 130px) + 16px); }
-    #profileAddonsPanel .addon-editor-card { border:0; padding:0; background:transparent; box-shadow:none; }
     .profile-major-panel[open] > summary::before { transform:rotate(90deg); }
     .profile-major-panel[open] > summary { border-bottom:1px solid var(--card-border); }
     .profile-major-panel > .profile-addon-section, .profile-major-panel > .integration-section { margin:0; padding:20px; border:0; border-radius:0; background:transparent; }
@@ -718,9 +710,9 @@
               </div>
               <div class="form-row">
                 <div class="form-group"><label for="overlayPerformanceGraphHotkey">Performance graph</label><input id="overlayPerformanceGraphHotkey" type="text" value="=" maxlength="64" placeholder="=" autocomplete="off" spellcheck="false"></div>
-
+                <div class="form-group"><label for="overlaySpecialKPanelHotkey">Special K panel</label><input id="overlaySpecialKPanelHotkey" type="text" value="-" maxlength="64" placeholder="-" autocomplete="off" spellcheck="false"></div>
               </div>
-              <p class="item-sub" style="white-space:normal;margin-top:10px">While scaling, the Companion overlay shortcut opens or closes the overlay and enables or disables input passthrough for ReShade. Open the Companion overlay first, then use the ReShade configuration menu shortcut for its shader and preset menu. Switching to another app temporarily suspends interaction; returning to the game or Lossless Scaling restores it if the overlay was left on. Submenu shortcuts work while Companion's overlay is open. Click Set key, hold any modifiers, then press a key; Escape cancels and Clear disables a Companion shortcut. Punctuation and numpad operators are supported; shifted symbols are shown as Shift plus the base key. ReShade supports Ctrl, Alt and Shift combinations. ReShade key changes apply the next time scaling starts.</p>
+              <p class="item-sub" style="white-space:normal;margin-top:10px">While scaling, the Companion overlay shortcut opens or closes the overlay and enables or disables input passthrough for ReShade. Open the Companion overlay first, then use the ReShade configuration menu shortcut for its shader and preset menu. Switching to another app temporarily suspends interaction; returning to the game or Lossless Scaling restores it if the overlay was left on. Submenu shortcuts work while Companion's overlay is open. Click Set key, hold any modifiers, then press a key; Escape cancels and Clear disables a Companion shortcut. Punctuation and numpad operators are supported; shifted symbols are shown as Shift plus the base key. ReShade supports Ctrl, Alt and Shift combinations. Special K's custom panel binding takes priority. ReShade key changes apply the next time scaling starts.</p>
             </section>
           </div>
         </section>
@@ -730,7 +722,7 @@
           <div class="settings-group-content">
             <section class="general-settings-section" aria-label="GPU selection">
               <h3>GPU selection</h3>
-              <div class="form-group section-primary-field"><label for="preferredScalingGpu">Default Scaling GPU</label><div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap"><select id="preferredScalingGpu" style="flex:1; min-width:200px"><option value="__auto__">Match Application Monitor GPU</option></select><button id="calibrateGpusBtn" class="btn btn-secondary" type="button" title="Scale the benchmark on every connected display to identify its GPU and output indices, including displays sharing one GPU">Calibrate GPUs &amp; Displays</button></div><div id="gpuCalibrationStatus" class="item-sub" style="white-space:normal"></div></div>
+              <div class="form-group section-primary-field"><label for="preferredScalingGpu">Default Scaling GPU</label><div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap"><select id="preferredScalingGpu" style="flex:1; min-width:200px"><option value="__auto__">Match Application Monitor GPU</option></select><button id="calibrateGpusBtn" class="btn btn-secondary" type="button" title="Scale the benchmark workload on each GPU to identify the correct GPU indices">Calibrate GPUs</button></div><div id="gpuCalibrationStatus" class="item-sub" style="white-space:normal"></div></div>
               <p class="item-sub" style="white-space:normal;margin-top:8px">Auto uses the GPU connected to the app’s monitor. Choose a GPU to use it by default.</p>
             </section>
             <section class="general-settings-section" aria-label="Window behavior">
@@ -739,8 +731,6 @@
 
               <div class="form-group checkbox-group"><input id="minimizeOtherWindowsOnScale" type="checkbox"><label for="minimizeOtherWindowsOnScale">Minimize other windows on the scaled monitor</label></div>
               <p class="item-sub" style="white-space:normal;margin-top:8px">Minimizing other windows can save bandwidth on dual GPU setups. Those windows stay minimized until you restore them.</p>
-              <div class="form-group checkbox-group"><input id="restoreGameCursorOnFocus" type="checkbox" checked><label for="restoreGameCursorOnFocus">Restore custom game cursors after Alt+Tab</label></div>
-              <p class="item-sub" style="white-space:normal;margin-top:8px">Refreshes the game's cursor when you return to it, including with Multi-display mode enabled.</p>
             </section>
           </div>
         </section>
@@ -756,8 +746,6 @@
               <h3>Updates</h3>
               <div class="form-group checkbox-group"><input id="notifyOnUpdates" type="checkbox" checked><label for="notifyOnUpdates">Notify me about Companion and add-on updates</label></div>
               <div class="form-group checkbox-group"><input id="automaticallyInstallUpdates" type="checkbox"><label for="automaticallyInstallUpdates">Automatically install updates</label></div>
-              <div class="form-group checkbox-group"><input id="includeBetaVersions" type="checkbox"><label for="includeBetaVersions">Include beta versions</label></div>
-              <p class="item-sub" style="white-space:normal">Include beta releases of LS Companion in update checks and automatic installation.</p>
               <p id="updatePreferenceHelp" class="item-sub" style="white-space:normal;margin-bottom:18px">Automatic installation takes priority over notifications. Updates wait until scaling, profile editing, and tests are idle; Companion restarts after updating.</p>
               <aside id="companionUpdateNotice" class="update-notice" role="status" hidden>
                 <div><strong>LS Companion update available</strong><p id="companionUpdateText"></p></div>
@@ -765,7 +753,7 @@
                   <a id="companionReleaseLink" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer">Release notes</a>
                   <button id="laterCompanionUpdateBtn" class="btn btn-secondary" type="button">Later</button>
                   <button id="downloadCompanionUpdateBtn" class="btn btn-primary" type="button">Download and install</button>
-                  <button id="installCompanionUpdateBtn" class="btn btn-primary" type="button" hidden>Install and restart</button>
+                  <button id="installCompanionUpdateBtn" class="btn btn-primary" type="button" hidden>Run installer</button>
                 </div>
               </aside>
               <div class="settings-toolbar">
@@ -858,11 +846,11 @@
             <p>Shader catalogs use the maintained <a href="https://github.com/crosire/reshade-shaders/blob/list/EffectPackages.ini" target="_blank" rel="noopener noreferrer">ReShade Setup feed</a>. <a href="https://github.com/RankFTW/RHI/blob/main/docs/DETAILED_GUIDE.md#shader-packs" target="_blank" rel="noopener noreferrer">Shader pack reference</a>.</p>
           </details>
           <div class="reshade-library">
-            <div class="reshade-library-head"><div><h3>Shader presets</h3><p class="item-sub" style="white-space:normal">Create a look once, then select it in any Companion profile.</p></div><div class="addon-actions"><button id="refreshReshadeDefaultsBtn" class="btn btn-secondary" type="button" title="Restore the three included presets' effects, order and SDR input settings. Other shader tuning is retained and existing presets are backed up. Applies next time scaling starts.">Refresh default presets</button><button id="importReshadePresetBtn" class="btn btn-secondary" type="button">Import preset</button><button id="addReshadeProfileBtn" class="btn btn-primary" type="button">New preset</button></div></div>
+            <div class="reshade-library-head"><div><h3>Shader presets</h3><p class="item-sub" style="white-space:normal">Create a look once, then select it in any Companion profile.</p></div><div class="addon-actions"><button id="importReshadePresetBtn" class="btn btn-secondary" type="button">Import preset</button><button id="addReshadeProfileBtn" class="btn btn-primary" type="button">New preset</button></div></div>
             <div id="reshadeProfileList" class="reshade-profile-list"><div class="item-sub">Loading profiles...</div></div>
           </div>
         </section>
-
+        <section class="addon-card addon-card-wide"><div class="addon-card-header"><div><h3>Special K</h3><p class="addon-description">Optional HDR conversion and presentation features. Enable and configure it per profile.</p></div><span class="addon-badge" data-addon-badge="special-k">Not installed</span></div><div class="addon-status" data-addon-status="special-k">Checking the Special K installation...</div><div class="addon-actions"><a class="btn btn-primary" href="https://www.special-k.info/" target="_blank" rel="noopener noreferrer" data-addon-download="special-k">Download and install Special K</a><button class="btn btn-secondary" type="button" data-addon-check="special-k">Check version</button></div></section>
       </div>
       <section class="settings-group">
         <h2 class="settings-group-title">Gloam HDR integration</h2>
@@ -897,10 +885,7 @@
               <div class="form-group checkbox-group section-primary-toggle"><input id="rtssFrameLimitingEnabled" type="checkbox"><label for="rtssFrameLimitingEnabled">Enable RTSS Frame Limiting integration</label></div>
               <div class="form-group"><label>Default Limiting Mode</label><select id="rtssDefaultLimitMode"><option value="static">Static</option><option value="dynamic">Dynamic calibration</option></select></div>
               <div id="rtssDefaultStaticLimitGroup" class="form-group"><label>Default static frame limit for new profiles</label><input id="rtssDefaultStaticFramerateLimit" type="number" value="60" min="1" max="1000" step="1"></div>
-              <div id="rtssDefaultGpuTargetGroup" class="form-group">
-                <label>Default GPU headroom reserve (%)</label><input id="rtssDefaultGpuTargetPercent" type="number" value="15" min="1" max="100" step="0.5">
-                <p class="item-sub" style="white-space:normal">Dynamic limiting preserves LS GPU headroom on single-GPU setups by limiting game rendering. It is unnecessary when the game and LS use separate GPUs.</p>
-              </div>
+              <div id="rtssDefaultGpuTargetGroup" class="form-group"><label>Default GPU headroom reserve (%)</label><input id="rtssDefaultGpuTargetPercent" type="number" value="15" min="1" max="100" step="0.5"></div>
             </div>
             <div class="settings-column">
               <div class="form-group"><label>Install directory override (optional)</label><div class="input-with-button"><input id="rtssInstallPath" type="text" placeholder="Blank uses automatic detection"><button id="browseRtssInstallBtn" class="btn btn-secondary" type="button">Browse</button></div><div id="rtssStatus" style="white-space:normal"></div></div>
@@ -944,7 +929,7 @@
           <p id="dynamicLimiterBenchmarkSummary" class="item-sub" role="status" style="white-space:normal"></p>
           <div style="max-height:320px;overflow:auto;margin-top:12px">
             <table class="limiter-trace-table" style="width:100%;font-size:12px;text-align:left;white-space:nowrap">
-              <thead><tr><th>Time (s)</th><th>FPS limit</th><th>RTSS limit</th><th>LS p95 (ms)</th><th>LS GPU (%)</th><th>Headroom (%)</th><th>State / reason</th></tr></thead>
+              <thead><tr><th>Time (s)</th><th>FPS limit</th><th>RTSS limit</th><th>Game GPU (%)</th><th>LS GPU (%)</th><th>Headroom (%)</th><th>State</th></tr></thead>
               <tbody id="dynamicLimiterBenchmarkTrace"></tbody>
             </table>
           </div>
@@ -1047,10 +1032,10 @@
         <nav id="profileSectionNav" class="profile-section-nav" aria-label="Profile settings sections">
           <button type="button" data-profile-section-link="profileBasicsPanel" aria-controls="profileBasicsPanel">Profile</button>
           <button type="button" data-profile-section-link="profileScalingPanel" aria-controls="profileScalingPanel">Lossless Scaling</button>
-          <button type="button" data-profile-section-link="profileAddonsPanel" aria-controls="profileAddonsPanel">DLSS 5</button>
+          <button type="button" data-profile-section-link="profileAddonsPanel" aria-controls="profileAddonsPanel">Add-ons</button>
           <button type="button" data-profile-section-link="profileReshadePanel" aria-controls="profileReshadePanel">ReShade</button>
           <button type="button" data-profile-section-link="profileRtssPanel" aria-controls="profileRtssPanel">RTSS</button>
-
+          <button type="button" data-profile-section-link="profileSpecialKPanel" aria-controls="profileSpecialKPanel">Special K</button>
         </nav>
       </div>
       <form id="profileForm">
@@ -1187,12 +1172,13 @@
           </div>
         </details>
 
-        <section class="profile-addon-group" aria-labelledby="profileAddonsHeading">
-        <h3 id="profileAddonsHeading" class="profile-addons-heading">Add-ons</h3>
         <details id="profileAddonsPanel" class="settings-group profile-settings-group profile-major-panel">
-          <summary class="settings-group-title">DLSS 5</summary>
+          <summary class="settings-group-title">Add-ons for this profile</summary>
           <div class="settings-group-content">
+            <div class="addon-profile-intro"><p>Choose upscalers in Scaling above. Enable extra features here; detailed tuning is available in the advanced panel while scaling. Panel edits are saved to the active profile. Profile changes apply on the next scaling start.</p><button id="openProfileAddonPanelBtn" class="btn btn-secondary" type="button">Advanced panel (active profile)</button></div>
+            <div class="addon-runtime-profile"><strong>Live runtime (active profile)</strong><p id="profileAddonRuntimeStatus" class="addon-description" role="status">Checking the running Lossless Scaling instance. This reports the active profile, including when you are editing another profile.</p></div>
             <p id="addonHostNotice" class="profile-warning" hidden>The addon host is disabled. Enable it in Add-ons to run these settings.</p>
+            <div class="addon-profile-toolbar"><input id="addonEditorSearch" type="search" placeholder="Find an extra feature..." aria-label="Find an extra feature" autocomplete="off"><span id="addonEditorSummary" class="addon-editor-summary"></span></div>
             <span id="addonEditorStatus" class="addon-editor-status" role="status" aria-live="polite">Loading add-on settings...</span>
             <div id="addonEditorCards" class="addon-editor-grid"></div>
             <div id="addonManagerFields" hidden></div>
@@ -1227,20 +1213,18 @@
               <input type="number" id="rtssFramerateLimit" value="60" min="1" max="1000">
             </div>
             <div id="rtssDynamicSettings">
-              <p class="item-sub" style="white-space:normal; margin-bottom:10px">Dynamic limiting preserves LS GPU headroom on single-GPU setups by limiting game rendering. It is unnecessary when the game and LS use separate GPUs.</p>
               <div class="form-row">
                 <div class="form-group"><label>GPU headroom reserve (%)</label><input id="rtssGpuTargetPercent" type="number" min="1" max="100" step="0.5" placeholder="Use global reserve"></div>
                 <div class="form-group"><label>Minimum game FPS</label><input id="rtssMinimumFramerate" type="number" value="30" min="1" max="1000"></div>
                 <div class="form-group"><label>Maximum game FPS</label><input id="rtssMaximumFramerate" type="number" value="240" min="1" max="1000"></div>
               </div>
-              <label class="checkbox-label" style="margin-bottom:10px"><input id="rtssShadowOnly" type="checkbox">Measure only (show proposed changes without adjusting the cap)</label>
               <div id="rtssCalibrationStatus" class="item-sub" style="white-space:normal; margin-bottom:10px">No dynamic calibration data.</div>
               <div style="display:flex; gap:8px; margin-bottom:8px">
                 <button type="button" id="resetRtssCalibrationBtn" class="btn btn-danger">Reset automatic calibration</button>
                 <button type="button" id="manualRtssCalibrationBtn" class="btn btn-secondary">Calibrate manually</button>
               </div>
-              <p class="item-sub" style="white-space:normal; margin-bottom:6px"><strong>Reset automatic calibration:</strong> Clears the saved cap, manual lock, and session observations. Measurement restarts from the configured maximum FPS.</p>
-              <p class="item-sub" style="white-space:normal"><strong>Calibrate manually:</strong> Starts five minutes of LS timing observation and bounded trials. Fresh valid evidence is required to save the confirmed cap and lock it until reset.</p>
+              <p class="item-sub" style="white-space:normal; margin-bottom:6px"><strong>Reset automatic calibration:</strong> Erases all recorded game GPU-utilization metrics, gameplay baselines, and identified frame limits for this profile. Calibration restarts from the configured maximum FPS.</p>
+              <p class="item-sub" style="white-space:normal"><strong>Calibrate manually:</strong> Starts a five-minute window. Play a representative section so gameplay GPU activity can be captured and an accurate frame limit identified.</p>
             </div>
             <div class="form-row">
               <div class="form-group">
@@ -1256,7 +1240,30 @@
         </div>
         </details>
 
-        </section>
+        <details id="profileSpecialKPanel" class="settings-group profile-settings-group profile-major-panel">
+          <summary class="settings-group-title">Special K</summary>
+        <div id="specialKSettings" class="profile-addon-section disabled">
+            <div class="form-group checkbox-group"><input id="specialKEnabled" type="checkbox"><label for="specialKEnabled" style="color:#fff;font-size:13px">Enable Special K for this profile</label></div>
+            <fieldset id="specialKFields" disabled>
+              <div class="form-group checkbox-group"><input id="specialKSdrToHdr" type="checkbox"><label for="specialKSdrToHdr">SDR-to-HDR conversion</label></div>
+              <div id="specialKHDRSettings" hidden>
+                <div id="specialKHDRWarning" class="profile-warning"><strong>Use only with an SDR application.</strong> Do not also enable ReShade tone mapping; stacking tone mappers can clip highlights and distort color.</div>
+                <div class="form-row">
+                  <div class="form-group"><label>HDR Peak Brightness (nits)</label><input id="specialKPeakBrightness" type="number" value="1000" min="80" max="10000" step="10"></div>
+                  <div class="form-group"><label>HDR Paper White (nits)</label><input id="specialKPaperWhite" type="number" value="203" min="80" max="1000" step="1"></div>
+                </div>
+                <div class="form-group checkbox-group"><input id="specialKTemporaryWindowsHdr" type="checkbox"><label for="specialKTemporaryWindowsHdr">Temporarily enable Windows HDR while scaling</label></div>
+              </div>
+              <fieldset class="vendor-settings" data-addon-vendor="NVIDIA" disabled>
+              <div class="form-group checkbox-group"><input id="specialKSmoothMotion" type="checkbox"><label for="specialKSmoothMotion" class="experimental-label">NVIDIA Smooth Motion</label></div>
+              <p class="item-sub" style="white-space:normal;margin:-6px 0 0 24px">Creates or updates an NVIDIA application profile for LosslessScaling.exe only, and enables Special K's required flip-metering path. Global NVIDIA settings are not changed.</p>
+              <p id="specialKSmoothMotionAvailability" class="item-sub" style="white-space:normal;margin:5px 0 0 24px"></p>
+              </fieldset>
+            </fieldset>
+            <p class="item-sub" style="white-space:normal;margin-top:10px">Special K is independent of Companion Addon Host. Import it once, then enable it per profile.</p>
+        </div>
+        </details>
+
       </form>
     </div>
   </div>
@@ -1920,10 +1927,6 @@
             addonAutoImportInFlight.clear();
             profileSaveInFlight = false;
             reshadeSaveInFlight = false;
-            if (msg.action === 'REFRESH_RESHADE_DEFAULT_PRESETS') {
-              document.getElementById('refreshReshadeDefaultsBtn').disabled = false;
-              setGraphicsStatus(`Default preset refresh failed: ${errorText}`);
-            }
             generalSettingsSaveInFlight = false;
             if (document.getElementById('profileModal').classList.contains('active')) {
               const status = document.getElementById('profileAutosaveStatus');
@@ -1956,16 +1959,11 @@
           } else if (msg.type === 'GRAPHICS_STATUS') {
             renderComponentOperation(msg.componentOperation || null);
             renderGraphicsStatus(msg);
-          } else if (msg.type === 'RESHADE_PROFILES' || msg.type === 'RESHADE_DEFAULT_PRESETS_REFRESHED') {
-            document.getElementById('refreshReshadeDefaultsBtn').disabled = false;
+          } else if (msg.type === 'RESHADE_PROFILES') {
             reshadeProfiles = msg.profiles || [];
             reshadeCatalog = msg.catalog || [];
             renderReshadeProfileList();
             renderReshadeProfileChoices();
-            if (msg.type === 'RESHADE_DEFAULT_PRESETS_REFRESHED') {
-              const errors = msg.errors || [];
-              setGraphicsStatus(`Refreshed ${(msg.refreshed || []).length} default presets. Existing presets were backed up; other shader tuning is retained. Applies next time scaling starts.${errors.length ? ` Could not refresh: ${errors.map(item => `${item.id}: ${item.message}`).join('; ')}` : ''}`);
-            }
           } else if (msg.type === 'RESHADE_PROFILE_SAVED') {
             reshadeSaveInFlight = false;
             document.getElementById('reshadeProfileId').value = msg.profile.id;
@@ -2040,12 +2038,12 @@
             renderCompanionUpdate(companionUpdateState);
           } else if (msg.type === 'COMPANION_INSTALLER_STARTING') {
             companionUpdateBusy = true;
-            document.getElementById('companionUpdateText').textContent = `Verified. Installing LS Companion ${msg.version}...`;
-            document.getElementById('companionUpdateStatusText').textContent = 'Preparing the update. Companion will restart automatically. Approve the administrator prompt if it appears.';
+            document.getElementById('companionUpdateText').textContent = `Verified. Starting the LS Companion ${msg.version} installer...`;
+            document.getElementById('companionUpdateStatusText').textContent = 'Starting the Windows installer. Approve the administrator prompt if it appears.';
           } else if (msg.type === 'COMPANION_INSTALLER_LAUNCHED') {
-            companionUpdateBusy = true;
-            document.getElementById('companionUpdateText').textContent = `Installing LS Companion ${msg.version}. Companion will reopen automatically.`;
-            document.getElementById('companionUpdateStatusText').textContent = `Updating to ${msg.version}. Companion will reopen automatically.`;
+            companionUpdateBusy = false;
+            document.getElementById('companionUpdateText').textContent = `Installer for ${msg.version} launched. Follow its prompts; Companion may close during installation.`;
+            document.getElementById('companionUpdateStatusText').textContent = `Installer for ${msg.version} launched. Follow the Windows prompts.`;
           } else if (msg.type === 'CONTROL_SETTINGS_SAVED') {
             generalSettingsSaveInFlight = false;
             controlSettings = msg.controlSettings;
@@ -2162,10 +2160,6 @@
         return;
       }
       if (runtimeScalingActive) {
-        if (msg.scalingRuntimeError) {
-          setRuntimeStatus(msg.scalingRuntimeError, 'not-found');
-          return;
-        }
         const target = msg.scalingTarget || {};
         const executable = target.processName || (target.exePath || '').split(/[\\/]/).pop() || 'Unknown application';
         const profile = runtimeActiveProfile && runtimeActiveProfile.name || 'Unknown profile';
@@ -2190,6 +2184,12 @@
       if (!button) return;
       button.hidden = !(runtimeScalingActive && (!controlSettings || controlSettings.addonManagerEnabled !== false));
       button.title = 'Show the advanced add-on panel for the active profile.';
+      const profileButton = document.getElementById('openProfileAddonPanelBtn');
+      if (profileButton) {
+        const profileId = document.getElementById('profileId')?.value;
+        profileButton.disabled = button.hidden || !profileId || profileId !== runtimeActiveProfile?.id;
+        profileButton.title = profileButton.disabled ? 'Activate and scale this profile to open its advanced panel.' : button.title;
+      }
     }
 
     function renderUpdatePreferences() {
@@ -2203,7 +2203,6 @@
       if (!controlSettings) return;
       document.getElementById('notifyOnUpdates').checked = controlSettings.notifyOnUpdates !== false;
       document.getElementById('automaticallyInstallUpdates').checked = !!controlSettings.automaticallyInstallUpdates;
-      document.getElementById('includeBetaVersions').checked = !!controlSettings.includeBetaVersions;
       renderUpdatePreferences();
       // Visual state is authoritative: never overwrite the control the user
       // is interacting with, even if a background push slips through.
@@ -2232,10 +2231,9 @@
       renderOverrideHotkeySettings();
       document.getElementById('snapNearFullscreenWindowsToMonitor').checked = controlSettings.snapNearFullscreenWindowsToMonitor !== false;
       document.getElementById('minimizeOtherWindowsOnScale').checked = !!controlSettings.minimizeOtherWindowsOnScale;
-      document.getElementById('restoreGameCursorOnFocus').checked = controlSettings.restoreGameCursorOnFocus !== false;
       document.getElementById('overlayIndicatorEnabled').checked = controlSettings.overlayIndicatorEnabled !== false;
       const overlayHotkeys = {overlay_toggle: 'ctrl+home', profile_editor: 'delete', addon_manager: 'insert', performance_graph: '=', special_k_panel: '-', ...controlSettings.overlayHotkeys};
-      for (const [id, key] of [['overlayToggleHotkey', 'overlay_toggle'], ['overlayProfileEditorHotkey', 'profile_editor'], ['overlayAddonManagerHotkey', 'addon_manager'], ['overlayPerformanceGraphHotkey', 'performance_graph']]) {
+      for (const [id, key] of [['overlayToggleHotkey', 'overlay_toggle'], ['overlayProfileEditorHotkey', 'profile_editor'], ['overlayAddonManagerHotkey', 'addon_manager'], ['overlayPerformanceGraphHotkey', 'performance_graph'], ['overlaySpecialKPanelHotkey', 'special_k_panel']]) {
         document.getElementById(id).value = overlayHotkeys[key];
       }
       renderGpuRoutingSettings();
@@ -2324,6 +2322,7 @@
         select.appendChild(option);
       }
       select.value = selected;
+      renderSpecialKSettings();
       applyAddonVendorAvailability();
     }
 
@@ -2382,11 +2381,7 @@
       const parts = [status.message || 'Dynamic limiter inactive'];
       if (status.lossless_gpu_percent != null) parts.push(`LS GPU ${status.lossless_gpu_percent}%`);
       if (status.gpu_headroom_percent != null) parts.push(`GPU headroom ${status.gpu_headroom_percent}% / reserve ${status.target_percent}%`);
-      if (status.effective_reserve_percent != null) parts.push(`Effective reserve ${status.effective_reserve_percent}%`);
-      if (status.pacing?.intervals) parts.push(`LS interval p95 ${status.pacing.p95Ms.toFixed(2)} ms | window ${status.pacing.sequence}`);
-      if (status.benefit_confirmed === true) parts.push('LS relative timing benefit confirmed');
-      if (status.shadow_only) parts.push('Shadow mode');
-      if (status.pressure_suspected) parts.push('Resource pressure suspected');
+      if (status.game_gpu_percent != null) parts.push(`Game GPU ${status.game_gpu_percent}%`);
       if (status.current_limit != null) parts.push(`Limit ${status.current_limit} FPS`);
       if (status.manual_remaining_seconds) {
         const minutes = Math.floor(status.manual_remaining_seconds / 60);
@@ -2421,7 +2416,7 @@
       dynamicBenchmarkTrace.push(msg.sample);
       dynamicBenchmarkTrace = dynamicBenchmarkTrace.slice(-600);
       renderDynamicLimiterBenchmark({
-        dynamicLimiter: {status: 'running', policy_version: 2, message: msg.sample.message, target_percent: msg.targetPercent,
+        dynamicLimiter: {status: 'running', policy_version: 1, target_percent: msg.targetPercent,
           final_limit: msg.sample.current_limit,
           adjustment_count: Math.max(0, (dynamicBenchmarkTrace[0].current_limit || 0) - (msg.sample.current_limit || 0)),
           settling_headroom_percent: {median: msg.sample.gpu_headroom_percent}},
@@ -2435,20 +2430,22 @@
       const body = document.getElementById('dynamicLimiterBenchmarkTrace');
       body.replaceChildren();
       if (!summary) return;
-      if (summary.policy_version !== 2) {
-        document.getElementById('dynamicLimiterBenchmarkSummary').textContent = 'Previous policy report. Run the adaptive acceptance benchmark for LS timing and monitoring overhead.';
+      if (summary.policy_version !== 1) {
+        document.getElementById('dynamicLimiterBenchmarkSummary').textContent = 'Previous report used the retired LS utilization target. Run the headroom benchmark for a current result.';
         return;
       }
-      const verdict = (name, value) => `${name}: ${value?.status || 'unverified'}`;
-      document.getElementById('dynamicLimiterBenchmarkSummary').textContent = summary.status === 'running'
-        ? (summary.message || 'Collecting independent LS timing windows')
-        : [verdict('Telemetry', summary.telemetry_validity), verdict('Source cap', summary.cap_enforcement),
-           verdict('LS benefit', summary.ls_benefit), verdict('Monitoring cost', summary.monitoring_overhead),
-           'Absolute display delivery unverified'].join(' | ');
+      const resolution = result.workloadResolution;
+      document.getElementById('dynamicLimiterBenchmarkSummary').textContent =
+        `${summary.status === 'running' ? 'Running' : summary.status === 'pass' ? 'Reserve sustained' : 'Reserve not verified'}: ${summary.target_percent}% GPU headroom` +
+        `${resolution ? ` | ${resolution.width} x ${resolution.height}` : ''}` +
+        ` | ${summary.status === 'running' ? 'Current limit' : 'Final limit'}: ${summary.final_limit ?? 'unavailable'} FPS | Adjustments: ${summary.adjustment_count ?? 0}` +
+        ` | ${summary.status === 'running' ? 'Current headroom' : 'Settling headroom median'}: ${summary.settling_headroom_percent?.median ?? 'unavailable'}%` +
+        `${summary.status === 'running' ? '' : ` | Reserve met: ${Math.round((summary.settling_target_fraction || 0) * 100)}% of samples`}` +
+        `${summary.failure_reason ? ` | ${summary.failure_reason}` : ''}`;
       for (const sample of (result.limiterTrace || []).slice(-600)) {
         const row = document.createElement('tr');
         for (const value of [sample.elapsed_seconds?.toFixed(1), sample.current_limit,
-          sample.rtss_readback_limit, sample.pacing?.p95Ms?.toFixed(2), sample.lossless_gpu_percent, sample.gpu_headroom_percent, `${sample.state}: ${sample.message || ""}`]) {
+          sample.rtss_readback_limit, sample.game_gpu_percent, sample.lossless_gpu_percent, sample.gpu_headroom_percent, sample.state]) {
           const cell = document.createElement('td');
           cell.textContent = value ?? '-';
           row.appendChild(cell);
@@ -2525,13 +2522,13 @@
       }
       const result = msg.result || {};
       if (result.state === 'unnecessary') {
-        status.textContent = 'Calibration not needed: only one GPU and display route is available.';
+        status.textContent = 'Calibration not needed: single-GPU system.';
       } else if (result.state === 'ok') {
         const mapped = result.mapped || {};
         const ids = [...new Set(Object.values(mapped))].sort();
-        status.textContent = `GPU/display calibration complete: ${Object.keys(mapped).length} GPU(s) identified (LS GPU ${ids.join(', ')}), ${Object.keys(result.mappedDisplays || {}).length} display(s) verified.`;
+        status.textContent = `GPU calibration complete: ${Object.keys(mapped).length} GPU(s) identified (LS GPU ${ids.join(', ')}). GPU indices are now correct.`;
       } else if (result.state === 'partial') {
-        status.textContent = `GPU/display calibration partial: ${Object.keys(result.mapped || {}).length} of ${result.gpuCount || '?'} GPUs, ${Object.keys(result.mappedDisplays || {}).length} of ${result.displayCount || '?'} displays verified after ${result.tried || 0} attempts. ${result.detail || 'Check the log and retry.'}`;
+        status.textContent = `GPU calibration partial: ${Object.keys(result.mapped || {}).length} of ${result.gpuCount || '?'} GPUs identified after ${result.tried || 0} attempts. ${result.detail || 'Check the log and retry.'}`;
       } else {
         status.textContent = `GPU calibration could not identify any GPU after ${result.tried || 0} attempts. ${result.detail || 'Check the log and retry.'}`;
       }
@@ -2555,6 +2552,7 @@
         ? `${dlssnrRuntimes.length} validated x64 DLSS 5 runtime${dlssnrRuntimes.length === 1 ? '' : 's'} available.`
         : 'DLSS 5 runtime not installed.';
       renderExternalSourceStatus('reshade', msg.externalSources && msg.externalSources.reshade);
+      renderExternalSourceStatus('special-k', msg.externalSources && msg.externalSources['special-k']);
       updateAddonInstallButtons();
       updateAddonDownloadLinks();
     }
@@ -2771,7 +2769,7 @@
         && ws.readyState === WebSocket.OPEN
       ) {
         addonAutoImportInFlight.add(provider);
-        setGraphicsStatus('ReShade Full Add-On detected. Importing and installing automatically...');
+        setGraphicsStatus(`${provider === 'reshade' ? 'ReShade Full Add-On' : 'Special K'} detected. Importing and installing automatically...`);
         ws.send(JSON.stringify({
           type: 'IMPORT_GRAPHICS_SOURCE', provider,
           operationId: crypto.randomUUID().replaceAll('-', '')
@@ -2780,7 +2778,6 @@
     }
 
     function renderAddonUpdateNotice(updates, latestVersions) {
-      updates = updates.filter(item => item.provider !== 'special-k');
       addonUpdateItems = updates;
       renderNotificationBell();
       latestAddonVersions = { ...latestAddonVersions, ...latestVersions };
@@ -2865,7 +2862,7 @@
       const restarting = operation.phase === 'restarting';
       document.getElementById('updateLockTitle').textContent = restarting ? 'Restarting Companion' : 'Installing updates';
       document.getElementById('updateLockMessage').textContent = restarting
-        ? 'Companion is being updated and will reopen automatically.'
+        ? 'The verified installer is replacing Companion. The app will reopen when it finishes.'
         : `${componentProgressLabel(operation)} ${operation.provider === 'companion' ? 'LS Companion' : operation.provider || 'components'}${operation.version ? ` ${operation.version}` : ''}`;
       const progress = document.getElementById('updateLockProgress');
       if (operation.totalBytes > 0) progress.value = Math.min(100, Math.round(operation.receivedBytes * 100 / operation.totalBytes));
@@ -2893,7 +2890,7 @@
         document.getElementById('companionUpdateText').textContent = `Update failed: ${operation.error}`;
         document.getElementById('companionUpdateStatusText').textContent = `Update failed: ${operation.error}`;
       }
-      if (operation && !operation.busy && operation.provider !== 'companion') setGraphicsStatus(operation.error ? `Update failed: ${operation.error}` : 'Component ready. Running scaling sessions are not interrupted by component updates.');
+      if (operation && !operation.busy && operation.provider !== 'companion') setGraphicsStatus(operation.error ? `Update failed: ${operation.error}` : 'Component ready. Running scaling sessions are not interrupted for ReShade/Special K updates.');
     }
 
     async function installGraphicsAddon(provider) {
@@ -2921,7 +2918,7 @@
       const visible = updateNotificationsEnabled() && !!status.updateAvailable && ignored !== status.latestVersion;
       const updateActionAvailable = !!status.updateAvailable && !!status.latestVersion;
       checkButton.textContent = updateActionAvailable
-        ? (status.downloaded ? 'Install and restart' : 'Download and install')
+        ? (status.downloaded ? 'Run installer' : 'Download and install')
         : 'Check for updates';
       checkButton.classList.toggle('btn-primary', updateActionAvailable);
       checkButton.classList.toggle('btn-secondary', !updateActionAvailable);
@@ -2966,7 +2963,7 @@
           setGraphicsStatus(`Stopped checking for ${provider} after five minutes. Use Refresh status to check again.`);
         }
       };
-      setGraphicsStatus('Waiting for the ReShade Full Add-On download...');
+      setGraphicsStatus(`Waiting for ${provider === 'reshade' ? 'the ReShade Full Add-On download' : 'Special K installation'}...`);
       check();
       addonDetectionTimers[provider] = setInterval(check, 5000);
     }
@@ -2989,6 +2986,19 @@
         select.appendChild(option);
       }
       select.value = selected || '';
+    }
+
+    function renderSpecialKSettings() {
+      const enabled = document.getElementById('specialKEnabled').checked;
+      document.getElementById('specialKSettings').classList.toggle('disabled', !enabled);
+      document.getElementById('specialKFields').disabled = !enabled;
+      document.getElementById('specialKHDRSettings').hidden = !document.getElementById('specialKSdrToHdr').checked;
+      const hasNvidia = addonVendorDetected('NVIDIA');
+      const smoothMotion = document.getElementById('specialKSmoothMotion');
+      smoothMotion.disabled = !enabled || !hasNvidia;
+      document.getElementById('specialKSmoothMotionAvailability').textContent = hasNvidia
+        ? 'NVIDIA GPU detected.'
+        : 'Unavailable because no NVIDIA GPU was detected.';
     }
 
     function requestProcesses() {
@@ -3156,17 +3166,10 @@
       const catalog = document.getElementById('reshadeShaderCatalog');
       catalog.innerHTML = matching.length ? `<table class="reshade-table"><thead><tr><th scope="col">Shader / effect file</th><th scope="col">Pack</th></tr></thead>${matching.map((pack, index) => {
         const selected = reshadeShaderSelection[pack.id] || new Set();
-        return `<tbody data-pack-index="${index}"><tr class="shader-pack-heading"><th colspan="2" scope="rowgroup"><button class="shader-pack-expand" type="button" aria-expanded="false"><strong>${escapeHtml(pack.name)}</strong><span class="item-sub shader-pack-count"></span></button><label style="margin-top:6px"><input type="checkbox" class="reshade-pack-toggle" aria-label="Select visible shaders in ${escapeHtml(pack.name)}">Select listed shaders</label>${pack.description ? `<div class="item-sub" style="white-space:normal;margin-top:4px">${escapeHtml(pack.description)}</div>` : ''}${/^https:\/\//i.test(pack.repositoryUrl || '') ? `<a class="pack-link" href="${escapeHtml(pack.repositoryUrl)}" target="_blank" rel="noopener noreferrer">Pack source</a>` : ''}</th></tr>${pack.visibleShaders.map(shader => `<tr><td><label class="shader-choice"><input type="checkbox" data-shader value="${escapeHtml(shader)}" aria-label="${escapeHtml(shader)} (${escapeHtml(pack.name)})" ${selected.has(shader) ? 'checked' : ''}><span>${escapeHtml(shader)}</span></label></td><td class="shader-table-provider">${escapeHtml(pack.name)}</td></tr>`).join('')}</tbody>`;
+        return `<tbody data-pack-index="${index}"><tr class="shader-pack-heading"><th colspan="2" scope="rowgroup"><label><input type="checkbox" class="reshade-pack-toggle" aria-label="Select visible shaders in ${escapeHtml(pack.name)}"><strong>${escapeHtml(pack.name)}</strong><span class="item-sub shader-pack-count"></span></label>${pack.description ? `<div class="item-sub" style="white-space:normal;margin-top:4px">${escapeHtml(pack.description)}</div>` : ''}${/^https:\/\//i.test(pack.repositoryUrl || '') ? `<a class="pack-link" href="${escapeHtml(pack.repositoryUrl)}" target="_blank" rel="noopener noreferrer">Pack source</a>` : ''}</th></tr>${pack.visibleShaders.map(shader => `<tr><td><label class="shader-choice"><input type="checkbox" data-shader value="${escapeHtml(shader)}" aria-label="${escapeHtml(shader)} (${escapeHtml(pack.name)})" ${selected.has(shader) ? 'checked' : ''}><span>${escapeHtml(shader)}</span></label></td><td class="shader-table-provider">${escapeHtml(pack.name)}</td></tr>`).join('')}</tbody>`;
       }).join('')}</table>` : '<div class="item-sub" style="padding:16px">No matching shaders. Try another search or turn off Selected only.</div>';
       catalog.querySelectorAll('[data-pack-index]').forEach(group => {
         const pack = matching[Number(group.dataset.packIndex)];
-        const expand = group.querySelector('.shader-pack-expand');
-        const setExpanded = expanded => {
-          group.dataset.collapsed = String(!expanded);
-          expand.setAttribute('aria-expanded', String(expanded));
-        };
-        setExpanded(!!query.trim() || selectedOnly);
-        expand.onclick = () => setExpanded(group.dataset.collapsed === 'true');
         const changeSelection = (shaders, checked) => {
           const choice = reshadeShaderSelection[pack.id] || new Set();
           shaders.forEach(shader => { if (checked) choice.add(shader); else choice.delete(shader); });
@@ -3273,10 +3276,6 @@
         const dependencies = (test.dependencies || []).map(id => names.get(id) || id);
         const description = test.id === 'reshade_lilium'
           ? 'After reproducing the Lilium error, capture ReShade compiler logs and deployed shader files without restarting scaling.'
-          : test.id === 'nr_capture_current'
-          ? 'Run while NR is stuck in the affected application. Captures the current preset, GPU evidence, capture progress and NR metrics without restarting scaling.'
-          : test.id === 'nr_capture_trace'
-          ? 'Runs a separate benchmark with WGC, LSFG 3, HDR, ReShade and Scaling Off. This replaces the current preset for the test; use the current-application inspection to diagnose a failing session.'
           : dependencies.length ? `Runs prerequisites: ${dependencies.join(', ')}` : 'No prerequisites.';
         return `<div class="diagnostic-test-action">
           <div><strong>${escapeHtml(test.name)}</strong><div class="item-sub" style="white-space:normal">${escapeHtml(description)}</div></div>
@@ -3483,7 +3482,7 @@
         ['min', 'max', 'step'].forEach(name => { if (spec[name] !== undefined) input[name] = spec[name]; });
         if (kind === 'number' && !spec.step) input.step = 'any';
       }
-      input.disabled = ['global.auto_load', 'global.ui.open_on_start', 'global.companion.headless', 'global.companion.managed', 'global.companion.cursor_cache_recovery'].includes(path);
+      input.disabled = ['global.auto_load', 'global.ui.open_on_start', 'global.companion.headless', 'global.companion.managed'].includes(path);
       if (path === 'addons.DLSS4DLAA.dlaaPreset' && ['L-INT8', 'M-INT8'].includes(object.companionSm86Mode)) {
         input.disabled = true;
         input.title = 'The selected SM86 mode pins this preset.';
@@ -3522,7 +3521,7 @@
       Object.entries(object || {}).forEach(([key, value]) => {
         if (excluded.has(key) || ['__proto__', 'constructor', 'prototype'].includes(key)) return;
         const path = `${prefix}.${key}`;
-        if (['global.auto_load', 'global.ui.open_on_start', 'global.companion.headless', 'global.companion.managed', 'global.companion.cursor_cache_recovery'].includes(path)) return;
+        if (['global.auto_load', 'global.ui.open_on_start', 'global.companion.headless', 'global.companion.managed'].includes(path)) return;
         if (value && typeof value === 'object') {
           const nested = document.createElement('fieldset');
           const legend = document.createElement('legend');
@@ -3535,7 +3534,7 @@
     }
 
     function renderAddonRuntimeStatus(status) {
-      const outputs = ['addonRuntimeStatus']
+      const outputs = ['addonRuntimeStatus', 'profileAddonRuntimeStatus']
         .map(id => document.getElementById(id)).filter(Boolean);
       outputs.forEach(output => {
         if (!status.available) {
@@ -3598,7 +3597,7 @@
       host.replaceChildren();
       const query = (document.getElementById('addonEditorSearch')?.value || '').trim().toLowerCase();
       const view = renderAddonEditor.view || (renderAddonEditor.view = new Map());
-      const basic = {DLSSNR02: ['scalePercent', 'preset', 'intensity']};
+      const basic = {DLSSNR02: ['scalePercent', 'preset', 'intensity'], WindowedMode: []};
       const passthrough = addonEditorDraft.addons.ReShadePassthrough ||= {};
       passthrough._enabled = !!(document.getElementById('reshadeManagedProfile').value
         );
@@ -3628,7 +3627,9 @@
         name.textContent = addon.name;
         const description = document.createElement('span');
         description.className = 'addon-description';
-        description.textContent = 'Enhance captured frames before frame generation. Changes apply on the next scaling start.';
+        description.textContent = addon.id === 'DLSSNR02'
+          ? 'Enhance captured frames before frame generation. The capture GPU selects the backend automatically.'
+          : 'Virtual display and output positioning. Configure the layout in the advanced panel.';
         copy.append(name, description);
         title.appendChild(copy);
         const toggle = document.createElement('label');
@@ -4028,7 +4029,6 @@
           profile.rtss.game_gpu_baseline_percent = null;
           profile.rtss.game_gpu_high_water_percent = null;
           profile.rtss.automatic_calibration_disabled = false;
-          profile.rtss.adaptive_shadow_only = false;
           profile.rtss.managed_profile_created = false;
           profile.rtss.managed_target_process = null;
           profile.rtss.managed_install_path = null;
@@ -4041,6 +4041,7 @@
       addonScalingSavePending = false;
       addonEditorDraft = structuredClone(profile && profile.addon_config || { global: {}, addons: {} });
       renderAddonEditor.view = new Map();
+      document.getElementById('addonEditorSearch').value = '';
       if (!addonEditorDraft.global || typeof addonEditorDraft.global !== 'object') addonEditorDraft.global = {};
       if (!addonEditorDraft.addons || typeof addonEditorDraft.addons !== 'object') addonEditorDraft.addons = {};
       renderNativeSettings(profile);
@@ -4070,7 +4071,6 @@
         document.getElementById('rtssEnabled').checked = !!rtss.enabled;
         document.getElementById('rtssLimitMode').value = rtss.limit_mode || 'inherit';
         document.getElementById('rtssFramerateLimit').value = rtss.framerate_limit || 60;
-        document.getElementById('rtssShadowOnly').checked = !!rtss.adaptive_shadow_only;
         document.getElementById('rtssGpuTargetPercent').value = rtss.gpu_target_percent == null ? '' : rtss.gpu_target_percent;
         document.getElementById('rtssMinimumFramerate').value = rtss.minimum_framerate_limit || 30;
         document.getElementById('rtssMaximumFramerate').value = rtss.maximum_framerate_limit || 240;
@@ -4079,6 +4079,14 @@
           ? `Saved learned limit: ${rtss.learned_framerate_limit} FPS${rtss.game_gpu_baseline_percent == null ? '' : ` · Gameplay baseline: ${rtss.game_gpu_baseline_percent.toFixed(1)}%`}${rtss.automatic_calibration_disabled ? ' · Manual calibration locked; reset to resume automatic learning' : ''}`
           : 'No dynamic calibration data.';
         renderReshadeProfileChoices(profile.reshade && profile.reshade.managed_profile_id || '');
+        const graphics = profile.graphics || {};
+        const specialK = graphics.special_k || {};
+        document.getElementById('specialKEnabled').checked = !!specialK.enabled;
+        document.getElementById('specialKSdrToHdr').checked = !!specialK.sdr_to_hdr;
+        document.getElementById('specialKPeakBrightness').value = specialK.hdr_peak_brightness_nits == null ? 1000 : specialK.hdr_peak_brightness_nits;
+        document.getElementById('specialKPaperWhite').value = specialK.hdr_paper_white_nits == null ? 203 : specialK.hdr_paper_white_nits;
+        document.getElementById('specialKTemporaryWindowsHdr').checked = !!specialK.temporary_windows_hdr;
+        document.getElementById('specialKSmoothMotion').checked = !!specialK.experimental_smooth_motion;
       } else {
         document.getElementById('modalTitle').textContent = 'Create Profile';
         document.getElementById('profileId').value = '';
@@ -4091,6 +4099,7 @@
       updateRtssTargetHelper();
       renderRtssModeSettings();
       renderRtssProfileAvailability();
+      renderSpecialKSettings();
       renderProfileTargetValidation();
       renderAddonEditor();
       document.getElementById('addonEditorStatus').textContent = 'Changes save automatically for this profile.';
@@ -4696,7 +4705,7 @@
       if (componentOperation?.busy || companionUpdateBusy) return;
       if (!companionUpdateState || !companionUpdateState.latestVersion) return;
       confirmDialog(
-        `Download, verify, and update LS Companion ${companionUpdateState.latestVersion}? Companion will restart automatically when the update is ready.`,
+        `Download, verify, and install LS Companion ${companionUpdateState.latestVersion}? Companion will close after the Windows installer starts.`,
         { title: 'Update LS Companion', okLabel: 'Download and install' }
       ).then(accepted => {
         if (!accepted || componentOperation?.busy || companionUpdateBusy) return;
@@ -4712,8 +4721,8 @@
       if (componentOperation?.busy || companionUpdateBusy) return;
       if (!companionUpdateState || !companionUpdateState.latestVersion) return;
       confirmDialog(
-        `Install the verified LS Companion ${companionUpdateState.latestVersion} update now? Companion will restart automatically.`,
-        { title: 'Update LS Companion', okLabel: 'Install and restart' }
+        `Run the verified LS Companion ${companionUpdateState.latestVersion} installer now? The installer may close the running companion while replacing its files.`,
+        { title: 'Install Companion Update', okLabel: 'Run Installer' }
       ).then(accepted => {
         if (!accepted || componentOperation?.busy || companionUpdateBusy) return;
         companionUpdateBusy = true;
@@ -4741,12 +4750,6 @@
     document.getElementById('importReshadePresetBtn').onclick = () => {
       setGraphicsStatus('Choose a ReShade preset INI to import...');
       ws.send(JSON.stringify({ type: 'IMPORT_RESHADE_PRESET' }));
-    };
-    document.getElementById('refreshReshadeDefaultsBtn').onclick = event => {
-      if (ws?.readyState !== WebSocket.OPEN) return;
-      event.currentTarget.disabled = true;
-      setGraphicsStatus('Refreshing default ReShade presets...');
-      ws.send(JSON.stringify({ type: 'REFRESH_RESHADE_DEFAULT_PRESETS' }));
     };
     document.getElementById('closeReshadeProfileModalBtn').onclick = closeReshadeProfileEditor;
     document.getElementById('reshadeProfileModal').onclick = event => {
@@ -4796,7 +4799,9 @@
       renderRtssModeSettings();
       renderDefaultRtssModeSettings();
     };
-    document.getElementById('addonEditorSearch')?.addEventListener('input', renderAddonEditor);
+    document.getElementById('addonEditorSearch').addEventListener('input', renderAddonEditor);
+    document.getElementById('specialKEnabled').onchange = renderSpecialKSettings;
+    document.getElementById('specialKSdrToHdr').onchange = renderSpecialKSettings;
     document.getElementById('targetType').onchange = () => {
       document.getElementById('targetValue').value = '';
       renderTargetType();
@@ -4852,7 +4857,6 @@
           type: 'SAVE_GENERAL_SETTINGS',
           notifyOnUpdates: document.getElementById('notifyOnUpdates').checked,
           automaticallyInstallUpdates: document.getElementById('automaticallyInstallUpdates').checked,
-          includeBetaVersions: document.getElementById('includeBetaVersions').checked,
           runAtStartup: document.getElementById('runAtStartup').checked,
           // Individual profiles choose Auto-Scale; keep the automation service available.
           smartAutoScaleEnabled: true,
@@ -4874,14 +4878,13 @@
           gloamHdrEnabled: document.getElementById('gloamHdrEnabled').checked,
           snapNearFullscreenWindowsToMonitor: document.getElementById('snapNearFullscreenWindowsToMonitor').checked,
           minimizeOtherWindowsOnScale: document.getElementById('minimizeOtherWindowsOnScale').checked,
-          restoreGameCursorOnFocus: document.getElementById('restoreGameCursorOnFocus').checked,
           overlayIndicatorEnabled: document.getElementById('overlayIndicatorEnabled').checked,
           overlayHotkeys: {
-            ...(controlSettings.overlayHotkeys || {}),
             overlay_toggle: document.getElementById('overlayToggleHotkey').value.trim(),
             profile_editor: document.getElementById('overlayProfileEditorHotkey').value.trim(),
             addon_manager: document.getElementById('overlayAddonManagerHotkey').value.trim(),
             performance_graph: document.getElementById('overlayPerformanceGraphHotkey').value.trim(),
+            special_k_panel: document.getElementById('overlaySpecialKPanelHotkey').value.trim(),
           },
           processLassoPerformanceModeScaling: document.getElementById('processLassoPerformanceModeScaling').checked,
           processLassoLogPath: document.getElementById('processLassoLogPath').value.trim(),
@@ -5006,24 +5009,23 @@
       }
     }
     ['overlayToggleHotkey', 'overlayProfileEditorHotkey', 'overlayAddonManagerHotkey',
-      'overlayPerformanceGraphHotkey'].forEach(id => installKeyPicker(id));
+      'overlayPerformanceGraphHotkey', 'overlaySpecialKPanelHotkey'].forEach(id => installKeyPicker(id));
     installKeyPicker('reshadeOverlayHotkey', true, false, false);
     installKeyPicker('overrideHotkeyKey', true, false);
 
     [
       'runAtStartup', 'overlayIndicatorEnabled', 'addonManagerEnabled', 'sunshineMatchEncoderGpu', 'gloamHdrEnabled',
-      'overlayToggleHotkey', 'overlayProfileEditorHotkey', 'overlayAddonManagerHotkey', 'overlayPerformanceGraphHotkey',
+      'overlayToggleHotkey', 'overlayProfileEditorHotkey', 'overlayAddonManagerHotkey', 'overlayPerformanceGraphHotkey', 'overlaySpecialKPanelHotkey',
       'overrideLosslessHotkey',
       'preferredScalingGpu',
       'snapNearFullscreenWindowsToMonitor',
-      'minimizeOtherWindowsOnScale', 'restoreGameCursorOnFocus', 'processLassoPerformanceModeScaling',
+      'minimizeOtherWindowsOnScale', 'processLassoPerformanceModeScaling',
       'rtssFrameLimitingEnabled', 'rtssDefaultLimitMode'
     ].forEach(id => document.getElementById(id).addEventListener('change', () => scheduleGeneralSettingsSave()));
-    ['notifyOnUpdates', 'automaticallyInstallUpdates', 'includeBetaVersions'].forEach(id => {
+    ['notifyOnUpdates', 'automaticallyInstallUpdates'].forEach(id => {
       document.getElementById(id).addEventListener('change', () => {
         controlSettings = {...controlSettings, notifyOnUpdates: document.getElementById('notifyOnUpdates').checked,
-          automaticallyInstallUpdates: document.getElementById('automaticallyInstallUpdates').checked,
-          includeBetaVersions: document.getElementById('includeBetaVersions').checked};
+          automaticallyInstallUpdates: document.getElementById('automaticallyInstallUpdates').checked};
         renderUpdatePreferences();
         scheduleGeneralSettingsSave();
       });
@@ -5110,6 +5112,7 @@
       ws.send(JSON.stringify({ type: 'OPEN_PROXY_MENU' }));
     }
     document.getElementById('openProxyMenuBtn').onclick = openAdvancedAddonPanel;
+    document.getElementById('openProfileAddonPanelBtn').onclick = openAdvancedAddonPanel;
     function downloadBenchmarkTool(provider, button) {
       button.disabled = true;
       document.getElementById('performanceBenchmarkStatus').textContent = 'Downloading and verifying release asset...';
@@ -5161,7 +5164,7 @@
       if (!button || button.disabled) return;
       const testId = button.dataset.runDiagnostic;
       if (testId === 'nr_capture_trace' && !await confirmDialog(
-        'Run the benchmark with DLSS5 NR and ReShade enabled, LSFG 3, HDR, and Scaling Off? This stops active scaling and restarts Lossless Scaling. Temporary deployment and settings are restored afterward.',
+        'Run the benchmark with DLSS5 NR enabled, LSFG 3, HDR, and Scaling Off? This stops active scaling and restarts Lossless Scaling. Temporary deployment and settings are restored afterward.',
         { title: 'DLSS5 NR benchmark reproduction' })) return;
       button.disabled = true;
       document.getElementById('diagnosticsStatus').textContent = 'Starting selected test...';
@@ -5270,7 +5273,6 @@
             gpu_target_percent: document.getElementById('rtssGpuTargetPercent').value === '' ? null : Number(document.getElementById('rtssGpuTargetPercent').value),
             minimum_framerate_limit: Number(document.getElementById('rtssMinimumFramerate').value),
             maximum_framerate_limit: Number(document.getElementById('rtssMaximumFramerate').value),
-            adaptive_shadow_only: document.getElementById('rtssShadowOnly').checked,
             limit_method: document.getElementById('rtssLimitMethod').value
           },
           reshade: reshadeEnabled ? {
@@ -5305,7 +5307,17 @@
               version: (editingOriginalProfile && editingOriginalProfile.graphics && editingOriginalProfile.graphics.reshade && editingOriginalProfile.graphics.reshade.version)
                 || (installedReshadePackage && installedReshadePackage.version) || null
             },
-            special_k: structuredClone(existingSpecialK)
+            special_k: {
+              enabled: document.getElementById('specialKEnabled').checked,
+              version: existingSpecialK.version || null,
+              channel: existingSpecialK.channel || 'stable',
+              update_policy: existingSpecialK.update_policy || 'notify',
+              sdr_to_hdr: document.getElementById('specialKSdrToHdr').checked,
+              hdr_peak_brightness_nits: Number(document.getElementById('specialKPeakBrightness').value),
+              hdr_paper_white_nits: Number(document.getElementById('specialKPaperWhite').value),
+              temporary_windows_hdr: document.getElementById('specialKTemporaryWindowsHdr').checked,
+              experimental_smooth_motion: document.getElementById('specialKSmoothMotion').checked
+            }
           },
           dll_overrides: dllOverrides
         }
@@ -5369,7 +5381,8 @@
     window.addEventListener('beforeunload', () => { if (addonEditorTimer) saveAddonEditor(); });
     setInterval(() => {
       if (!document.hidden && ws && ws.readyState === WebSocket.OPEN
-          && !document.getElementById('losslessAddonsPanel').hidden) {
+          && (document.getElementById('profileModal').classList.contains('active')
+              || !document.getElementById('losslessAddonsPanel').hidden)) {
         ws.send(JSON.stringify({ type: 'GET_ADDON_RUNTIME_STATUS' }));
       }
     }, 2000);

@@ -61,7 +61,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wp, LPARAM lp,
     const auto result = DefSubclassProc(window, message, wp, lp);
     if (message == WM_WINDOWPOSCHANGING) {
         auto* position = reinterpret_cast<WINDOWPOS*>(lp);
-        position->flags = (position->flags & ~SWP_SHOWWINDOW) | SWP_HIDEWINDOW;
+        position->flags = (position->flags & ~SWP_SHOWWINDOW) | SWP_HIDEWINDOW | SWP_NOACTIVATE;
     }
     return result;
 }

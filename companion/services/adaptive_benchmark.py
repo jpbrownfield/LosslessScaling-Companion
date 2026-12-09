@@ -10,9 +10,14 @@ import math
 import time
 from pathlib import Path
 
-from .addon_host import presentation_status
 from .benchmark_metrics import read_presentmon_csv, summarize_presentmon_rows, presentmon_time_seconds
 from .performance_benchmark import PresentMonCapture
+
+
+def presentation_status(*args, **kwargs):
+    from .addon_host import presentation_status as read_status
+
+    return read_status(*args, **kwargs)
 
 
 def _chain(value):
@@ -30,8 +35,14 @@ def capture_metrics(paths, pid, chain=None, warmup=2.):
             observed[row_pid] = observed.get(row_pid, 0)+1
             if row_pid == str(pid) and (chain is None or _chain(row.get("SwapChainAddress")) == chain):
                 rows.append(row)
-    summary = summarize_presentmon_rows(rows, warmup_seconds=warmup)
-    times = [value for row in rows for value in [presentmon_time_seconds(row)] if value is not None]
+    timestamps = [presentmon_time_seconds(row) for row in rows]
+    times = [timestamp for timestamp in timestamps if timestamp is not None]
+    selected = rows
+    if times and warmup > 0:
+        cutoff = min(times) + warmup
+        selected = [row for row, timestamp in zip(rows, timestamps)
+                    if timestamp is None or timestamp >= cutoff]
+    summary = summarize_presentmon_rows(selected)
     summary["span_seconds"] = max(times)-min(times) if times else 0
     summary["swapchain_verified"] = chain is not None and bool(rows)
     summary["raw_rows"] = len(rows)
@@ -190,13 +201,14 @@ def cap_response_check(*, rtss, profile, presentmon, directory, process_names, s
 
 
 def cap_enforcement_preflight(*, rtss, profile, presentmon, directory, process_names,
-                              source_pid, fixed_cap, minimum, seconds=8., sample_callback=None):
-    """Prove the initial cap, a lower cap, and restoration before the long run."""
-    def measure(label):
+                              source_pid, fixed_cap, minimum, seconds=8., sample_callback=None,
+                              step_fps=None):
+    """Measure cap response and restoration before the long run."""
+    def measure(label, cap=fixed_cap):
         if sample_callback:
             sample_callback(label)
-        if rtss.read_limit(profile) != fixed_cap:
-            raise RuntimeError("RTSS initial/restored cap readback failed")
+        if rtss.read_limit(profile) != cap:
+            raise RuntimeError(f"RTSS cap readback failed at {cap} FPS")
         capture = PresentMonCapture(presentmon, Path(directory)/label, process_id=source_pid)
         try:
             capture.start(process_names, seconds)
@@ -214,6 +226,29 @@ def cap_enforcement_preflight(*, rtss, profile, presentmon, directory, process_n
                 "span_seconds": summary["span_seconds"], "sufficient_evidence": enough,
                 "runtime_enforced": bool(matched), "raw_rows": summary["raw_rows"],
                 "observed_process_rows": summary["observed_process_rows"], "source_pid": source_pid}
+
+    if step_fps is not None:
+        caps = range(fixed_cap, minimum - 1, -step_fps)
+        steps = []
+        try:
+            for cap in caps:
+                if cap != fixed_cap:
+                    rtss.apply_profile(profile, profile, framerate_limit=cap)
+                steps.append(evidence(measure(f"cap-{cap}", cap), cap))
+        finally:
+            rtss.apply_profile(profile, profile, framerate_limit=fixed_cap)
+            if rtss.read_limit(profile) != fixed_cap:
+                raise RuntimeError("Could not restore the initial RTSS cap after the sweep")
+        restored = evidence(measure("cap-restored"), fixed_cap)
+        checks = [*steps, restored]
+        verified = (len(steps) >= 2 and all(check["runtime_enforced"] for check in checks))
+        exceeded = any(
+            check["sufficient_evidence"] and check["measured_fps"] is not None
+            and check["measured_fps"] > check["requested_cap"] + max(1., check["requested_cap"]*.03)
+            for check in checks
+        )
+        return {"status": "pass" if verified else "fail" if exceeded else "inconclusive",
+                "steps": steps, "restored": restored, "runtime_enforcement_verified": verified}
 
     baseline = measure("cap-baseline")
     initial = evidence(baseline, fixed_cap)

@@ -11,41 +11,6 @@ from companion.core.state import AppState
 from companion.services.diagnostic_runner import DiagnosticRunner
 
 
-class CurrentCaptureAdapterTests(unittest.TestCase):
-    def inspect(self, source, advancing=False):
-        runner = DiagnosticRunner.__new__(DiagnosticRunner)
-        runner.server = SimpleNamespace(
-            state=SimpleNamespace(current_active_profile=None),
-            config=SimpleNamespace(preferred_scaling_gpu_device_id=None,
-                                   preferred_scaling_gpu_name=None))
-        first = {"capture": {"captures": 0}, "metrics": {"DLSSNR02": {"accepted": 0}}}
-        last = {"capture": {"adapterSource": source, "adapter": "NVIDIA GPU",
-                            "adapterLuid": "gpu-luid", "captures": int(advancing)},
-                "addons": [{"id": "DLSSNR02", "enabled": True, "loaded": True}],
-                "metrics": {"DLSSNR02": {"accepted": int(advancing), "model_ms": 2.0}}}
-        runner._collect_nr_capture_trace = Mock(return_value=runner._result(
-            "pass", "Collected", trace={"samples": [first, last]}))
-        return runner._nr_capture_current()
-
-    def test_device_creation_does_not_identify_the_capture_gpu(self):
-        result = self.inspect("device_creation")
-        self.assertEqual(result["status"], "warn")
-        details = result["details"]
-        self.assertFalse(details["captureAdapterVerified"])
-        self.assertIsNone(details["captureAdapter"])
-        self.assertIsNone(details["captureAdapterLuid"])
-        self.assertEqual(details["observedDevice"]["adapter"], "NVIDIA GPU")
-        self.assertIn("No LS compute dispatches", result["summary"])
-
-    def test_capture_frame_identifies_the_gpu_processing_nr(self):
-        result = self.inspect("capture_frame", advancing=True)
-        self.assertEqual(result["status"], "pass")
-        details = result["details"]
-        self.assertTrue(details["captureAdapterVerified"])
-        self.assertEqual(details["captureAdapter"], "NVIDIA GPU")
-        self.assertEqual(details["captureAdapterLuid"], "gpu-luid")
-
-
 class CaptureTraceCommandTests(unittest.TestCase):
     def payload(self, **changes):
         return {"schema": 1, "pid": 123, "createdAt": 900.0, "sampledAt": 1000.0,
@@ -106,34 +71,16 @@ class DiagnosticRunnerTests(unittest.TestCase):
                                                    "HdrSupport": "false", "ScalingType": "NIS"})
         runner = DiagnosticRunner.__new__(DiagnosticRunner)
         runner.server = SimpleNamespace(config=SimpleNamespace(profiles=[default]), asset_store=Mock())
-        runner.server.asset_store.list_packages.return_value = [
-            {"provider": "ls-addon-manager", "version": "build-7-lsc.13"},
-            {"provider": "reshade", "version": "6.7.0"},
-            {"provider": "reshade", "version": "6.8.0"}]
+        runner.server.asset_store.list_packages.return_value = [{"provider": "ls-addon-manager", "version": "build-7-lsc.9"}]
         runner.server.asset_store.list_imports.return_value = [{"filename": "nvngx_dlssnr.dll", "architecture": "x64", "sha256": "a" * 64}]
         profile = runner._nr_reproduction_profile()
         self.assertEqual(profile.graphics.neural_render.implementation, "lsp_neural_render")
         self.assertEqual(profile.graphics.neural_render.runtime_asset_sha256, "a" * 64)
         self.assertTrue(profile.addon_config["addons"]["DLSSNR02"]["_enabled"])
-        self.assertTrue(profile.graphics.reshade.enabled)
-        self.assertEqual(profile.graphics.reshade.version, "6.8.0")
-        self.assertTrue(profile.reshade.enabled)
-        self.assertTrue(profile.reshade.menu_proxy_enabled)
         self.assertEqual(profile.native_scaling_settings, {"FrameGeneration": "LSFG3", "CaptureApi": "WGC",
                                                          "HdrSupport": "true", "ScalingType": "Off"})
         self.assertEqual(default.native_scaling_settings["CaptureApi"], "DXGI")
         self.assertEqual(default.native_scaling_settings["HdrSupport"], "false")
-        self.assertFalse(default.graphics.reshade.enabled)
-
-    def test_nr_reproduction_requires_reshade_instead_of_silently_omitting_it(self):
-        runner = DiagnosticRunner.__new__(DiagnosticRunner)
-        runner.server = SimpleNamespace(config=SimpleNamespace(profiles=[]), asset_store=Mock())
-        runner.server.asset_store.list_packages.return_value = [
-            {"provider": "ls-addon-manager", "version": "build-7-lsc.13"}]
-        runner.server.asset_store.list_imports.return_value = [
-            {"filename": "nvngx_dlssnr.dll", "architecture": "x64", "sha256": "a" * 64}]
-        with self.assertRaisesRegex(ValueError, "Install ReShade"):
-            runner._nr_reproduction_profile()
 
     def test_nr_reproduction_requires_imported_runtime_and_host(self):
         runner = DiagnosticRunner.__new__(DiagnosticRunner)
@@ -161,13 +108,7 @@ class DiagnosticRunnerTests(unittest.TestCase):
 
     def test_nr_benchmark_captures_before_stop_and_restores_after_success_or_waiting(self):
         from companion.services.asset_store import AssetStore
-        for processed, slow_start, trace_error, actual_gpu in (
-            (True, False, False, None), (False, False, False, None),
-            (True, True, False, None), (True, False, True, None),
-            (True, False, False, "NVIDIA GeForce RTX 5050"),
-            (True, False, False, "NVIDIA GeForce RTX 3090 Ti"),
-            (True, False, False, ""),
-        ):
+        for processed, slow_start, trace_error in ((True, False, False), (False, False, False), (True, True, False), (True, False, True)):
             with self.subTest(processed=processed, slow_start=slow_start, trace_error=trace_error), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 executable, workload, settings = root / "LosslessScaling.exe", root / "LSBenchmark.exe", root / "Settings.xml"
@@ -195,7 +136,7 @@ class DiagnosticRunnerTests(unittest.TestCase):
                 watcher.stop_lossless_scaling.side_effect = stop_host
                 watcher.launch_lossless_scaling.side_effect = launch_host
                 automation = Mock()
-                automation._desired_gpu_route.return_value = {"gpuName": "NVIDIA GeForce RTX 5050"} if actual_gpu is not None else {}
+                automation._desired_gpu_route.return_value = {}
                 automation.resolve_deployment_files.return_value = [{"relative_path": "fixture"}]
                 automation.deployment_manager.apply.return_value = {"files": [{"relative_path": executable.name,
                     "deployed_sha256": AssetStore.sha256(executable)}]}
@@ -242,16 +183,13 @@ class DiagnosticRunnerTests(unittest.TestCase):
                         patch("scripts.benchmark_lossless_scaling.focus_window", return_value=True), \
                         patch("companion.services.ls_inspector.LosslessScalingInspector") as inspector, \
                         patch("companion.services.diagnostic_runner.subprocess.Popen", return_value=process) as launch, \
-                        patch("companion.services.diagnostic_runner.runtime_status", return_value={
-                            "capture": {"adapter": actual_gpu, "captures": 7 if processed else 0}}), \
                         patch("companion.services.diagnostic_runner.time.sleep"):
                     inspector.return_value._find_log_file.return_value = None
                     observation = SimpleNamespace(is_active=True, to_dict=lambda: {"is_active": True})
                     inspector.return_value.inspect_current_scaling_target.side_effect = (
                         [SimpleNamespace(is_active=not slow_start), observation, observation])
                     result = runner._nr_capture_trace()
-                expected_pass = processed and not trace_error and actual_gpu in (None, "NVIDIA GeForce RTX 5050")
-                self.assertEqual(result["status"], "pass" if expected_pass else "fail")
+                self.assertEqual(result["status"], "pass" if processed and not trace_error else "fail")
                 self.assertEqual(events, ["start", "trace", "stop"])
                 launch.assert_called_once_with([str(workload), "--duration", "300"], cwd=str(root))
                 native_settings.update_profile.assert_called_once_with("Native Default", profile.native_scaling_settings, backup=False)
@@ -262,8 +200,6 @@ class DiagnosticRunnerTests(unittest.TestCase):
                 else:
                     self.assertEqual(attempt["captureTrace"], trace)
                     self.assertEqual(attempt["runtimeChecks"]["neuralFramesProcessed"], processed)
-                    if actual_gpu is not None:
-                        self.assertEqual(attempt["gpuRouteMatches"], actual_gpu == "NVIDIA GeForce RTX 5050")
                 self.assertEqual(settings.read_bytes(), b"original settings")
                 self.assertIs(state.current_active_profile, previous)
                 self.assertTrue(state.auto_scale_enabled)
@@ -279,7 +215,6 @@ class DiagnosticRunnerTests(unittest.TestCase):
         entry = next(item for item in runner.catalog() if item["id"] == "nr_capture_trace")
         self.assertFalse(entry["readOnly"])
         self.assertIn("benchmark reproduction", entry["name"])
-        self.assertIn("ReShade", entry["name"])
         self.assertIn("nr_capture_trace", runner.LS_MUTATING_TESTS)
         self.assertEqual(entry["dependencies"], [])
         self.assertEqual([item[0] for item in runner._execution_plan("nr_capture_trace")], ["nr_capture_trace"])
@@ -292,8 +227,6 @@ class DiagnosticRunnerTests(unittest.TestCase):
                 config=SimpleNamespace(lossless_scaling_exe_path="LosslessScaling.exe"))
             runner = DiagnosticRunner(server)
             profile = Profile(name="NR reproduction")
-            profile.graphics.reshade.enabled = True
-            profile.graphics.reshade.version = "6.8.0"
             runner._nr_reproduction_profile = Mock(return_value=profile)
             runner._run_live_addon_deployment_behavior = Mock(return_value=runner._result(
                 "pass", "done", testedProfiles=[{"captureTrace": {"details": {"trace": report}}}]))
@@ -305,8 +238,6 @@ class DiagnosticRunnerTests(unittest.TestCase):
             with zipfile.ZipFile(result["archivePath"]) as bundle:
                 saved = json.loads(bundle.read("ls-companion-diagnostics/nr_capture_trace.log"))
             self.assertEqual(saved["status"], "pass")
-            self.assertEqual(saved["details"]["requestedReShadeVersion"], "6.8.0")
-            self.assertIn("with ReShade", saved["summary"])
             self.assertEqual(saved["details"]["testedProfiles"][0]["captureTrace"]["details"]["trace"], report)
             self.assertEqual([item["id"] for item in result["results"]],
                              ["nr_capture_trace", "environment_reset"])
@@ -393,20 +324,11 @@ class DiagnosticRunnerTests(unittest.TestCase):
                      "capture": {"captures": 10}, "metrics": {"DLSSNR02": {"accepted": 5, "model_ms": 2.0}}}
         check = lambda: DiagnosticRunner._addon_runtime_checks(profile, root, files, modules, logs, telemetry)
         self.assertTrue(all(check().values()))
-        profile.graphics.reshade.enabled = True
-        self.assertFalse(check()["reshadeModulesLoaded"])
-        files.append({"relative_path": ".companion/components/reshade/ReShade64.dll",
-                      "source_package": "reshade/6.8.0/hash"})
-        modules.append(str(root / files[-1]["relative_path"]))
-        self.assertTrue(check()["reshadeModulesLoaded"])
-        self.assertFalse(check()["reshadeRuntimeInitialized"])
-        logs["ReShade.log"] = "Recreated runtime environment on runtime 000001234567 ('ReShade.ini')."
-        self.assertTrue(all(check().values()))
         telemetry["metrics"]["DLSSNR02"]["accepted"] = 0
         self.assertFalse(check()["neuralFramesProcessed"])
         telemetry["addons"][0]["faulted"] = True
         self.assertFalse(check()["neuralAddonHealthy"])
-        modules.remove(str(root / "nvngx_dlssnr.dll"))
+        modules.pop()
         self.assertFalse(check()["neuralModulesLoaded"])
 
     def test_saved_gpu_map_does_not_hide_failed_idle_discovery(self):
@@ -670,44 +592,6 @@ class DiagnosticRunnerTests(unittest.TestCase):
         self.assertEqual([item[0] for item in plan], [
             "configuration", "profile_integrity", "profile_matching",
         ])
-
-    def test_adaptive_acceptance_benchmark_is_last_and_requires_setup(self):
-        runner = DiagnosticRunner.__new__(DiagnosticRunner)
-        self.assertEqual(runner.catalog()[-1]["id"], "rtss_adaptive_benchmark")
-        plan=[item[0] for item in runner._execution_plan("rtss_adaptive_benchmark")]
-        self.assertEqual(plan[-1], "rtss_adaptive_benchmark")
-        self.assertIn("benchmark",plan)
-        self.assertIn("rtss",plan)
-        self.assertIn("rtss_adaptive_benchmark",runner.LS_MUTATING_TESTS)
-
-    def test_adaptive_debug_test_uses_initial_monitor_gpu_and_bundles_csv_evidence(self):
-        with tempfile.TemporaryDirectory() as directory:
-            runner = DiagnosticRunner.__new__(DiagnosticRunner)
-            runner._behavior_root = Path(directory)/"sandbox"
-            runner.server = SimpleNamespace(config=AppConfig(addon_manager_enabled=True), state=AppState(),
-                process_watcher=Mock(), automation=Mock(), _embedded_benchmark_executable=lambda: "LSBenchmark.exe",
-                _verified_benchmark_executable=lambda _: "PresentMon.exe",
-                _benchmark_launch_command=lambda *a, **k: ["--report-dir", "placeholder", "--dynamic-limiter", "--adaptive-acceptance"])
-            def run(command):
-                self.assertIn("--single-gpu-auto", command)
-                self.assertNotIn("--single-gpu-name", command)
-                target = Path(command[command.index("--report-dir")+1])/"run"
-                target.mkdir(parents=True)
-                (target/"frames.csv").write_text("frame evidence")
-                (target/"result.json").write_text(json.dumps({"dynamic_limiter_benchmark": {"status": "inconclusive"},
-                    "rtss_profile_restored": True, "single_gpu_settings_restored": True,
-                    "workload_presentation": {"available": True, "snapshots": [{"calls": 100, "occluded": 100}]}}))
-                return 4
-            with patch("companion.services.rtss_manager.RtssProfileManager") as rtss, patch(
-                    "scripts.benchmark_lossless_scaling.main", side_effect=run):
-                rtss.return_value.status.return_value = {"installed": True, "running": True}
-                result = runner._rtss_adaptive_benchmark()
-            self.assertEqual(result["status"], "warn")
-            self.assertTrue(result["details"]["singleGpuSettingsRestored"])
-            self.assertTrue(result["details"]["workloadPresentation"]["available"])
-            self.assertFalse(runner.server.state.benchmark_mode_active)
-            with zipfile.ZipFile(Path(directory)/result["details"]["evidenceArchive"]) as archive:
-                self.assertIn("run/frames.csv", archive.namelist())
 
     def test_run_all_includes_lilium_diagnostic(self):
         runner = DiagnosticRunner.__new__(DiagnosticRunner)

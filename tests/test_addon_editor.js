@@ -182,10 +182,9 @@ test('live scaling status immediately follows Scale Now inside the sidebar', () 
   assert.doesNotMatch(footer, /Switch to your app/);
 });
 
-test('profile addons omit runtime diagnostics and retain the global advanced panel', () => {
+test('profile addons retain the advanced panel without a bulk disable button or handler', () => {
   assert.doesNotMatch(html, /disableOptionalAddonsBtn|Disable extra features/);
-  assert.doesNotMatch(html, /id="openProfileAddonPanelBtn"|id="profileAddonRuntimeStatus"/);
-  assert.match(html, /id="openProxyMenuBtn"/);
+  assert.match(html, /id="openProfileAddonPanelBtn"/);
 });
 
 test('addon toolbar binds and tolerates clicks before the connection opens', () => {

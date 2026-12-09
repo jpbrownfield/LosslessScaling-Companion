@@ -52,7 +52,7 @@ from .input_simulator import InputSimulator
 from .runtime_logging import runtime_log_buffer
 from .self_update import CompanionUpdateService
 from .automatic_updates import AutomaticUpdates, newer_addon_version
-from .addon_host import runtime_status as addon_runtime_status, addon_version_key, scaling_runtime_error
+from .addon_host import runtime_status as addon_runtime_status, addon_version_key
 from .gpu_index_refresh import IdleGpuIndexRefresh
 from .profile_icons import ProfileIconService
 from .reshade_overlay import ReShadeOverlayController
@@ -160,8 +160,7 @@ class CompanionWebSocketServer:
         self.last_diagnostics_result: Optional[Dict] = None
         self._last_diagnostics_archive: Optional[Path] = None
         self.companion_updater = CompanionUpdateService(
-            self.release_manager, self.profile_manager.config_dir,
-            include_beta=lambda: self.config.include_beta_versions,
+            self.release_manager, self.profile_manager.config_dir
         )
         self.companion_update_status: Optional[Dict] = None
         self.companion_update_lock = asyncio.Lock()
@@ -329,30 +328,11 @@ class CompanionWebSocketServer:
 
     async def _reshade_overlay_loop(self):
         next_capture = 0.0
-        next_health = 0.0
-        health_unavailable_since = None
         try:
             while True:
                 try:
-                    overlay_eligible = self.reshade_overlay.eligible()
-                    health_active = self.state.is_scaling_active and self.config.addon_manager_enabled
-                    health_due = health_active and time.monotonic() >= next_health
                     status = (await self._run_background_thread(addon_runtime_status, self.config.lossless_scaling_exe_path)
-                              if overlay_eligible or health_due else {"available": False})
-                    if health_due:
-                        if status.get("available"):
-                            health_unavailable_since = None
-                            self.state.scaling_runtime_error = scaling_runtime_error(status)
-                        elif health_unavailable_since is None:
-                            health_unavailable_since = time.monotonic()
-                        elif time.monotonic() - health_unavailable_since >= 3.0:
-                            self.state.scaling_runtime_error = (
-                                "Cannot verify scaling: addon host telemetry is unavailable. "
-                                + str(status.get("reason") or "Restart Lossless Scaling."))
-                        next_health = time.monotonic() + 1.0
-                    elif not health_active:
-                        health_unavailable_since = None
-                        self.state.scaling_runtime_error = ""
+                              if self.reshade_overlay.eligible() else {"available": False})
                     was_open = self.reshade_overlay.active
                     self.reshade_overlay.update(status)
                     if time.monotonic() >= next_capture or (was_open and not self.reshade_overlay.active):
@@ -612,7 +592,6 @@ class CompanionWebSocketServer:
                 "BROWSE_GENERAL_PATH",
                 "GET_RESHADE_PROFILES",
                 "SAVE_RESHADE_PROFILE",
-                "REFRESH_RESHADE_DEFAULT_PRESETS",
                 "IMPORT_RESHADE_PRESET",
                 "DELETE_RESHADE_PROFILE",
                 "RUN_DIAGNOSTICS",
@@ -780,7 +759,7 @@ class CompanionWebSocketServer:
                 # Calibration owns Lossless Scaling exclusively from here on:
                 # flag first so racing automatic starts refuse, then stop any
                 # live session before the workload takes foreground.
-                await asyncio.to_thread(self._claim_benchmark)
+                self.state.benchmark_mode_active = True
                 try:
                     if self.state.is_scaling_active:
                         stopped = await asyncio.to_thread(
@@ -1011,8 +990,6 @@ class CompanionWebSocketServer:
                     str(msg.get("provider") or ""),
                     str(msg.get("operationId") or ""),
                 )
-                if msg.get("provider") == "reshade":
-                    await asyncio.to_thread(self.reshade_profiles.prepare_builtin_profiles)
                 await websocket.send(json.dumps({
                     "type": "GRAPHICS_RELEASE_STAGED", "package": result,
                 }))
@@ -1072,12 +1049,6 @@ class CompanionWebSocketServer:
                         and active.reshade.enabled and active.reshade.managed_profile_id == profile.id):
                     await asyncio.to_thread(self.automation.apply_saved_profile, active)
                 await websocket.send(json.dumps({"type": "RESHADE_PROFILE_SAVED", "profile": result}))
-                return
-
-            if msg_type == "REFRESH_RESHADE_DEFAULT_PRESETS":
-                await asyncio.to_thread(self.automation.capture_reshade_settings)
-                payload = await asyncio.to_thread(self.reshade_profiles.refresh_builtin_profiles)
-                await websocket.send(json.dumps({"type": "RESHADE_DEFAULT_PRESETS_REFRESHED", **payload}))
                 return
 
             if msg_type == "IMPORT_RESHADE_PRESET":
@@ -1159,7 +1130,6 @@ class CompanionWebSocketServer:
                 return
 
             if msg_type == "SAVE_CONTROL_SETTINGS":
-                cursor_recovery_changed = self._apply_cursor_recovery_preference(msg)
                 smart_auto_scale_enabled = bool(
                     msg.get("smartAutoScaleEnabled", msg.get("disableNativeAutoScale", True))
                 )
@@ -1205,8 +1175,6 @@ class CompanionWebSocketServer:
                 ).strip() or None
                 self.rtss_manager.configured_path = self.config.rtss_install_path
                 self.profile_manager.save_config()
-                if cursor_recovery_changed and self.process_watcher:
-                    await asyncio.to_thread(self.process_watcher.sync_cursor_recovery_setting)
                 await asyncio.to_thread(
                     self.automation.reconcile_window_management_setting
                 )
@@ -1223,9 +1191,6 @@ class CompanionWebSocketServer:
                 return
 
             if msg_type == "SAVE_GENERAL_SETTINGS":
-                requested_cursor_recovery = msg.get("restoreGameCursorOnFocus", self.config.restore_game_cursor_on_focus)
-                if type(requested_cursor_recovery) is not bool:
-                    raise ValueError("Cursor recovery must be a checkbox value")
                 overlay_hotkeys = validate_overlay_hotkeys(msg.get("overlayHotkeys", self.config.overlay_hotkeys))
                 reshade_binding = parse_shortcut(msg.get("reshadeOverlayHotkey", self.config.reshade_overlay_hotkey))
                 if reshade_binding and any(parse_shortcut(binding) and parse_shortcut(binding)[:2] == reshade_binding[:2]
@@ -1233,8 +1198,7 @@ class CompanionWebSocketServer:
                     raise ValueError("Overlay shortcuts must differ from the ReShade menu hotkey")
                 notify_updates = msg.get("notifyOnUpdates", self.config.notify_on_updates)
                 automatic_updates = msg.get("automaticallyInstallUpdates", self.config.automatically_install_updates)
-                include_beta = msg.get("includeBetaVersions", self.config.include_beta_versions)
-                if any(type(value) is not bool for value in (notify_updates, automatic_updates, include_beta)):
+                if type(notify_updates) is not bool or type(automatic_updates) is not bool:
                     raise ValueError("Update preferences must be checkboxes")
                 run_at_startup = bool(msg.get("runAtStartup", False))
                 previous_addon_manager_enabled = self.config.addon_manager_enabled
@@ -1418,9 +1382,6 @@ class CompanionWebSocketServer:
                 self.config.run_at_startup = run_at_startup
                 self.config.notify_on_updates = notify_updates
                 self.config.automatically_install_updates = automatic_updates
-                if self.config.include_beta_versions != include_beta:
-                    self.companion_update_status = None
-                self.config.include_beta_versions = include_beta
                 self._next_update_check = 0.0
                 self.config.addon_manager_enabled = requested_addon_manager_enabled
                 self.config.sunshine_match_encoder_gpu = match_encoder_gpu
@@ -1447,7 +1408,6 @@ class CompanionWebSocketServer:
                     msg.get("minimizeOtherWindowsOnScale", False)
                 )
                 self.config.overlay_hotkeys = overlay_hotkeys
-                cursor_recovery_changed = self._apply_cursor_recovery_preference(msg)
                 self.config.overlay_indicator_enabled = bool(
                     msg.get("overlayIndicatorEnabled", self.config.overlay_indicator_enabled)
                 )
@@ -1464,8 +1424,6 @@ class CompanionWebSocketServer:
                 self.config.rtss_default_gpu_target_percent = requested_gpu_target
                 self.rtss_manager.configured_path = self.config.rtss_install_path
                 self.profile_manager.save_config()
-                if cursor_recovery_changed and self.process_watcher:
-                    await asyncio.to_thread(self.process_watcher.sync_cursor_recovery_setting)
                 self.automation.overlay_indicator.tick()
                 await asyncio.to_thread(self.automation.gloam_integration.poll)
                 if gpu_settings_changed:
@@ -1527,8 +1485,6 @@ class CompanionWebSocketServer:
                     str(msg.get("operationId") or ""),
                     channel=str(msg.get("channel") or "stable"),
                 )
-                if msg.get("provider") == "reshade":
-                    await asyncio.to_thread(self.reshade_profiles.prepare_builtin_profiles)
                 await websocket.send(json.dumps({"type": "GRAPHICS_RELEASE_STAGED", "package": result}))
                 return
 
@@ -1571,8 +1527,6 @@ class CompanionWebSocketServer:
                     str(msg.get("operationId") or ""),
                     channel="stable",
                 )
-                if provider == "reshade":
-                    await asyncio.to_thread(self.reshade_profiles.prepare_builtin_profiles)
                 if provider in {"sm86-sr", "amd-neural-render-runtime"}:
                     # Staging is installation-wide; opt-in and stopped deployment
                     # remain per profile. Never change an active profile here.
@@ -1655,7 +1609,7 @@ class CompanionWebSocketServer:
                 await websocket.send(json.dumps({
                     "type": "COMPANION_INSTALLER_STARTING", "version": version,
                 }))
-                launched = await self._launch_companion_installer(version)
+                launched = await self._launch_companion_installer(version, automatic=websocket is self._automatic_update_client)
                 await websocket.send(json.dumps(launched))
                 return
 
@@ -1724,7 +1678,7 @@ class CompanionWebSocketServer:
                     workload, presentmon, dynamic_limiter=dynamic_benchmark, target_percent=target_percent,
                 )
                 self._benchmark_previous_profile = self.state.current_active_profile
-                await asyncio.to_thread(self._claim_benchmark)
+                self.state.benchmark_mode_active = True
                 try:
                     await asyncio.to_thread(
                         self.automation.activate_profile,
@@ -1927,10 +1881,6 @@ class CompanionWebSocketServer:
                         and not self.automation.gpu_router.detect().get("hasNvidia")
                     ):
                         raise ValueError("NVIDIA Smooth Motion requires a detected NVIDIA GPU")
-                    reshade_enabled = prof.graphics.reshade.enabled or bool(prof.reshade and prof.reshade.enabled)
-                    reshade_was_enabled = previous and (previous.graphics.reshade.enabled or bool(previous.reshade and previous.reshade.enabled))
-                    if reshade_enabled and not reshade_was_enabled:
-                        await asyncio.to_thread(self.reshade_profiles.prepare_builtin_profiles)
                     if prof.reshade and prof.reshade.enabled and prof.reshade.managed_profile_id:
                         if not any(
                             item.id == prof.reshade.managed_profile_id
@@ -2500,7 +2450,7 @@ class CompanionWebSocketServer:
 
     async def _refresh_addon_updates(self, *, force: bool) -> Dict:
         async with self.addon_update_lock:
-            providers = ("ls-addon-manager", "reshade")
+            providers = ("ls-addon-manager", "reshade", "special-k")
             # Cards need release metadata on first load, including backends
             # which are optional and are not part of automatic installation.
             check_providers = (*providers, "sm86-sr", "amd-neural-render-runtime")
@@ -2537,7 +2487,7 @@ class CompanionWebSocketServer:
             if self.config.addon_manager.version:
                 selected["ls-addon-manager"].append(self.config.addon_manager.version)
             for profile in self.config.profiles:
-                for provider in ("reshade",):
+                for provider in ("reshade", "special-k"):
                     component = getattr(profile.graphics, provider.replace("-", "_"))
                     if component.enabled or (provider == "reshade" and profile.reshade and profile.reshade.enabled):
                         # Match the resolver's selection for an unpinned profile.
@@ -2625,14 +2575,12 @@ class CompanionWebSocketServer:
                 logger.exception("Automatic update failed")
             await asyncio.sleep(30)
 
-    async def _launch_companion_installer(self, version: str) -> Dict:
+    async def _launch_companion_installer(self, version: str, *, automatic: bool = False) -> Dict:
         if self.component_operation_status:
             self.component_operation_status.update(phase='installing', receivedBytes=0, totalBytes=0)
             await self._broadcast_component_operation()
-        # Every in-app entry point shares the silent update/relaunch flow.
-        result = await self._run_background_thread(
-            self.companion_updater.launch_installer, version, automatic=True,
-        )
+        kwargs = {"automatic": True} if automatic else {}
+        result = await self._run_background_thread(self.companion_updater.launch_installer, version, **kwargs)
         self._update_handoff = True
         # The WebView2 helper may disconnect as soon as setup starts. Once the
         # installer owns the handoff, shutdown must not depend on a socket send.
@@ -2939,15 +2887,6 @@ class CompanionWebSocketServer:
                 return_exceptions=True,
             )
 
-    def _claim_benchmark(self):
-        # Restore unfinished production trials before the temporary benchmark
-        # profile can exist, atomically with respect to the polling worker.
-        gate = self.dynamic_limiter._lock if self.dynamic_limiter is not None else contextlib.nullcontext()
-        with gate:
-            if self.dynamic_limiter is not None:
-                self.dynamic_limiter.clear_sessions()
-            self.state.benchmark_mode_active = True
-
     def _benchmark_launch_command(self, workload: Path, presentmon: Path, *,
                                   dynamic_limiter: bool = False, target_percent: Optional[float] = None) -> list[str]:
         command = [
@@ -2961,7 +2900,7 @@ class CompanionWebSocketServer:
         if dynamic_limiter:
             default = next((profile for profile in self.config.profiles if profile.is_default), None)
             command.extend([
-                "--dynamic-limiter", "--adaptive-acceptance", "--monitor-resolution", "--input-probes", "0",
+                "--dynamic-limiter", "--monitor-resolution", "--input-probes", "0",
                 "--gpu-headroom", str(target_percent if target_percent is not None else self.config.rtss_default_gpu_target_percent),
                 "--minimum-fps", str(default.rtss.minimum_framerate_limit if default else 30),
                 "--maximum-fps", str(default.rtss.maximum_framerate_limit if default else 120),
@@ -3190,14 +3129,6 @@ class CompanionWebSocketServer:
             "deploymentRecovery": recovery,
         }}
 
-    def _apply_cursor_recovery_preference(self, message: Dict) -> bool:
-        previous = self.config.restore_game_cursor_on_focus
-        enabled = message.get("restoreGameCursorOnFocus", previous)
-        if type(enabled) is not bool:
-            raise ValueError("Cursor recovery must be a checkbox value")
-        self.config.restore_game_cursor_on_focus = enabled
-        return enabled != previous
-
     def _control_settings_payload(self) -> Dict:
         selected_process_lasso_log = ProcessLassoLogTailer.resolve_path(
             self.config.process_lasso_log_path
@@ -3215,12 +3146,10 @@ class CompanionWebSocketServer:
             "smartAutoScaleEnabled": self.config.disable_native_auto_scale,
             "notifyOnUpdates": self.config.notify_on_updates,
             "automaticallyInstallUpdates": self.config.automatically_install_updates,
-            "includeBetaVersions": self.config.include_beta_versions,
             "snapNearFullscreenWindowsToMonitor": (
                 self.config.snap_near_fullscreen_windows_to_monitor
             ),
             "minimizeOtherWindowsOnScale": self.config.minimize_other_windows_on_scale,
-            "restoreGameCursorOnFocus": self.config.restore_game_cursor_on_focus,
         "overlayIndicatorEnabled": self.config.overlay_indicator_enabled,
         "overlayHotkeys": dict(self.config.overlay_hotkeys),
             "processLassoPerformanceModeScaling": self.config.process_lasso_performance_mode_scaling,
@@ -3296,7 +3225,7 @@ class CompanionWebSocketServer:
         )
         if mode == "static":
             return profile.rtss.framerate_limit
-        return (profile.rtss.learned_framerate_limit if profile.rtss.automatic_calibration_disabled else None) or profile.rtss.maximum_framerate_limit
+        return (profile.rtss.learned_framerate_limit if profile.rtss.calibration_policy_version == DynamicLimiterController.CALIBRATION_POLICY_VERSION else None) or profile.rtss.maximum_framerate_limit
 
     async def broadcast_state(self) -> None:
         if not self.clients:
@@ -3319,7 +3248,6 @@ class CompanionWebSocketServer:
             "scalingTarget": state["current_scaled_target"],
             "dynamicLimiter": state["dynamic_limiter_status"],
             "scalingControl": state["scaling_control_status"],
-            "scalingRuntimeError": state["scaling_runtime_error"] if state["is_scaling_active"] else "",
             "gpuIndexMapping": state["gpu_mapping_status"],
             "gloamHdrStatus": self.automation.gloam_integration.snapshot(),
         }

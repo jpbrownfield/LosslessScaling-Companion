@@ -339,6 +339,7 @@ class AutomationController:
         target_pid: Optional[int] = None,
         target_hwnd: Optional[int] = None,
         park_runtime_on_stop: bool = True,
+        _confirmation_retry: bool = False,
     ) -> bool:
         """Set scaling idempotently; return whether a hotkey was emitted."""
         self.profile_preparation.cancel()
@@ -605,6 +606,9 @@ class AutomationController:
                     try:
                         # A deferred edit must never focus the game over a
                         # dashboard/editor the user returned to during reload.
+                        if _confirmation_retry:
+                            verified = self.process_watcher.maintain_scaling_target_foreground(target_pid, target_hwnd)
+                            break
                         if reason == "profile_edit" or self._targeted_gpu_test_active:
                             verified = self.process_watcher.maintain_scaling_target_foreground(
                                 target_pid, target_hwnd
@@ -621,6 +625,11 @@ class AutomationController:
                         pass
                     time.sleep(0.5)
                 if not verified:
+                    if _confirmation_retry:
+                        self._set_control_status("idle", "Cancelled scaling retry after the target lost focus")
+                        self.overlay_indicator.set_border(None)
+                        self.process_watcher.invalidate_foreground_cache()
+                        return False
                     self._set_control_status(
                         "error",
                         f"Target PID {target_pid} / HWND {target_hwnd} could not be verified",
@@ -636,8 +645,18 @@ class AutomationController:
             hotkey = self.profile_manager.config.global_hotkey
             trigger_hotkey = self.hotkey_trigger or InputSimulator.trigger_hotkey
             automatic_activation = active and self._is_automatic_start(reason)
+            can_restart = bool(
+                active and not _confirmation_retry and self.process_watcher
+                and not (diagnostic_start or self.state.benchmark_mode_active
+                         or self._verifying_route or self._targeted_gpu_test_active)
+            )
+            retry_pid, retry_hwnd = target_pid, target_hwnd
+            if can_restart and retry_pid is None and retry_hwnd is None:
+                foreground = self.process_watcher.get_foreground_window_info()
+                if foreground is not None:
+                    retry_pid, retry_hwnd = foreground.pid, foreground.hwnd
             max_attempts = (
-                self.AUTO_SCALE_MAX_ATTEMPTS if automatic_activation else 1
+                self.AUTO_SCALE_MAX_ATTEMPTS if automatic_activation and not _confirmation_retry else 1
             )
             if active and (automatic_activation or launched_for_start):
                 # Cold LS starts need longer to confirm the first toggle.
@@ -696,6 +715,13 @@ class AutomationController:
                     self.overlay_indicator.set_border(
                         "pending", anchor_hwnd=target_hwnd,
                         immediate=not automatic_activation)
+                if _confirmation_retry and not self.process_watcher.target_is_foreground(target_pid, target_hwnd):
+                    if self.scaling_confirmation_end is not None:
+                        self.scaling_confirmation_end()
+                    self._set_control_status("idle", "Cancelled scaling retry after the target lost focus")
+                    self.overlay_indicator.set_border(None)
+                    self.process_watcher.invalidate_foreground_cache()
+                    return False
                 emitted = trigger_hotkey(
                     modifiers=hotkey.modifiers,
                     key=hotkey.key,
@@ -728,13 +754,10 @@ class AutomationController:
                     break
                 wrong_target_pid = self._last_confirmation_wrong_target_pid
                 if wrong_target_pid is None:
-                    # The activation hotkey is a toggle. If add-on injection
-                    # prevents the observer from confirming the new state, a
-                    # second press may turn a successfully scaled session off.
-                    # Retry only after positively observing and stopping the
-                    # wrong target below.
+                    if can_restart:
+                        return self._retry_unconfirmed_activation(selected, reason, retry_pid, retry_hwnd)
                     logger.warning(
-                        "Lossless Scaling activation remained ambiguous after %s; "
+                        "Lossless Scaling state remained ambiguous after %s; "
                         "the toggle will not be resent",
                         reason,
                     )
@@ -789,9 +812,11 @@ class AutomationController:
                     reason,
                 )
                 try:
-                    self.overlay_indicator.log(
-                        "Scaling did not confirm", kind="error",
-                        anchor_hwnd=target_hwnd)
+                    if automatic_activation and not _confirmation_retry:
+                        self._show_auto_scale_failure(target_hwnd)
+                    elif not _confirmation_retry:
+                        self.overlay_indicator.log(
+                            "Scaling did not confirm", kind="error", anchor_hwnd=target_hwnd)
                     self.overlay_indicator.set_border(None)
                 except Exception:
                     pass
@@ -1030,8 +1055,53 @@ class AutomationController:
         self._scaling_confirmation_failed = False
         self._failed_scaling_expected_active = None
 
+    def _show_auto_scale_failure(self, target_hwnd: Optional[int]) -> None:
+        self.overlay_indicator.begin_scaling()
+        self.overlay_indicator.log(
+            "Auto-scaling failed. Using the manual hotkey will restart Lossless Scaling "
+            "and reload the profile. Try restarting the companion application if issues persist.",
+            kind="error", anchor_hwnd=target_hwnd, hold_seconds=10.0,
+        )
+
+    def _retry_unconfirmed_activation(
+        self, selected: Optional[Profile], reason: str,
+        target_pid: Optional[int], target_hwnd: Optional[int],
+    ) -> bool:
+        self._scaling_confirmation_failed = True
+        self._failed_scaling_expected_active = None
+        logger.warning("Restarting Lossless Scaling after unconfirmed %s activation", reason)
+        if not self._recover_unconfirmed_scaling(allow_rebuild=False):
+            self._record_scaling_failure(True)
+            if self._is_automatic_start(reason):
+                self._show_auto_scale_failure(target_hwnd)
+            return False
+        if not (target_pid and target_hwnd and self.process_watcher.target_is_foreground(target_pid, target_hwnd)):
+            self._set_control_status("idle", "Cancelled scaling retry after the target lost focus")
+            self.process_watcher.invalidate_foreground_cache()
+            return False
+        refreshed = self.activate_profile(
+            selected, force=True, suppress_auto_scale=True, for_scaling=True,
+            target_pid=target_pid, target_hwnd=target_hwnd,
+        )
+        if refreshed is not True:
+            self._record_scaling_failure(True)
+            self._set_control_status("error", "Could not refresh the profile before retrying scaling")
+            if self._is_automatic_start(reason):
+                self._show_auto_scale_failure(target_hwnd)
+            return False
+        retried = self.set_scaling(
+            True, selected, reason=reason, force=True, target_pid=target_pid,
+            target_hwnd=target_hwnd, _confirmation_retry=True,
+        )
+        if not retried and self.state.scaling_control_status.get("state") == "error":
+            if self._is_automatic_start(reason):
+                self._show_auto_scale_failure(target_hwnd)
+            else:
+                self.overlay_indicator.log("Scaling did not confirm", kind="error", anchor_hwnd=target_hwnd)
+        return retried
+
     def _recover_unconfirmed_scaling(self, *, allow_rebuild: bool = True) -> bool:
-        """Establish a known idle state before another explicit scaling toggle."""
+        """Establish a known idle state before another scaling toggle."""
         with self._lock:
             rebuild_due = (allow_rebuild and self._consecutive_failed_starts >= 3
                            and not self._clone_rebuild_attempted
@@ -1064,7 +1134,7 @@ class AutomationController:
                     self._set_control_status("error", f"Could not rebuild Lossless Scaling program files: {error}")
                     return False
             self._reset_scaling_to_idle()
-            logger.info("Unconfirmed scaling reset to idle; the explicit request may launch a fresh LS process")
+            logger.info("Unconfirmed scaling reset to idle; the next attempt can launch a fresh LS process")
             return True
 
     def _instant_stop_scaling(
@@ -1213,6 +1283,7 @@ class AutomationController:
         if self.state.update_in_progress:
             return False
         self._clear_missing_scaling_session()
+        target = self.process_watcher.get_foreground_window_info() if self.process_watcher else None
         action = ("stopping scaling"
                   if self.state.is_scaling_active else "starting scaling")
         try:
@@ -1223,7 +1294,6 @@ class AutomationController:
             pass
         if not self.process_watcher:
             return False
-        target = self.process_watcher.get_foreground_window_info()
         diagnostic_target = self.state.diagnostic_scaling_target
         if diagnostic_target and (
             target is None or (target.pid, target.hwnd) != diagnostic_target[:2]
@@ -1259,6 +1329,7 @@ class AutomationController:
         if not target:
             self._set_control_status("error", "No foreground window was available for scaling")
             return False
+        recovering = self._scaling_confirmation_failed
         if not self._recover_unconfirmed_scaling():
             return False
         try:
@@ -1280,15 +1351,19 @@ class AutomationController:
             return False
         if diagnostic_target and profile.id != diagnostic_target[2]:
             return False
-        self.activate_profile(
+        refreshed = self.activate_profile(
             profile,
             target.exe_path,
-            force=not self.profile_preparation.is_prepared(profile, target.pid, target.hwnd),
+            force=recovering or not self.profile_preparation.is_prepared(profile, target.pid, target.hwnd),
             target_pid=target.pid,
             target_hwnd=target.hwnd,
             suppress_auto_scale=True,
             for_scaling=True,
         )
+        if recovering and refreshed is False:
+            self._record_scaling_failure(True)
+            self._set_control_status("error", "Could not reload the profile for manual recovery")
+            return False
         return self.set_scaling(
             True,
             profile,
@@ -1299,11 +1374,7 @@ class AutomationController:
         )
 
     def handle_scaling_target_closed(self) -> None:
-        """End a scaling session whose target process/window is gone.
-
-        Lossless Scaling itself is left running (idle): tearing it down
-        would only force a cold start when the user scales again.
-        """
+        """Close the old host without toggling on the newly focused window."""
         with self._lock:
             if not self.state.is_scaling_active:
                 return
@@ -1313,9 +1384,20 @@ class AutomationController:
             except Exception:
                 label = "game"
             logger.info("Scaling target closed; ending scaling session for '%s'", label)
+            stopped = False
+            if self.process_watcher:
+                try:
+                    stopped = self.process_watcher.stop_lossless_scaling()
+                except Exception:
+                    logger.exception("Could not stop Lossless Scaling after its target closed")
+            self._pending_profile_restart = None
             self.state.mark_scaling_toggled(False)
             self.overlay_indicator.end_scaling()
-            self._set_control_status("confirmed", "Scaling target closed")
+            if stopped:
+                self._set_control_status("confirmed", "Scaling target closed")
+            else:
+                self._record_scaling_failure(False)
+                self._set_control_status("error", "Could not stop Lossless Scaling after its target closed")
             self.state.scaling_owner_profile_id = None
             self.state.scaling_trigger = None
             self.state.scaling_target_pid = None
@@ -3772,6 +3854,8 @@ class AutomationController:
                     target_hwnd=target_hwnd,
                     suppress_auto_scale=suppress_auto_scale,
                 )
+            if for_scaling:
+                return transition_succeeded and restart_succeeded
 
     def _apply_profile_transition(
         self,

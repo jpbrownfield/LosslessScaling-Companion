@@ -119,7 +119,7 @@ class OverlayState:
                             else LINE_TTL_SECONDS)
         accent = _ACCENTS.get(kind, _ACCENTS["info"])
         self._sequence += 1
-        self._lines.append(_Line(id=self._sequence, text=text[:90], accent=accent,
+        self._lines.append(_Line(id=self._sequence, text=text, accent=accent,
                                  created_at=moment,
                                  expires_at=moment + hold_seconds))
         del self._lines[:-MAX_LINES]
@@ -308,14 +308,15 @@ class OverlayIndicator:
 
     def log(self, text: str, kind: str = "info",
             anchor_hwnd: Optional[int] = None,
-            now: Optional[float] = None) -> None:
+            now: Optional[float] = None, *,
+            hold_seconds: Optional[float] = None) -> None:
         try:
             with self._lock:
                 if not self._enabled() or self._scaling_ended:
                     return
                 if anchor_hwnd is not None:
                     self._line_anchor_hwnd = anchor_hwnd
-                self._state.log(text, kind, now=now)
+                self._state.log(text, kind, hold_seconds=hold_seconds, now=now)
             self._ensure_pump()
             self._render(anchor_hwnd, now=now)
         except Exception:

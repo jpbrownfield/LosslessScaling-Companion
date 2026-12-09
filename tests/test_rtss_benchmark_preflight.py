@@ -33,8 +33,8 @@ class CapPreflightTests(unittest.TestCase):
             capture.assert_called_once_with(root/'p.exe', root/'cap-baseline', process_id=100)
             rtss.apply_profile.assert_not_called()
 
-    def run_preflight(self, root, rates, *, seconds=8., fail_capture=None):
-        limit = [240]
+    def run_preflight(self, root, rates, *, seconds=8., fail_capture=None, fixed_cap=240, step_fps=None):
+        limit = [fixed_cap]
         rtss = Mock()
         rtss.read_limit.side_effect = lambda _: limit[0]
         rtss.apply_profile.side_effect = lambda *_, **kw: limit.__setitem__(0, kw['framerate_limit'])
@@ -59,12 +59,32 @@ class CapPreflightTests(unittest.TestCase):
         with patch('companion.services.adaptive_benchmark.PresentMonCapture', side_effect=capture_factory):
             try:
                 result = cap_enforcement_preflight(rtss=rtss, profile=Mock(), presentmon=root/'p.exe',
-                    directory=root, process_names=['game.exe'], source_pid=100, fixed_cap=240, minimum=30)
+                    directory=root, process_names=['game.exe'], source_pid=100, fixed_cap=fixed_cap,
+                    minimum=30, step_fps=step_fps)
             finally:
-                self.assertEqual(limit[0], 240)
+                self.assertEqual(limit[0], fixed_cap)
                 for capture in captures:
                     capture.stop.assert_called_once()
         return result, rtss, captures
+
+    def test_sweep_keeps_measuring_below_an_unmet_starting_cap(self):
+        caps = list(range(120, 29, -10))
+        with tempfile.TemporaryDirectory() as folder:
+            result, rtss, captures = self.run_preflight(
+                Path(folder), [115, *caps[1:], 120], fixed_cap=120, step_fps=10)
+        self.assertEqual(result['status'], 'inconclusive')
+        self.assertEqual([step['requested_cap'] for step in result['steps']], caps)
+        self.assertFalse(result['steps'][0]['runtime_enforced'])
+        self.assertTrue(all(step['runtime_enforced'] for step in result['steps'][1:]))
+        self.assertTrue(result['restored']['runtime_enforced'])
+        self.assertEqual(len(captures), 11)
+        self.assertEqual([call.kwargs['framerate_limit'] for call in rtss.apply_profile.call_args_list],
+                         [*caps[1:], 120])
+
+    def test_sweep_restores_initial_cap_when_capture_raises(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(RuntimeError, 'fixture ETW failure'):
+                self.run_preflight(Path(folder), [120, 110], fixed_cap=120, step_fps=10, fail_capture=1)
 
     def test_measured_initial_reduced_and_restored_caps_are_required(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -2179,7 +2179,9 @@ class DiagnosticRunner:
         report_root = self._behavior_root.parent / "adaptive-benchmark"
         command = self.server._benchmark_launch_command(workload, presentmon, dynamic_limiter=True)
         command[command.index("--report-dir")+1] = str(report_root)
-        command.append("--single-gpu-auto")
+        command[command.index("--minimum-fps")+1] = "30"
+        command[command.index("--maximum-fps")+1] = "120"
+        command.append("--rtss-cap-sweep")
         try:
             self._claim_benchmark()
             if self.server.state.is_scaling_active:
@@ -2200,7 +2202,8 @@ class DiagnosticRunner:
                 archive = None
             return self._result(status, "Adaptive RTSS acceptance: "+verdict.get("status", "failed before verdict")+
                                 ". Telemetry, source-cap response, LS benefit, and observer overhead are reported separately.",
-                                exitCode=code, verdict=verdict, evidenceArchive=Path(archive).name if archive else None,
+                                exitCode=code, verdict=verdict, capResponse=report.get("cap_response"),
+                                evidenceArchive=Path(archive).name if archive else None,
                                  singleGpuIdentity=report.get("single_gpu_identity"),
                                  singleGpuRequest=report.get("single_gpu_request"),
                                  singleGpuOutput=report.get("single_gpu_output"),
