@@ -339,7 +339,7 @@ def prepare(source: Path):
                      'add_library(lsc_fake_engine SHARED src/core/fake_engine.cpp)\n'
                      'add_executable(lsc_panel_test src/core/panel_test.cpp src/gui/window/window_device.cpp)\n'
                      'target_link_libraries(lsc_panel_test d3d11 dxgi user32)\n'
-                     'add_executable(lsc_cursor_test src/core/cursor_test.cpp src/core/cursor_guard.cpp src/core/hook_util.cpp)\n'
+                     'add_executable(lsc_cursor_test src/core/cursor_test.cpp src/core/cursor_guard.cpp src/core/cursor_cache.cpp src/core/hook_util.cpp)\n'
                      'target_include_directories(lsc_cursor_test PRIVATE ${minhook_SOURCE_DIR}/include)\n'
                      'target_link_libraries(lsc_cursor_test user32 minhook)\n'
                      'set_target_properties(lsc_fake_engine PROPERTIES OUTPUT_NAME "Lossless_original")\n'
