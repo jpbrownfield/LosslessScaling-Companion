@@ -116,6 +116,11 @@
     .reshade-table input[type="number"] { width:120px; max-width:100%; }
     .reshade-table .shader-pack-heading th { background:var(--input-bg); font-weight:normal; }
     .shader-pack-heading label, .shader-choice { display:flex; align-items:center; gap:9px; cursor:pointer; }
+    .shader-pack-expand { display:flex; align-items:center; gap:9px; width:100%; padding:0; border:0; background:none; color:var(--text); text-align:left; cursor:pointer; }
+    .shader-pack-expand::before { content:'\203a'; font-size:18px; }
+    .shader-pack-expand[aria-expanded="true"]::before { transform:rotate(90deg); }
+    .reshade-table tbody[data-collapsed="true"] tr:not(.shader-pack-heading) { display:none; }
+    .reshade-table tbody[data-collapsed="true"] .shader-pack-heading th > :not(.shader-pack-expand) { display:none; }
     .shader-choice { padding-left:18px; color:var(--text); }
     .shader-table-provider { width:28%; color:var(--text-muted); }
     .shader-toolbar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:10px; }
@@ -722,7 +727,7 @@
           <div class="settings-group-content">
             <section class="general-settings-section" aria-label="GPU selection">
               <h3>GPU selection</h3>
-              <div class="form-group section-primary-field"><label for="preferredScalingGpu">Default Scaling GPU</label><div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap"><select id="preferredScalingGpu" style="flex:1; min-width:200px"><option value="__auto__">Match Application Monitor GPU</option></select><button id="calibrateGpusBtn" class="btn btn-secondary" type="button" title="Scale the benchmark workload on each GPU to identify the correct GPU indices">Calibrate GPUs</button></div><div id="gpuCalibrationStatus" class="item-sub" style="white-space:normal"></div></div>
+              <div class="form-group section-primary-field"><label for="preferredScalingGpu">Default Scaling GPU</label><div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap"><select id="preferredScalingGpu" style="flex:1; min-width:200px"><option value="__auto__">Match Application Monitor GPU</option></select><button id="calibrateGpusBtn" class="btn btn-secondary" type="button" title="Scale the benchmark on every connected display to identify its GPU and output indices, including displays sharing one GPU">Calibrate GPUs &amp; Displays</button></div><div id="gpuCalibrationStatus" class="item-sub" style="white-space:normal"></div></div>
               <p class="item-sub" style="white-space:normal;margin-top:8px">Auto uses the GPU connected to the app’s monitor. Choose a GPU to use it by default.</p>
             </section>
             <section class="general-settings-section" aria-label="Window behavior">
@@ -731,6 +736,8 @@
 
               <div class="form-group checkbox-group"><input id="minimizeOtherWindowsOnScale" type="checkbox"><label for="minimizeOtherWindowsOnScale">Minimize other windows on the scaled monitor</label></div>
               <p class="item-sub" style="white-space:normal;margin-top:8px">Minimizing other windows can save bandwidth on dual GPU setups. Those windows stay minimized until you restore them.</p>
+              <div class="form-group checkbox-group"><input id="restoreGameCursorOnFocus" type="checkbox" checked><label for="restoreGameCursorOnFocus">Restore custom game cursors after Alt+Tab</label></div>
+              <p class="item-sub" style="white-space:normal;margin-top:8px">Refreshes the game's cursor when you return to it, including with Multi-display mode enabled.</p>
             </section>
           </div>
         </section>
@@ -746,6 +753,8 @@
               <h3>Updates</h3>
               <div class="form-group checkbox-group"><input id="notifyOnUpdates" type="checkbox" checked><label for="notifyOnUpdates">Notify me about Companion and add-on updates</label></div>
               <div class="form-group checkbox-group"><input id="automaticallyInstallUpdates" type="checkbox"><label for="automaticallyInstallUpdates">Automatically install updates</label></div>
+              <div class="form-group checkbox-group"><input id="includeBetaVersions" type="checkbox"><label for="includeBetaVersions">Include beta versions</label></div>
+              <p class="item-sub" style="white-space:normal">Include beta releases of LS Companion in update checks and automatic installation.</p>
               <p id="updatePreferenceHelp" class="item-sub" style="white-space:normal;margin-bottom:18px">Automatic installation takes priority over notifications. Updates wait until scaling, profile editing, and tests are idle; Companion restarts after updating.</p>
               <aside id="companionUpdateNotice" class="update-notice" role="status" hidden>
                 <div><strong>LS Companion update available</strong><p id="companionUpdateText"></p></div>
@@ -753,7 +762,7 @@
                   <a id="companionReleaseLink" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer">Release notes</a>
                   <button id="laterCompanionUpdateBtn" class="btn btn-secondary" type="button">Later</button>
                   <button id="downloadCompanionUpdateBtn" class="btn btn-primary" type="button">Download and install</button>
-                  <button id="installCompanionUpdateBtn" class="btn btn-primary" type="button" hidden>Run installer</button>
+                  <button id="installCompanionUpdateBtn" class="btn btn-primary" type="button" hidden>Install and restart</button>
                 </div>
               </aside>
               <div class="settings-toolbar">
@@ -846,7 +855,7 @@
             <p>Shader catalogs use the maintained <a href="https://github.com/crosire/reshade-shaders/blob/list/EffectPackages.ini" target="_blank" rel="noopener noreferrer">ReShade Setup feed</a>. <a href="https://github.com/RankFTW/RHI/blob/main/docs/DETAILED_GUIDE.md#shader-packs" target="_blank" rel="noopener noreferrer">Shader pack reference</a>.</p>
           </details>
           <div class="reshade-library">
-            <div class="reshade-library-head"><div><h3>Shader presets</h3><p class="item-sub" style="white-space:normal">Create a look once, then select it in any Companion profile.</p></div><div class="addon-actions"><button id="importReshadePresetBtn" class="btn btn-secondary" type="button">Import preset</button><button id="addReshadeProfileBtn" class="btn btn-primary" type="button">New preset</button></div></div>
+            <div class="reshade-library-head"><div><h3>Shader presets</h3><p class="item-sub" style="white-space:normal">Create a look once, then select it in any Companion profile.</p></div><div class="addon-actions"><button id="importReshadePresetBtn" class="btn btn-secondary" type="button">Import preset</button><button id="refreshReshadeDefaultsBtn" class="btn btn-secondary" type="button" title="Restore the three included presets' effects, order and SDR input settings. Other shader tuning is retained and existing presets are backed up. Applies next time scaling starts.">Refresh default presets</button><button id="addReshadeProfileBtn" class="btn btn-primary" type="button">New preset</button></div></div>
             <div id="reshadeProfileList" class="reshade-profile-list"><div class="item-sub">Loading profiles...</div></div>
           </div>
         </section>
@@ -1927,6 +1936,10 @@
             addonAutoImportInFlight.clear();
             profileSaveInFlight = false;
             reshadeSaveInFlight = false;
+            if (msg.action === 'REFRESH_RESHADE_DEFAULT_PRESETS') {
+              document.getElementById('refreshReshadeDefaultsBtn').disabled = false;
+              setGraphicsStatus(`Default preset refresh failed: ${errorText}`);
+            }
             generalSettingsSaveInFlight = false;
             if (document.getElementById('profileModal').classList.contains('active')) {
               const status = document.getElementById('profileAutosaveStatus');
@@ -1959,11 +1972,16 @@
           } else if (msg.type === 'GRAPHICS_STATUS') {
             renderComponentOperation(msg.componentOperation || null);
             renderGraphicsStatus(msg);
-          } else if (msg.type === 'RESHADE_PROFILES') {
+          } else if (msg.type === 'RESHADE_PROFILES' || msg.type === 'RESHADE_DEFAULT_PRESETS_REFRESHED') {
+            document.getElementById('refreshReshadeDefaultsBtn').disabled = false;
             reshadeProfiles = msg.profiles || [];
             reshadeCatalog = msg.catalog || [];
             renderReshadeProfileList();
             renderReshadeProfileChoices();
+            if (msg.type === 'RESHADE_DEFAULT_PRESETS_REFRESHED') {
+              const errors = msg.errors || [];
+              setGraphicsStatus(`Refreshed ${(msg.refreshed || []).length} default presets. Existing presets were backed up; other shader tuning is retained. Applies next time scaling starts.${errors.length ? ` Could not refresh: ${errors.map(item => `${item.id}: ${item.message}`).join('; ')}` : ''}`);
+            }
           } else if (msg.type === 'RESHADE_PROFILE_SAVED') {
             reshadeSaveInFlight = false;
             document.getElementById('reshadeProfileId').value = msg.profile.id;
@@ -2038,12 +2056,12 @@
             renderCompanionUpdate(companionUpdateState);
           } else if (msg.type === 'COMPANION_INSTALLER_STARTING') {
             companionUpdateBusy = true;
-            document.getElementById('companionUpdateText').textContent = `Verified. Starting the LS Companion ${msg.version} installer...`;
-            document.getElementById('companionUpdateStatusText').textContent = 'Starting the Windows installer. Approve the administrator prompt if it appears.';
+            document.getElementById('companionUpdateText').textContent = `Verified. Installing LS Companion ${msg.version}...`;
+            document.getElementById('companionUpdateStatusText').textContent = 'Preparing the update. Companion will restart automatically. Approve the administrator prompt if it appears.';
           } else if (msg.type === 'COMPANION_INSTALLER_LAUNCHED') {
-            companionUpdateBusy = false;
-            document.getElementById('companionUpdateText').textContent = `Installer for ${msg.version} launched. Follow its prompts; Companion may close during installation.`;
-            document.getElementById('companionUpdateStatusText').textContent = `Installer for ${msg.version} launched. Follow the Windows prompts.`;
+            companionUpdateBusy = true;
+            document.getElementById('companionUpdateText').textContent = `Installing LS Companion ${msg.version}. Companion will reopen automatically.`;
+            document.getElementById('companionUpdateStatusText').textContent = `Updating to ${msg.version}. Companion will reopen automatically.`;
           } else if (msg.type === 'CONTROL_SETTINGS_SAVED') {
             generalSettingsSaveInFlight = false;
             controlSettings = msg.controlSettings;
@@ -2203,6 +2221,7 @@
       if (!controlSettings) return;
       document.getElementById('notifyOnUpdates').checked = controlSettings.notifyOnUpdates !== false;
       document.getElementById('automaticallyInstallUpdates').checked = !!controlSettings.automaticallyInstallUpdates;
+      document.getElementById('includeBetaVersions').checked = !!controlSettings.includeBetaVersions;
       renderUpdatePreferences();
       // Visual state is authoritative: never overwrite the control the user
       // is interacting with, even if a background push slips through.
@@ -2231,6 +2250,7 @@
       renderOverrideHotkeySettings();
       document.getElementById('snapNearFullscreenWindowsToMonitor').checked = controlSettings.snapNearFullscreenWindowsToMonitor !== false;
       document.getElementById('minimizeOtherWindowsOnScale').checked = !!controlSettings.minimizeOtherWindowsOnScale;
+      document.getElementById('restoreGameCursorOnFocus').checked = controlSettings.restoreGameCursorOnFocus !== false;
       document.getElementById('overlayIndicatorEnabled').checked = controlSettings.overlayIndicatorEnabled !== false;
       const overlayHotkeys = {overlay_toggle: 'ctrl+home', profile_editor: 'delete', addon_manager: 'insert', performance_graph: '=', special_k_panel: '-', ...controlSettings.overlayHotkeys};
       for (const [id, key] of [['overlayToggleHotkey', 'overlay_toggle'], ['overlayProfileEditorHotkey', 'profile_editor'], ['overlayAddonManagerHotkey', 'addon_manager'], ['overlayPerformanceGraphHotkey', 'performance_graph'], ['overlaySpecialKPanelHotkey', 'special_k_panel']]) {
@@ -2522,13 +2542,13 @@
       }
       const result = msg.result || {};
       if (result.state === 'unnecessary') {
-        status.textContent = 'Calibration not needed: single-GPU system.';
+        status.textContent = 'Calibration not needed: only one GPU and display route is available.';
       } else if (result.state === 'ok') {
         const mapped = result.mapped || {};
         const ids = [...new Set(Object.values(mapped))].sort();
-        status.textContent = `GPU calibration complete: ${Object.keys(mapped).length} GPU(s) identified (LS GPU ${ids.join(', ')}). GPU indices are now correct.`;
+        status.textContent = `GPU/display calibration complete: ${Object.keys(mapped).length} GPU(s) identified (LS GPU ${ids.join(', ')}), ${Object.keys(result.mappedDisplays || {}).length} display(s) verified.`;
       } else if (result.state === 'partial') {
-        status.textContent = `GPU calibration partial: ${Object.keys(result.mapped || {}).length} of ${result.gpuCount || '?'} GPUs identified after ${result.tried || 0} attempts. ${result.detail || 'Check the log and retry.'}`;
+        status.textContent = `GPU/display calibration partial: ${Object.keys(result.mapped || {}).length} of ${result.gpuCount || '?'} GPUs, ${Object.keys(result.mappedDisplays || {}).length} of ${result.displayCount || '?'} displays verified after ${result.tried || 0} attempts. ${result.detail || 'Check the log and retry.'}`;
       } else {
         status.textContent = `GPU calibration could not identify any GPU after ${result.tried || 0} attempts. ${result.detail || 'Check the log and retry.'}`;
       }
@@ -2918,7 +2938,7 @@
       const visible = updateNotificationsEnabled() && !!status.updateAvailable && ignored !== status.latestVersion;
       const updateActionAvailable = !!status.updateAvailable && !!status.latestVersion;
       checkButton.textContent = updateActionAvailable
-        ? (status.downloaded ? 'Run installer' : 'Download and install')
+        ? (status.downloaded ? 'Install and restart' : 'Download and install')
         : 'Check for updates';
       checkButton.classList.toggle('btn-primary', updateActionAvailable);
       checkButton.classList.toggle('btn-secondary', !updateActionAvailable);
@@ -3166,10 +3186,17 @@
       const catalog = document.getElementById('reshadeShaderCatalog');
       catalog.innerHTML = matching.length ? `<table class="reshade-table"><thead><tr><th scope="col">Shader / effect file</th><th scope="col">Pack</th></tr></thead>${matching.map((pack, index) => {
         const selected = reshadeShaderSelection[pack.id] || new Set();
-        return `<tbody data-pack-index="${index}"><tr class="shader-pack-heading"><th colspan="2" scope="rowgroup"><label><input type="checkbox" class="reshade-pack-toggle" aria-label="Select visible shaders in ${escapeHtml(pack.name)}"><strong>${escapeHtml(pack.name)}</strong><span class="item-sub shader-pack-count"></span></label>${pack.description ? `<div class="item-sub" style="white-space:normal;margin-top:4px">${escapeHtml(pack.description)}</div>` : ''}${/^https:\/\//i.test(pack.repositoryUrl || '') ? `<a class="pack-link" href="${escapeHtml(pack.repositoryUrl)}" target="_blank" rel="noopener noreferrer">Pack source</a>` : ''}</th></tr>${pack.visibleShaders.map(shader => `<tr><td><label class="shader-choice"><input type="checkbox" data-shader value="${escapeHtml(shader)}" aria-label="${escapeHtml(shader)} (${escapeHtml(pack.name)})" ${selected.has(shader) ? 'checked' : ''}><span>${escapeHtml(shader)}</span></label></td><td class="shader-table-provider">${escapeHtml(pack.name)}</td></tr>`).join('')}</tbody>`;
+        return `<tbody data-pack-index="${index}"><tr class="shader-pack-heading"><th colspan="2" scope="rowgroup"><button class="shader-pack-expand" type="button" aria-expanded="false"><strong>${escapeHtml(pack.name)}</strong><span class="item-sub shader-pack-count"></span></button><label style="margin-top:6px"><input type="checkbox" class="reshade-pack-toggle" aria-label="Select visible shaders in ${escapeHtml(pack.name)}">Select listed shaders</label>${pack.description ? `<div class="item-sub" style="white-space:normal;margin-top:4px">${escapeHtml(pack.description)}</div>` : ''}${/^https:\/\//i.test(pack.repositoryUrl || '') ? `<a class="pack-link" href="${escapeHtml(pack.repositoryUrl)}" target="_blank" rel="noopener noreferrer">Pack source</a>` : ''}</th></tr>${pack.visibleShaders.map(shader => `<tr><td><label class="shader-choice"><input type="checkbox" data-shader value="${escapeHtml(shader)}" aria-label="${escapeHtml(shader)} (${escapeHtml(pack.name)})" ${selected.has(shader) ? 'checked' : ''}><span>${escapeHtml(shader)}</span></label></td><td class="shader-table-provider">${escapeHtml(pack.name)}</td></tr>`).join('')}</tbody>`;
       }).join('')}</table>` : '<div class="item-sub" style="padding:16px">No matching shaders. Try another search or turn off Selected only.</div>';
       catalog.querySelectorAll('[data-pack-index]').forEach(group => {
         const pack = matching[Number(group.dataset.packIndex)];
+        const expand = group.querySelector('.shader-pack-expand');
+        const setExpanded = expanded => {
+          group.dataset.collapsed = String(!expanded);
+          expand.setAttribute('aria-expanded', String(expanded));
+        };
+        setExpanded(!!query.trim() || selectedOnly);
+        expand.onclick = () => setExpanded(group.dataset.collapsed === 'true');
         const changeSelection = (shaders, checked) => {
           const choice = reshadeShaderSelection[pack.id] || new Set();
           shaders.forEach(shader => { if (checked) choice.add(shader); else choice.delete(shader); });
@@ -3482,7 +3509,7 @@
         ['min', 'max', 'step'].forEach(name => { if (spec[name] !== undefined) input[name] = spec[name]; });
         if (kind === 'number' && !spec.step) input.step = 'any';
       }
-      input.disabled = ['global.auto_load', 'global.ui.open_on_start', 'global.companion.headless', 'global.companion.managed'].includes(path);
+      input.disabled = ['global.auto_load', 'global.ui.open_on_start', 'global.companion.headless', 'global.companion.managed', 'global.companion.cursor_cache_recovery'].includes(path);
       if (path === 'addons.DLSS4DLAA.dlaaPreset' && ['L-INT8', 'M-INT8'].includes(object.companionSm86Mode)) {
         input.disabled = true;
         input.title = 'The selected SM86 mode pins this preset.';
@@ -3521,7 +3548,7 @@
       Object.entries(object || {}).forEach(([key, value]) => {
         if (excluded.has(key) || ['__proto__', 'constructor', 'prototype'].includes(key)) return;
         const path = `${prefix}.${key}`;
-        if (['global.auto_load', 'global.ui.open_on_start', 'global.companion.headless', 'global.companion.managed'].includes(path)) return;
+        if (['global.auto_load', 'global.ui.open_on_start', 'global.companion.headless', 'global.companion.managed', 'global.companion.cursor_cache_recovery'].includes(path)) return;
         if (value && typeof value === 'object') {
           const nested = document.createElement('fieldset');
           const legend = document.createElement('legend');
@@ -4705,7 +4732,7 @@
       if (componentOperation?.busy || companionUpdateBusy) return;
       if (!companionUpdateState || !companionUpdateState.latestVersion) return;
       confirmDialog(
-        `Download, verify, and install LS Companion ${companionUpdateState.latestVersion}? Companion will close after the Windows installer starts.`,
+        `Download, verify, and update LS Companion ${companionUpdateState.latestVersion}? Companion will restart automatically when the update is ready.`,
         { title: 'Update LS Companion', okLabel: 'Download and install' }
       ).then(accepted => {
         if (!accepted || componentOperation?.busy || companionUpdateBusy) return;
@@ -4721,8 +4748,8 @@
       if (componentOperation?.busy || companionUpdateBusy) return;
       if (!companionUpdateState || !companionUpdateState.latestVersion) return;
       confirmDialog(
-        `Run the verified LS Companion ${companionUpdateState.latestVersion} installer now? The installer may close the running companion while replacing its files.`,
-        { title: 'Install Companion Update', okLabel: 'Run Installer' }
+        `Install the verified LS Companion ${companionUpdateState.latestVersion} update now? Companion will restart automatically.`,
+        { title: 'Update LS Companion', okLabel: 'Install and restart' }
       ).then(accepted => {
         if (!accepted || componentOperation?.busy || companionUpdateBusy) return;
         companionUpdateBusy = true;
@@ -4750,6 +4777,12 @@
     document.getElementById('importReshadePresetBtn').onclick = () => {
       setGraphicsStatus('Choose a ReShade preset INI to import...');
       ws.send(JSON.stringify({ type: 'IMPORT_RESHADE_PRESET' }));
+    };
+    document.getElementById('refreshReshadeDefaultsBtn').onclick = event => {
+      if (ws?.readyState !== WebSocket.OPEN) return;
+      event.currentTarget.disabled = true;
+      setGraphicsStatus('Refreshing default ReShade presets...');
+      ws.send(JSON.stringify({ type: 'REFRESH_RESHADE_DEFAULT_PRESETS' }));
     };
     document.getElementById('closeReshadeProfileModalBtn').onclick = closeReshadeProfileEditor;
     document.getElementById('reshadeProfileModal').onclick = event => {
@@ -4857,6 +4890,7 @@
           type: 'SAVE_GENERAL_SETTINGS',
           notifyOnUpdates: document.getElementById('notifyOnUpdates').checked,
           automaticallyInstallUpdates: document.getElementById('automaticallyInstallUpdates').checked,
+          includeBetaVersions: document.getElementById('includeBetaVersions').checked,
           runAtStartup: document.getElementById('runAtStartup').checked,
           // Individual profiles choose Auto-Scale; keep the automation service available.
           smartAutoScaleEnabled: true,
@@ -4878,6 +4912,7 @@
           gloamHdrEnabled: document.getElementById('gloamHdrEnabled').checked,
           snapNearFullscreenWindowsToMonitor: document.getElementById('snapNearFullscreenWindowsToMonitor').checked,
           minimizeOtherWindowsOnScale: document.getElementById('minimizeOtherWindowsOnScale').checked,
+          restoreGameCursorOnFocus: document.getElementById('restoreGameCursorOnFocus').checked,
           overlayIndicatorEnabled: document.getElementById('overlayIndicatorEnabled').checked,
           overlayHotkeys: {
             overlay_toggle: document.getElementById('overlayToggleHotkey').value.trim(),
@@ -5019,13 +5054,14 @@
       'overrideLosslessHotkey',
       'preferredScalingGpu',
       'snapNearFullscreenWindowsToMonitor',
-      'minimizeOtherWindowsOnScale', 'processLassoPerformanceModeScaling',
+      'minimizeOtherWindowsOnScale', 'restoreGameCursorOnFocus', 'processLassoPerformanceModeScaling',
       'rtssFrameLimitingEnabled', 'rtssDefaultLimitMode'
     ].forEach(id => document.getElementById(id).addEventListener('change', () => scheduleGeneralSettingsSave()));
-    ['notifyOnUpdates', 'automaticallyInstallUpdates'].forEach(id => {
+    ['notifyOnUpdates', 'automaticallyInstallUpdates', 'includeBetaVersions'].forEach(id => {
       document.getElementById(id).addEventListener('change', () => {
         controlSettings = {...controlSettings, notifyOnUpdates: document.getElementById('notifyOnUpdates').checked,
-          automaticallyInstallUpdates: document.getElementById('automaticallyInstallUpdates').checked};
+          automaticallyInstallUpdates: document.getElementById('automaticallyInstallUpdates').checked,
+          includeBetaVersions: document.getElementById('includeBetaVersions').checked};
         renderUpdatePreferences();
         scheduleGeneralSettingsSave();
       });
@@ -5164,7 +5200,7 @@
       if (!button || button.disabled) return;
       const testId = button.dataset.runDiagnostic;
       if (testId === 'nr_capture_trace' && !await confirmDialog(
-        'Run the benchmark with DLSS5 NR enabled, LSFG 3, HDR, and Scaling Off? This stops active scaling and restarts Lossless Scaling. Temporary deployment and settings are restored afterward.',
+        'Run the benchmark with DLSS5 NR and ReShade enabled, LSFG 3, HDR, and Scaling Off? This stops active scaling and restarts Lossless Scaling. Temporary deployment and settings are restored afterward.',
         { title: 'DLSS5 NR benchmark reproduction' })) return;
       button.disabled = true;
       document.getElementById('diagnosticsStatus').textContent = 'Starting selected test...';

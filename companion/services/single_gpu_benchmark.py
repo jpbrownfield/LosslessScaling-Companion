@@ -33,10 +33,17 @@ def select_gpu(inventory, requested=None, *, display_device=None):
     return matches[0]
 
 
+def _adapter_luid(value):
+    try:
+        parts = value.lower().replace("0x", "").replace("luid_", "").replace(":", "_").split("_")
+        return int(parts[0], 16), int(parts[1], 16)
+    except (AttributeError, IndexError, ValueError):
+        return None
+
+
 def verify_gpu_context(source, host, expected_name):
     """Use device LUIDs, never GPU enumeration order, to certify the route."""
-    from .dynamic_limiter import DynamicLimiterController
-    luid = DynamicLimiterController._luid
+    luid = _adapter_luid
     capture, pacing = host.get("capture") or {}, host.get("presentationPacing") or {}
     expected = luid(source.get("adapterLuid"))
     if (not expected or str(source.get("adapter") or "").casefold() != expected_name.casefold()

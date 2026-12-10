@@ -73,7 +73,10 @@ class DiagnosticRunnerTests(unittest.TestCase):
         runner.server = SimpleNamespace(config=SimpleNamespace(profiles=[default]), asset_store=Mock())
         runner.server.asset_store.list_packages.return_value = [{"provider": "ls-addon-manager", "version": "build-7-lsc.9"}]
         runner.server.asset_store.list_imports.return_value = [{"filename": "nvngx_dlssnr.dll", "architecture": "x64", "sha256": "a" * 64}]
+        runner.server.asset_store.list_packages.return_value.append({"provider": "reshade", "version": "6.7.2"})
         profile = runner._nr_reproduction_profile()
+        self.assertTrue(profile.graphics.reshade.enabled)
+        self.assertEqual(profile.graphics.reshade.version, "6.7.2")
         self.assertEqual(profile.graphics.neural_render.implementation, "lsp_neural_render")
         self.assertEqual(profile.graphics.neural_render.runtime_asset_sha256, "a" * 64)
         self.assertTrue(profile.addon_config["addons"]["DLSSNR02"]["_enabled"])

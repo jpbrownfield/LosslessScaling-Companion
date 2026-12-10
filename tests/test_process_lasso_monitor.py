@@ -16,6 +16,24 @@ from companion.services.process_lasso_monitor import (
 from companion.services.process_watcher import ProcessInfo, ProcessWatcher
 
 
+class ProcessLassoRuntimePathTests(unittest.TestCase):
+    def test_only_lasso_command_lines_are_read_and_inaccessible_instances_are_skipped(self):
+        unrelated = Mock()
+        unrelated.name.return_value = "game.exe"
+        inaccessible = Mock()
+        inaccessible.name.return_value = "processlasso.exe"
+        inaccessible.as_dict.side_effect = OSError(127, "Command line unavailable")
+        lasso = Mock()
+        lasso.name.return_value = "ProcessGovernor.exe"
+        lasso.as_dict.return_value = {"cmdline": ["ProcessGovernor.exe", "/LogFolder=C:/LassoLogs"],
+                                     "exe": "C:/ProcessLasso/ProcessGovernor.exe"}
+        with patch("companion.services.process_lasso_monitor.psutil.process_iter",
+                   return_value=[unrelated, inaccessible, lasso]):
+            paths = list(ProcessLassoLogTailer.runtime_paths())
+        unrelated.as_dict.assert_not_called()
+        self.assertIn(Path("C:/LassoLogs/processlasso.log"), paths)
+
+
 class ProcessLassoWindowTests(unittest.TestCase):
     def test_visible_window_is_preferred_over_an_earlier_hidden_window(self):
         native = Mock()

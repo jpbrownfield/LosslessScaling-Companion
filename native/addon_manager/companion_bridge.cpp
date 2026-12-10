@@ -6,6 +6,7 @@
 #include "hdr_probe.h"
 #include "component_loader.h"
 #include "cursor_guard.h"
+#include "cursor_cache.h"
 #include "d3d11_hook.h"
 #include "real_frame_hook.h"
 #include "../addon/addon_manager.h"
@@ -137,9 +138,20 @@ json Snapshot(eam::AddonManager* manager, const std::string& startupError) {
         {"startupError",startupError},{"addons",json::array()},{"metrics",json::object()},
         {"sm86Sr",sr},{"components",ComponentStatus()},{"neuralBackend",vendor==0x1002?"AMD":vendor==0x10de?"NVIDIA":vendor?"unsupported":"waiting"}};
     auto& config=eam::ConfigManager::Instance();
+    const auto cache=cursor::CacheStats();
     result["cursor"]={{"sharedHandleGuard",cursor::Ready()},
                       {"selfReplacementsPrevented",cursor::Prevented()},
-                      {"guardError",cursor::Error()}};
+                      {"guardError",cursor::Error()},
+                      {"cacheRecovery",cursor::CacheRecoveryReady()},
+                      {"recoveryEnabled",cursor::CacheRecoveryEnabled()},
+                      {"controlProtocol",1},
+                      {"cacheRecoveryError",cursor::CacheRecoveryError()},
+                      {"cacheInvalidations",cursor::CacheInvalidations()},
+                      {"cacheMissingImageRetries",cursor::CacheMissingImageRetries()},
+                      {"cacheFocusEvents",cursor::CacheFocusEvents()},
+                      {"cacheQueries",cache.queries},{"cacheImageQueries",cache.imageQueries},
+                      {"cacheHiddenSkips",cache.hiddenSkips},{"cacheUnfocusedSkips",cache.unfocusedSkips},
+                      {"cacheSettlingRetries",cache.settlingRetries}};
     result["reshade"]={{"interactive",!eam::features::reshade::Status().empty()},
         {"controlAvailable",eam::features::reshade::CompanionControlAvailable()},
         {"controlProtocol",2},
@@ -194,9 +206,13 @@ DWORD WINAPI Run(void* parameter) {
     auto* manager=static_cast<eam::AddonManager*>(parameter);
     std::string startupError;
     try {
+        cursor::SetCacheRecoveryEnabled(eam::ConfigManager::Instance().GlobalGetOr<bool>("companion","cursor_cache_recovery",true));
         if (cursor::Install(GetModuleHandleW(L"Lossless_original.dll")))
             LOG_INFO("Cursor", "LS shared system cursor guard installed");
         else LOG_WARN("Cursor", "LS shared system cursor guard unavailable (Windows error %lu)",cursor::Error());
+        if (cursor::CacheRecoveryReady())
+            LOG_INFO("Cursor", "LS custom cursor cache recovery installed; Multi-display mode preserved");
+        else LOG_WARN("Cursor", "LS custom cursor cache recovery unavailable (Windows error %lu)",cursor::CacheRecoveryError());
         if (LSCInitializeComponents()!=ERROR_SUCCESS) throw std::runtime_error("Explicit component initialization failed");
         {
             std::lock_guard<std::mutex> lock(sm86Mutex);
@@ -277,6 +293,14 @@ DWORD WINAPI Run(void* parameter) {
                         DWORD targetPid=0;unsigned long long targetHwnd=0;
                         memcpy(&targetPid,ack+4,4);memcpy(&targetHwnd,ack+8,8);
                         eam::features::reshade::RequestCompanionPassthrough(true,targetPid,targetHwnd);
+                    }
+                    else if (received && transferred==1 && (ack[0]=='C' || ack[0]=='c')) {
+                        const bool enabled=ack[0]=='C';
+                        cursor::SetCacheRecoveryEnabled(enabled);
+                        auto& config=eam::ConfigManager::Instance();
+                        config.GlobalSet("companion","cursor_cache_recovery",enabled);
+                        config.Save();
+                        LOG_INFO("Cursor","Custom game cursor recovery %s",enabled?"enabled":"disabled");
                     }
                 }
             } catch (const std::exception& error) { LOG_WARN("Companion","Status snapshot: %s",error.what()); }

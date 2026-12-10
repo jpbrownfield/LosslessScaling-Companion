@@ -160,7 +160,8 @@ class CompanionWebSocketServer:
         self.last_diagnostics_result: Optional[Dict] = None
         self._last_diagnostics_archive: Optional[Path] = None
         self.companion_updater = CompanionUpdateService(
-            self.release_manager, self.profile_manager.config_dir
+            self.release_manager, self.profile_manager.config_dir,
+            include_beta=lambda: self.config.include_beta_versions,
         )
         self.companion_update_status: Optional[Dict] = None
         self.companion_update_lock = asyncio.Lock()
@@ -592,6 +593,7 @@ class CompanionWebSocketServer:
                 "BROWSE_GENERAL_PATH",
                 "GET_RESHADE_PROFILES",
                 "SAVE_RESHADE_PROFILE",
+                "REFRESH_RESHADE_DEFAULT_PRESETS",
                 "IMPORT_RESHADE_PRESET",
                 "DELETE_RESHADE_PROFILE",
                 "RUN_DIAGNOSTICS",
@@ -990,6 +992,8 @@ class CompanionWebSocketServer:
                     str(msg.get("provider") or ""),
                     str(msg.get("operationId") or ""),
                 )
+                if msg.get("provider") == "reshade":
+                    await asyncio.to_thread(self.reshade_profiles.prepare_builtin_profiles)
                 await websocket.send(json.dumps({
                     "type": "GRAPHICS_RELEASE_STAGED", "package": result,
                 }))
@@ -1049,6 +1053,12 @@ class CompanionWebSocketServer:
                         and active.reshade.enabled and active.reshade.managed_profile_id == profile.id):
                     await asyncio.to_thread(self.automation.apply_saved_profile, active)
                 await websocket.send(json.dumps({"type": "RESHADE_PROFILE_SAVED", "profile": result}))
+                return
+
+            if msg_type == "REFRESH_RESHADE_DEFAULT_PRESETS":
+                await asyncio.to_thread(self.automation.capture_reshade_settings)
+                payload = await asyncio.to_thread(self.reshade_profiles.refresh_builtin_profiles)
+                await websocket.send(json.dumps({"type": "RESHADE_DEFAULT_PRESETS_REFRESHED", **payload}))
                 return
 
             if msg_type == "IMPORT_RESHADE_PRESET":
@@ -1130,6 +1140,7 @@ class CompanionWebSocketServer:
                 return
 
             if msg_type == "SAVE_CONTROL_SETTINGS":
+                cursor_recovery_changed = self._apply_cursor_recovery_preference(msg)
                 smart_auto_scale_enabled = bool(
                     msg.get("smartAutoScaleEnabled", msg.get("disableNativeAutoScale", True))
                 )
@@ -1175,6 +1186,8 @@ class CompanionWebSocketServer:
                 ).strip() or None
                 self.rtss_manager.configured_path = self.config.rtss_install_path
                 self.profile_manager.save_config()
+                if cursor_recovery_changed and self.process_watcher:
+                    await asyncio.to_thread(self.process_watcher.sync_cursor_recovery_setting)
                 await asyncio.to_thread(
                     self.automation.reconcile_window_management_setting
                 )
@@ -1191,6 +1204,9 @@ class CompanionWebSocketServer:
                 return
 
             if msg_type == "SAVE_GENERAL_SETTINGS":
+                requested_cursor_recovery = msg.get("restoreGameCursorOnFocus", self.config.restore_game_cursor_on_focus)
+                if type(requested_cursor_recovery) is not bool:
+                    raise ValueError("Cursor recovery must be a checkbox value")
                 overlay_hotkeys = validate_overlay_hotkeys(msg.get("overlayHotkeys", self.config.overlay_hotkeys))
                 reshade_binding = parse_shortcut(msg.get("reshadeOverlayHotkey", self.config.reshade_overlay_hotkey))
                 if reshade_binding and any(parse_shortcut(binding) and parse_shortcut(binding)[:2] == reshade_binding[:2]
@@ -1198,7 +1214,8 @@ class CompanionWebSocketServer:
                     raise ValueError("Overlay shortcuts must differ from the ReShade menu hotkey")
                 notify_updates = msg.get("notifyOnUpdates", self.config.notify_on_updates)
                 automatic_updates = msg.get("automaticallyInstallUpdates", self.config.automatically_install_updates)
-                if type(notify_updates) is not bool or type(automatic_updates) is not bool:
+                include_beta = msg.get("includeBetaVersions", self.config.include_beta_versions)
+                if any(type(value) is not bool for value in (notify_updates, automatic_updates, include_beta)):
                     raise ValueError("Update preferences must be checkboxes")
                 run_at_startup = bool(msg.get("runAtStartup", False))
                 previous_addon_manager_enabled = self.config.addon_manager_enabled
@@ -1382,6 +1399,9 @@ class CompanionWebSocketServer:
                 self.config.run_at_startup = run_at_startup
                 self.config.notify_on_updates = notify_updates
                 self.config.automatically_install_updates = automatic_updates
+                if self.config.include_beta_versions != include_beta:
+                    self.companion_update_status = None
+                self.config.include_beta_versions = include_beta
                 self._next_update_check = 0.0
                 self.config.addon_manager_enabled = requested_addon_manager_enabled
                 self.config.sunshine_match_encoder_gpu = match_encoder_gpu
@@ -1408,6 +1428,7 @@ class CompanionWebSocketServer:
                     msg.get("minimizeOtherWindowsOnScale", False)
                 )
                 self.config.overlay_hotkeys = overlay_hotkeys
+                cursor_recovery_changed = self._apply_cursor_recovery_preference(msg)
                 self.config.overlay_indicator_enabled = bool(
                     msg.get("overlayIndicatorEnabled", self.config.overlay_indicator_enabled)
                 )
@@ -1424,6 +1445,8 @@ class CompanionWebSocketServer:
                 self.config.rtss_default_gpu_target_percent = requested_gpu_target
                 self.rtss_manager.configured_path = self.config.rtss_install_path
                 self.profile_manager.save_config()
+                if cursor_recovery_changed and self.process_watcher:
+                    await asyncio.to_thread(self.process_watcher.sync_cursor_recovery_setting)
                 self.automation.overlay_indicator.tick()
                 await asyncio.to_thread(self.automation.gloam_integration.poll)
                 if gpu_settings_changed:
@@ -1485,6 +1508,8 @@ class CompanionWebSocketServer:
                     str(msg.get("operationId") or ""),
                     channel=str(msg.get("channel") or "stable"),
                 )
+                if msg.get("provider") == "reshade":
+                    await asyncio.to_thread(self.reshade_profiles.prepare_builtin_profiles)
                 await websocket.send(json.dumps({"type": "GRAPHICS_RELEASE_STAGED", "package": result}))
                 return
 
@@ -1527,6 +1552,8 @@ class CompanionWebSocketServer:
                     str(msg.get("operationId") or ""),
                     channel="stable",
                 )
+                if provider == "reshade":
+                    await asyncio.to_thread(self.reshade_profiles.prepare_builtin_profiles)
                 if provider in {"sm86-sr", "amd-neural-render-runtime"}:
                     # Staging is installation-wide; opt-in and stopped deployment
                     # remain per profile. Never change an active profile here.
@@ -1609,7 +1636,7 @@ class CompanionWebSocketServer:
                 await websocket.send(json.dumps({
                     "type": "COMPANION_INSTALLER_STARTING", "version": version,
                 }))
-                launched = await self._launch_companion_installer(version, automatic=websocket is self._automatic_update_client)
+                launched = await self._launch_companion_installer(version)
                 await websocket.send(json.dumps(launched))
                 return
 
@@ -1881,6 +1908,10 @@ class CompanionWebSocketServer:
                         and not self.automation.gpu_router.detect().get("hasNvidia")
                     ):
                         raise ValueError("NVIDIA Smooth Motion requires a detected NVIDIA GPU")
+                    reshade_enabled = prof.graphics.reshade.enabled or bool(prof.reshade and prof.reshade.enabled)
+                    reshade_was_enabled = previous and (previous.graphics.reshade.enabled or bool(previous.reshade and previous.reshade.enabled))
+                    if reshade_enabled and not reshade_was_enabled:
+                        await asyncio.to_thread(self.reshade_profiles.prepare_builtin_profiles)
                     if prof.reshade and prof.reshade.enabled and prof.reshade.managed_profile_id:
                         if not any(
                             item.id == prof.reshade.managed_profile_id
@@ -2575,12 +2606,14 @@ class CompanionWebSocketServer:
                 logger.exception("Automatic update failed")
             await asyncio.sleep(30)
 
-    async def _launch_companion_installer(self, version: str, *, automatic: bool = False) -> Dict:
+    async def _launch_companion_installer(self, version: str) -> Dict:
         if self.component_operation_status:
             self.component_operation_status.update(phase='installing', receivedBytes=0, totalBytes=0)
             await self._broadcast_component_operation()
-        kwargs = {"automatic": True} if automatic else {}
-        result = await self._run_background_thread(self.companion_updater.launch_installer, version, **kwargs)
+        # Every in-app entry point shares the silent update/relaunch flow.
+        result = await self._run_background_thread(
+            self.companion_updater.launch_installer, version, automatic=True,
+        )
         self._update_handoff = True
         # The WebView2 helper may disconnect as soon as setup starts. Once the
         # installer owns the handoff, shutdown must not depend on a socket send.
@@ -3129,6 +3162,14 @@ class CompanionWebSocketServer:
             "deploymentRecovery": recovery,
         }}
 
+    def _apply_cursor_recovery_preference(self, message: Dict) -> bool:
+        previous = self.config.restore_game_cursor_on_focus
+        enabled = message.get("restoreGameCursorOnFocus", previous)
+        if type(enabled) is not bool:
+            raise ValueError("Cursor recovery must be a checkbox value")
+        self.config.restore_game_cursor_on_focus = enabled
+        return enabled != previous
+
     def _control_settings_payload(self) -> Dict:
         selected_process_lasso_log = ProcessLassoLogTailer.resolve_path(
             self.config.process_lasso_log_path
@@ -3146,10 +3187,12 @@ class CompanionWebSocketServer:
             "smartAutoScaleEnabled": self.config.disable_native_auto_scale,
             "notifyOnUpdates": self.config.notify_on_updates,
             "automaticallyInstallUpdates": self.config.automatically_install_updates,
+            "includeBetaVersions": self.config.include_beta_versions,
             "snapNearFullscreenWindowsToMonitor": (
                 self.config.snap_near_fullscreen_windows_to_monitor
             ),
             "minimizeOtherWindowsOnScale": self.config.minimize_other_windows_on_scale,
+            "restoreGameCursorOnFocus": self.config.restore_game_cursor_on_focus,
         "overlayIndicatorEnabled": self.config.overlay_indicator_enabled,
         "overlayHotkeys": dict(self.config.overlay_hotkeys),
             "processLassoPerformanceModeScaling": self.config.process_lasso_performance_mode_scaling,

@@ -21,7 +21,7 @@ from .ls_settings import LosslessSettingsXml
 from .proxy_menu import AddonManagerMenuController
 from .startup_guard import launch_hidden
 from .external_process import external_dll_search
-from .cursor_recovery import CursorRecovery
+from .cursor_recovery import CursorRecovery, CursorRecoveryEvents
 
 logger = logging.getLogger("LSCompanion.ProcessWatcher")
 
@@ -64,10 +64,16 @@ class ProcessWatcher:
         self._last_foreground_hwnd: Optional[int] = None
         self._recent_unscaled_foreground: Optional[Tuple[float, ProcessInfo]] = None
         self._cursor_recovery = CursorRecovery()
+        self._cursor_events = CursorRecoveryEvents(
+            state, lambda: bool(
+                getattr(self.profile_manager.config, "restore_game_cursor_on_focus", True)
+                and not getattr(self.profile_manager, "repair_session", False)
+                and not getattr(self.state, "gpu_mapping_in_progress", False)))
         self.on_profile_changed = on_profile_changed
         self.on_scaling_target_closed = on_scaling_target_closed
         self.on_lossless_scaling_started = on_lossless_scaling_started
         self.lossless_launch_generation = 0
+        self._lossless_lifecycle_lock = threading.RLock()
         self.lossless_settings = lossless_settings
         self.proxy_menu = proxy_menu or AddonManagerMenuController(state)
 
@@ -423,12 +429,15 @@ class ProcessWatcher:
             self.state.lossless_scaling_running = False
             return False
         configured_key = str(configured_path).casefold()
-        for p in psutil.process_iter(['name', 'exe']):
+        for p in psutil.process_iter():
             try:
-                process_path = p.info.get('exe')
+                # process_iter reuses Process objects across threads. Other
+                # enumerators can replace .info with a different set of attrs.
+                info = p.as_dict(attrs=['name', 'exe'])
+                process_path = info.get('exe')
                 if (
-                    p.info['name']
-                    and p.info['name'].casefold() == 'losslessscaling.exe'
+                    info.get('name')
+                    and info['name'].casefold() == 'losslessscaling.exe'
                     and process_path
                     and str(Path(process_path).resolve()).casefold() == configured_key
                 ):
@@ -439,8 +448,39 @@ class ProcessWatcher:
         self.state.lossless_scaling_running = False
         return False
 
+    def lossless_scaling_instance(self):
+        """Exact PID and birth time, including externally replaced instances."""
+        from .adapter_report import configured_process
+        return configured_process(self.profile_manager.config.lossless_scaling_exe_path)
+
+    def scaling_output_present(self) -> bool:
+        from .ls_inspector import LosslessScalingInspector
+        return LosslessScalingInspector.detect_lossless_scaling_overlay_window(
+            self.profile_manager.config.lossless_scaling_exe_path)[0]
+
+    def scaling_output_display(self) -> Optional[str]:
+        """Observe the presentation window, independently of the source window."""
+        from .ls_inspector import LosslessScalingInspector
+        from .gpu_router import GpuRouter
+
+        present, hwnd = LosslessScalingInspector.detect_lossless_scaling_overlay_window(
+            self.profile_manager.config.lossless_scaling_exe_path)
+        return GpuRouter._window_display_device(hwnd) if present and hwnd else None
+
+    @staticmethod
+    def window_identity_valid(pid: int, hwnd: int) -> bool:
+        owner = wintypes.DWORD()
+        if not hwnd or not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd):
+            return False
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        return owner.value == pid
+
     def stop_lossless_scaling(self, timeout: float = 5.0) -> bool:
         """Stop the configured Lossless Scaling process before changing its DLL set."""
+        with self._lossless_lifecycle_lock:
+            return self._stop_lossless_scaling(timeout)
+
+    def _stop_lossless_scaling(self, timeout: float) -> bool:
         configured = self.profile_manager.config.lossless_scaling_exe_path
         if configured:
             from .managed_runtime import assert_managed_executable
@@ -450,13 +490,14 @@ class ProcessWatcher:
         except OSError:
             configured_key = ""
         processes = []
-        for process in psutil.process_iter(["name", "exe"]):
+        for process in psutil.process_iter():
             try:
-                process_path = process.info.get("exe")
+                info = process.as_dict(attrs=["name", "exe"])
+                process_path = info.get("exe")
                 if (
                     configured_key
-                    and process.info["name"]
-                    and process.info["name"].casefold() == "losslessscaling.exe"
+                    and info.get("name")
+                    and info["name"].casefold() == "losslessscaling.exe"
                     and process_path
                     and str(Path(process_path).resolve()).casefold() == configured_key
                 ):
@@ -508,6 +549,10 @@ class ProcessWatcher:
 
     def launch_lossless_scaling(self, *, force: bool = False) -> bool:
         """Launch Lossless Scaling hidden, optionally ignoring the auto-launch preference."""
+        with self._lossless_lifecycle_lock:
+            return self._launch_lossless_scaling(force=force)
+
+    def _launch_lossless_scaling(self, *, force: bool) -> bool:
         if self.check_is_lossless_scaling_running():
             return True
 
@@ -720,10 +765,31 @@ class ProcessWatcher:
         """Launches Lossless Scaling if auto-launch is configured and it's not running."""
         return self.launch_lossless_scaling()
 
+    def sync_cursor_recovery_setting(self) -> None:
+        from .addon_host import set_cursor_recovery
+        try:
+            set_cursor_recovery(self.profile_manager.config.lossless_scaling_exe_path,
+                                self.profile_manager.config.restore_game_cursor_on_focus)
+        except (OSError, ValueError) as error:
+            logger.warning("Cursor recovery preference saved; apply to the next updated LS session: %s", error)
+        self._cursor_events.wake()
+
+    def start_cursor_recovery(self) -> None:
+        self._cursor_events.start()
+
+    def stop_cursor_recovery(self) -> None:
+        self._cursor_events.stop()
+
     def check_foreground_and_update(self) -> Optional[ProcessInfo]:
         """Polls the foreground window, updates state, and detects profile switches."""
         info = self.get_foreground_window_info()
-        self._cursor_recovery.update(self.state, info.pid if info else 0, info.hwnd if info else 0)
+        if self._cursor_events.active:
+            # Sync settings/session changes; foreground events and retry timing
+            # belong to the observer thread, not this one-second monitor.
+            self._cursor_events.wake()
+        else:
+            self._cursor_recovery.update(self.state, info.pid if info else 0, info.hwnd if info else 0,
+                                         enabled=getattr(self.profile_manager.config, "restore_game_cursor_on_focus", True))
         if not info:
             return None
 

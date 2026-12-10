@@ -121,12 +121,13 @@ class ProcessLassoLogTailer:
     @classmethod
     def runtime_paths(cls) -> Iterable[Path]:
         """Read the effective /LogFolder override from running Process Lasso components."""
-        for process in psutil.process_iter(["name", "cmdline", "exe"]):
+        for process in psutil.process_iter():
             try:
-                name = (process.info.get("name") or "").casefold()
+                name = process.name().casefold()
                 if name not in {"processlasso.exe", "processgovernor.exe"}:
                     continue
-                arguments = process.info.get("cmdline") or []
+                info = process.as_dict(attrs=["cmdline", "exe"])
+                arguments = info.get("cmdline") or []
                 explicit_folder = next(
                     (
                         argument.split("=", 1)[1].strip('"')
@@ -141,10 +142,10 @@ class ProcessLassoLogTailer:
                 match = _LOG_FOLDER_ARGUMENT_RE.search(command_line)
                 if match and not explicit_folder:
                     yield from cls._paths_for_log_location(match.group(1) or match.group(2))
-                executable = process.info.get("exe")
+                executable = info.get("exe")
                 if executable:
                     yield from cls._paths_for_log_location(str(Path(executable).parent))
-            except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
+            except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess, OSError):
                 continue
 
     @classmethod

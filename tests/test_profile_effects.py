@@ -726,13 +726,14 @@ class ProfileEffectsTests(unittest.TestCase):
 
     @patch("companion.services.automation.time.sleep")
     @patch("companion.services.automation.InputSimulator.trigger_hotkey", return_value=True)
-    def test_auto_scale_does_not_resend_an_ambiguous_toggle(
+    def test_auto_scale_does_not_retry_when_the_old_host_cannot_stop(
         self, trigger_hotkey, sleep
     ):
         with tempfile.TemporaryDirectory() as directory:
             manager = ProfileManager(Path(directory) / "config")
             state = AppState()
             watcher = Mock()
+            watcher.stop_lossless_scaling.return_value = False
             watcher.focus_window_identity.return_value = True
             watcher.maintain_scaling_target_foreground.return_value = True
             watcher.target_is_foreground.return_value = True
@@ -789,7 +790,7 @@ class ProfileEffectsTests(unittest.TestCase):
 
         trigger_hotkey.assert_called_once()
         sleep.assert_not_called()
-        watcher.invalidate_foreground_cache.assert_not_called()
+        watcher.invalidate_foreground_cache.assert_called_once()
         self.assertFalse(state.is_scaling_active)
 
     @patch("companion.services.automation.time.sleep")

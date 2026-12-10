@@ -381,6 +381,7 @@ class AppConfig(BaseModel):
     update_check_interval_hours: int = Field(default=24, ge=1, le=720)
     notify_on_updates: bool = True
     automatically_install_updates: bool = False
+    include_beta_versions: bool = False
     default_profile_auto_scale: bool = True
     run_at_startup: bool = False
     preferred_scaling_gpu_device_id: Optional[str] = None
@@ -417,6 +418,7 @@ class AppConfig(BaseModel):
     default_addon_config: Dict[str, Any] = Field(default_factory=dict)
     snap_near_fullscreen_windows_to_monitor: bool = True
     minimize_other_windows_on_scale: bool = False
+    restore_game_cursor_on_focus: bool = True
     overlay_indicator_enabled: bool = True
     overlay_hotkeys: Dict[str, str] = Field(default_factory=lambda: {
         "overlay_toggle": "ctrl+home",

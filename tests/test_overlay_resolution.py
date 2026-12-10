@@ -13,6 +13,7 @@ class OverlayResolutionTests(unittest.TestCase):
         presenter = overlay.Win32OverlayPresenter()
         presenter._user32 = Mock()
         presenter._gdi32 = Mock()
+        presenter._user32.DrawTextW.return_value = 20
         presenter._toast_hwnds = [10, 11]
         presenter._header_hwnd, presenter._hint_hwnd, presenter._graph_hwnd = 12, 13, 14
 

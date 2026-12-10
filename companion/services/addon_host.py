@@ -10,7 +10,7 @@ import logging
 import struct
 import time
 
-MANAGED_HOST_VERSION = "build-7-lsc.9"
+MANAGED_HOST_VERSION = "build-7-lsc.18"
 MANAGED_HOST_ARCHIVE = "LSAddonManager-Companion.zip"
 MAX_STATUS_BYTES = 262144
 logger = logging.getLogger("LSCompanion.AddonHost")
@@ -133,7 +133,7 @@ def _read_pipe(pid, timeout_ms=500, *, acknowledge=None):
             raise ValueError("Host telemetry exceeded its size limit")
         payload = json.loads(buffer.raw[:size])
         receipt = acknowledge(payload) if acknowledge is not None else b"1"
-        if receipt not in (b"1", b"E", b"D") and not (
+        if receipt not in (b"1", b"E", b"D", b"C", b"c") and not (
                 isinstance(receipt, bytes) and len(receipt) == 16 and receipt[:4] == b"E\0\0\0"):
             raise ValueError("Unsupported host receipt")
         transfer(kernel.WriteFile, ctypes.create_string_buffer(receipt), len(receipt))
@@ -164,6 +164,40 @@ def runtime_status(executable):
         return validate_status(payload, instance)
     except (OSError, ValueError, TypeError, RecursionError) as error:
         return {"available": False, "reason": str(error), "pid": instance[0]}
+
+
+def set_cursor_recovery(executable, enabled: bool, *, timeout=1.5):
+    """Apply the global cursor preference to the identified running host."""
+    from .adapter_report import configured_process
+    if type(enabled) is not bool:
+        raise ValueError("Cursor recovery state must be a boolean")
+    instance = configured_process(executable)
+    if not instance:
+        return {"available": False, "reason": "Lossless Scaling is not running"}
+
+    def acknowledge(payload):
+        status = validate_status(payload, instance)
+        if (status.get("cursor") or {}).get("controlProtocol") != 1:
+            raise ValueError("Restart LS with the updated Companion host to apply cursor recovery")
+        return b"C" if enabled else b"c"
+
+    _read_pipe(instance[0], acknowledge=acknowledge)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if configured_process(executable) != instance:
+            raise ValueError("Lossless Scaling restarted during the cursor recovery request")
+        try:
+            status = validate_status(_read_pipe(instance[0]), instance)
+        except OSError:
+            time.sleep(0.025)
+            continue
+        if configured_process(executable) != instance:
+            raise ValueError("Lossless Scaling restarted during the cursor recovery request")
+        if (status.get("cursor") or {}).get("recoveryEnabled") is enabled:
+            logger.info("Custom game cursor recovery confirmed: enabled=%s; host PID=%s", enabled, instance[0])
+            return status
+        time.sleep(0.025)
+    raise ValueError("The LS host did not confirm the cursor recovery setting")
 
 
 def set_passthrough(executable, enabled: bool, *, expected_pid=None, target_pid=None, target_hwnd=None, timeout=1.5):
