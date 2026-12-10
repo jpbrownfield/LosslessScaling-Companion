@@ -237,10 +237,10 @@ class BenchmarkPrelaunchTests(unittest.TestCase):
                     expected.append('preflight')
                 if stage == 'preflight_pass':
                     expected.append('long_capture')
-                self.assertEqual(events, expected)
+                report = json.loads(next((root/'reports').glob('*/result.json')).read_text())
+                self.assertEqual(events, expected, report.get('error'))
                 # Real profile writes and rollback preserve the user's existing keys.
                 self.assertEqual(profile_path.read_text(), original)
-                report = json.loads(next((root/'reports').glob('*/result.json')).read_text())
                 self.assertTrue(report['rtss_profile_restored'])
                 self.assertEqual(report['rtss_prelaunch']['stored_cap'], 240)
                 if stage == 'preflight_failure':

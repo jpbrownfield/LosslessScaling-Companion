@@ -181,17 +181,25 @@ json Snapshot(eam::AddonManager* manager, const std::string& startupError) {
         {"error",d.captureError},{"width",d.width},{"height",d.height},{"captures",d.captures},
         {"lastCaptureTick",d.lastCapture},{"configured",d.configured},{"dispatches",d.dispatches},
         {"lastDispatchTick",d.lastDispatch},{"settingsAppliedTick",d.settingsAt},
-        {"traceVersion",1},{"progress",d.trace.counts},{"shaderSamples",d.trace.shaders},
+        {"traceVersion",1},{"observationVersion",2},{"observationEnabled",RealFrameHook::CaptureObservationEnabled()},
+        {"progress",d.trace.counts},{"shaderSamples",d.trace.shaders},
         {"driver",d.driver},{"format",d.format},
         {"adapterLuid",d.adapterLuid},{"adapterSource",d.captureAdapterObserved?"capture_frame":"device_creation"},
         {"captureApi",d.capture},{"frameGeneration",d.fg},{"scaler",d.scaler},{"hdr",d.hdr}};
-    const auto pacing=PresentationPacingSnapshot();
-    result["presentationPacing"]={{"version",1},{"scope","LS successful Present calls; not displayed frames"},
+    const auto pacing=PresentationPacingSnapshot(cursor::CacheFocusEvents());
+    result["presentationPacing"]={{"version",2},{"controlProtocol",1},{"scope","LS successful Present calls; not displayed frames"},
         {"intervals",pacing.intervals},{"medianMs",pacing.medianMs},{"p95Ms",pacing.p95Ms},
         {"maximumMs",pacing.maximumMs},{"relativeStalls",pacing.relativeStalls},
         {"observedPresents",pacing.observedPresents},{"successfulPresents",pacing.successfulPresents},
         {"eligiblePresents",pacing.eligiblePresents},
-        {"presentP95Ms",pacing.presentP95Ms},{"measurementOnly",true}};
+        {"presentP95Ms",pacing.presentP95Ms},{"measurementOnly",false},
+        {"enabled",pacing.enabled},{"identityVerified",pacing.identityVerified},{"focused",pacing.focused},{"bindingError",pacing.bindingError},
+        {"sequence",pacing.sequence},{"generation",pacing.generation},{"context",pacing.context},{"monitor",pacing.monitor},{"refreshHz",pacing.refreshHz},
+        {"monitorWidth",pacing.monitorWidth},{"monitorHeight",pacing.monitorHeight},
+        {"startedMs",pacing.startedMs},{"endedMs",pacing.endedMs},{"ageMs",pacing.ageMs},
+        {"dropped",pacing.dropped},{"totalDropped",pacing.totalDropped},{"overflow",pacing.overflow},{"sourcePid",pacing.sourcePid},
+        {"sourceWindow",pacing.sourceWindow},{"outputWindow",pacing.outputWindow},
+        {"swapchain",pacing.chain},{"device",pacing.device},{"presentationLuid",pacing.presentationLuid}};
     const auto hdr=HdrProbeSnapshot();
     result["hdrProbe"]={{"enabled",hdr.enabled},{"ready",hdr.ready},{"scans",hdr.scans},
         {"sampledTick",hdr.sampledTick},{"presentTick",hdr.presentTick},{"pixels",hdr.pixels},
@@ -277,11 +285,12 @@ DWORD WINAPI Run(void* parameter) {
                         GetOverlappedResult(pipe,&write,&transferred,TRUE);
                     }
                     // DisconnectNamedPipe discards unread buffered data. Let the
-                    // client acknowledge delivery. E/D request passthrough on/off;
+                    // client acknowledge delivery. C/c set cursor recovery;
+                    // E/D request passthrough on/off;
                     // the native watcher owns the transition, without replaying a key.
                     // Protocol 2 uses a 16-byte E request with target PID/HWND.
                     ResetEvent(connection.hEvent);
-                    OVERLAPPED receipt{};receipt.hEvent=connection.hEvent;unsigned char ack[16]{};
+                    OVERLAPPED receipt{};receipt.hEvent=connection.hEvent;unsigned char ack[32]{};
                     bool received=ReadFile(pipe,ack,sizeof(ack),&transferred,&receipt)!=FALSE;
                     if (!received && GetLastError()==ERROR_IO_PENDING) {
                         if (WaitForSingleObject(receipt.hEvent,500)!=WAIT_OBJECT_0) CancelIoEx(pipe,&receipt);
@@ -294,6 +303,12 @@ DWORD WINAPI Run(void* parameter) {
                         memcpy(&targetPid,ack+4,4);memcpy(&targetHwnd,ack+8,8);
                         eam::features::reshade::RequestCompanionPassthrough(true,targetPid,targetHwnd);
                     }
+                    else if(received && transferred==32 && ack[0]=='B' && !ack[1] && !ack[2] && !ack[3]) {
+                        DWORD pid=0;uint64_t source=0,output=0,context=0;
+                        memcpy(&pid,ack+4,4);memcpy(&source,ack+8,8);memcpy(&output,ack+16,8);memcpy(&context,ack+24,8);
+                        BindPresentation(pid,source,output,context);
+                    }
+                    else if(received && transferred==1 && (ack[0]=='P'||ack[0]=='p'))EnablePresentationMonitoring(ack[0]=='P');
                     else if (received && transferred==1 && (ack[0]=='C' || ack[0]=='c')) {
                         const bool enabled=ack[0]=='C';
                         cursor::SetCacheRecoveryEnabled(enabled);

@@ -102,6 +102,22 @@ def patch_capture_diagnostics(capture: Path):
                  '    if(!executed){captureTrace.Count(CaptureStep::CaptureSkipped);return;}')
 
 
+def patch_capture_observer(capture: Path):
+    header = capture.with_suffix(".h")
+    replace_once(header, 'void SettingsChanging();',
+                 'void SettingsChanging();\nvoid EnableCaptureObservation(bool);\nbool CaptureObservationEnabled();\n'
+                 '#ifdef LSC_CAPTURE_OBSERVER_TEST\nvoid VerifyCaptureFixture();\n#endif')
+    text = capture.read_text(encoding="utf-8")
+    begin = text.index('void Before(eam::HostImpl*')
+    end = text.index('void Shutdown()', begin)
+    replace_once(capture, text[begin:end], '#include "capture_observer.inc"\n')
+    replace_once(capture, '    ++captures; lastCapture=GetTickCount64();', '')
+    replace_once(capture, '    std::lock_guard<std::mutex> lock(diagnosticMutex);diagnostic.adapter=name;diagnostic.driver=driver;',
+                 '    std::lock_guard<std::mutex> lock(diagnosticMutex);\n'
+                 '    if(!fromCapture&&diagnostic.captureAdapterObserved)return;\n'
+                 '    diagnostic.adapter=name;diagnostic.driver=driver;')
+
+
 def patch_passthrough(manager: Path):
     source = manager / "src/features/reshade_passthrough.cpp"
     header = manager / "src/features/reshade_passthrough.h"
@@ -168,6 +184,22 @@ def patch_passthrough(manager: Path):
     replace_once(manager / "src/features/reshade_windows.cpp",
                  'exStyle & ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED)',
                  'exStyle & ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)')
+    # Opening/resuming overlay input must leave the game in the foreground.
+    # A deliberate click can still activate ReShade for keyboard/text input.
+    windows = manager / "src/features/reshade_windows.cpp"
+    text = windows.read_text(encoding="utf-8")
+    start = text.index('void BringForward(HWND hwnd) {')
+    end = text.index('\n} // namespace', start)
+    text = text[:start] + (
+        'void BringForward(HWND hwnd) {\n'
+        '    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,\n'
+        '                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);\n'
+        '}\n'
+    ) + text[end:]
+    windows.write_text(text, encoding="utf-8")
+    replace_once(windows,
+                 'SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOZORDER);',
+                 'SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOZORDER);')
     # GWL_EXSTYLE alone does not undo HWND_TOPMOST. Restore Z order explicitly,
     # and never activate a window while yielding focus to another application.
     replace_once(manager / "src/features/reshade_windows.cpp",
@@ -187,6 +219,22 @@ def patch_passthrough(manager: Path):
 def prepare(source: Path):
     overlay = Path(__file__).resolve().parent
     manager = source / "manager"
+    capture = source / "manager/src/core/real_frame_hook.cpp"
+    replace_once(capture, '    while(host->RealFrameRequired())Sleep(25);\n', '')
+    replace_once(capture, '        if(!host->RealFrameRequired())return;\n        Sleep(25);',
+                 '        return; // Unsupported NR must not block ordinary LS compute work.')
+    replace_once(capture, '        PauseUnsupported(host,EamFrameSupport::UnrecognizedShader,"No bytecode identity on the LS compute shader; restart LS and check hook installation");',
+                 '        // ReShade and other unrelated compute passes may have no LS identity.\n'
+                 '        // Skip them; only a positively identified capture belongs to NR.')
+    dispatch = manager / "src/core/d3d11_hook.cpp"
+    replace_once(dispatch, '#include "d3d11_hook.h"',
+                 '#include "d3d11_hook.h"\n#include "context_identity.h"')
+    replace_once(dispatch, '    if (!IsLossless(context)) g_lsContexts[g_nextContext.fetch_add(1) % kContexts].store(context, std::memory_order_release);',
+                 '    // Resolve proxy identity once at device creation, never on the render path.\n'
+                 '    const auto nativeContext=lsc::NativeDispatchContext(context);\n'
+                 '    if (!nativeContext) { RealFrameHook::HookFailed("Cannot identify LS immediate context"); return; }\n'
+                 '    if (!IsLossless(nativeContext.Get())) g_lsContexts[g_nextContext.fetch_add(1) % kContexts].store(nativeContext.Get(), std::memory_order_release);\n'
+                 '    if (nativeContext.Get()!=context) LOG_INFO("D3D11Hook", "Tracking native context %p behind proxy %p", nativeContext.Get(), context);')
     patch_passthrough(manager)
     # ReShade also detours the system D3D11 entry points. Its D3D11 hook skips
     # WARP devices, so keep the small manager UI on software rendering. LS and
@@ -266,6 +314,7 @@ def prepare(source: Path):
                      'void RenderUpdateSettings(updates::Checker& checker) {\n'
                      f'    if ({managed}) {{ ImGui::TextDisabled("Updates are provided by Lossless Scaling Companion."); return; }}')
     patch_capture_diagnostics(capture)
+    patch_capture_observer(capture)
     status_text = manager / "src/gui/window/status_text.cpp"
     replace_once(status_text,
                  '    std::string text="LS GPU: "+(d.adapter.empty()?std::string("not observed yet"):d.adapter);',
@@ -316,7 +365,7 @@ def prepare(source: Path):
     replace_once(dispatch, '#include "d3d11_hook.h"', '#include "d3d11_hook.h"\n#include "hdr_probe.h"')
     replace_once(dispatch, 'if (t_dispatching || !ctx || !IsLossless(ctx))',
                  'if (lsc::IsHdrProbeDispatch() || t_dispatching || !ctx || !IsLossless(ctx))')
-    for name in ("companion_bridge.h", "companion_bridge.cpp", "component_loader.h", "component_loader.cpp", "hdr_probe.h", "hdr_probe.cpp", "pacing_probe.h", "pacing_probe_test.cpp", "cursor_guard.h", "cursor_guard.cpp", "cursor_cache.h", "cursor_cache.cpp", "cursor_cache_contract.h", "cursor_test.cpp", "capture_trace.h", "capture_trace_test.cpp", "companion_real_frame.inc", "headless_smoke.cpp", "fake_engine.cpp", "routing_fixture.cpp", "routing_test.cpp", "panel_test.cpp"):
+    for name in ("companion_bridge.h", "companion_bridge.cpp", "component_loader.h", "component_loader.cpp", "context_identity.h", "hdr_probe.h", "hdr_probe.cpp", "pacing_probe.h", "pacing_probe_test.cpp", "presentation_binding_test.inc", "cursor_guard.h", "cursor_guard.cpp", "cursor_cache.h", "cursor_cache.cpp", "cursor_cache_contract.h", "cursor_test.cpp", "capture_trace.h", "capture_trace_test.cpp", "capture_observer.inc", "capture_observer_test.inc", "companion_real_frame.inc", "headless_smoke.cpp", "fake_engine.cpp", "routing_fixture.cpp", "routing_test.cpp", "panel_test.cpp"):
         shutil.copy2(overlay / name, manager / "src/core" / name)
     with (manager / "CMakeLists.txt").open("a", encoding="utf-8") as output:
         output.write('\n# Companion overlay: rendering sources and SDK are unchanged.\n'
@@ -349,6 +398,7 @@ def prepare(source: Path):
                      'get_target_property(routing_includes eam_coretest INCLUDE_DIRECTORIES)\n'
                      'target_include_directories(lsc_routing_test PRIVATE ${routing_includes})\n'
                      'target_compile_definitions(lsc_routing_test PRIVATE LSC_HOST_VERSION="${LSC_HOST_VERSION}")\n'
+                      'target_compile_definitions(lsc_routing_test PRIVATE LSC_CAPTURE_OBSERVER_TEST)\n'
                      'target_compile_options(lsc_routing_test PRIVATE /MP4 /FS)\n'
                      'target_link_libraries(lsc_routing_test d3d11 dxgi d3dcompiler bcrypt minhook)\n'
                      'foreach(vendor DLSSNR02 LSC_AMDNR)\n'
