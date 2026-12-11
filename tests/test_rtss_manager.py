@@ -1,6 +1,8 @@
 import tempfile
 import unittest
+import ctypes
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from companion.core.models import Profile, RtssLimiterConfig
 from companion.services.rtss_manager import RtssProfileManager
@@ -79,6 +81,73 @@ class RtssProfileManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "replaced externally"):
             self.manager.remove_profile(profile)
         self.assertEqual(path.read_text(encoding="utf-8"), replacement)
+
+    def test_benchmark_detection_is_high_and_only_changes_the_named_profile(self):
+        profile = self.profile()
+        path = self.root / 'Profiles' / 'Game.exe.cfg'
+        global_path = self.root / 'Profiles' / 'Global'
+        original = b'[Hooking]\r\nEnableHooking=0\r\n; original bytes\r\n'
+        path.write_bytes(original)
+        global_path.write_bytes(original)
+        api = Mock()
+        value = [0]
+
+        def set_property(name, pointer, size):
+            self.assertEqual(name, b'AppDetectionLevel')
+            self.assertEqual(size, 4)
+            value[0] = ctypes.cast(pointer, ctypes.POINTER(ctypes.c_uint32)).contents.value
+            return True
+
+        def get_property(name, pointer, size):
+            self.assertEqual(name, b'AppDetectionLevel')
+            ctypes.cast(pointer, ctypes.POINTER(ctypes.c_uint32)).contents.value = value[0]
+            return True
+
+        def save(name):
+            self.assertEqual(name, b'Game.exe')
+            path.write_text('; fixture saved detection profile\n')
+
+        api.SetProfileProperty.side_effect = set_property
+        api.GetProfileProperty.side_effect = get_property
+        api.SaveProfile.side_effect = save
+        with patch('companion.services.rtss_manager.ctypes.CDLL', return_value=api), \
+                patch.object(self.manager, '_notify_rtss'):
+            with self.manager.temporary_detection_level(profile) as evidence:
+                self.assertEqual(evidence, {'process': 'Game.exe', 'level': 3})
+                self.assertEqual(value[0], 3)
+                self.assertNotEqual(path.read_bytes(), original)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(global_path.read_bytes(), original)
+            self.assertEqual([call.args for call in api.LoadProfile.call_args_list],
+                             [(b'Game.exe',), (b'Game.exe',)])
+
+    def test_temporary_detection_restores_existing_or_missing_profile_on_failure(self):
+        path = self.root / 'Profiles' / 'Game.exe.cfg'
+        for original in (None, b'[Framerate]\r\nLimit=72\r\n'):
+            for stage in ('setup', 'benchmark'):
+                with self.subTest(original=original, stage=stage):
+                    path.unlink(missing_ok=True)
+                    if original is not None:
+                        path.write_bytes(original)
+
+                    def set_detection(*_):
+                        path.write_text('; fixture detection override\n')
+                        if stage == 'setup':
+                            raise RuntimeError('setup failed')
+
+                    with patch.object(self.manager, '_set_detection_level', side_effect=set_detection), \
+                            patch.object(self.manager, '_notify_rtss'):
+                        with self.assertRaises(RuntimeError):
+                            with self.manager.temporary_detection_level(self.profile()):
+                                raise RuntimeError('benchmark failed')
+                    self.assertEqual(path.read_bytes() if path.exists() else None, original)
+
+    def test_detection_readback_must_verify(self):
+        api = Mock()
+        # A successful API call that still reads None/0 must fail verification.
+        with patch('companion.services.rtss_manager.ctypes.CDLL', return_value=api):
+            with self.assertRaisesRegex(RuntimeError, 'did not verify'):
+                self.manager._set_detection_level(self.root, 'Game.exe', 3)
 
 
 if __name__ == "__main__":

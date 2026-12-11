@@ -361,6 +361,9 @@ so the controlled test owns scaling. The dashboard test uses the Default
 profile's existing Lossless Scaling, add-on, and RTSS limiter settings. For a
 dynamic default it freezes the current learned limit, or the configured maximum
 when no learned limit exists; it never calibrates or saves a different limit.
+RTSS benchmark runs set High application detection only for the workload's
+executable before launch and restore its prior profile afterward. The global
+RTSS detection setting is unchanged.
 Raw CSV and a JSON summary are written under
 `%LOCALAPPDATA%\LosslessScalingHelper\benchmarks` in a packaged release or
 `diagnostics/performance-benchmark` in a source checkout.

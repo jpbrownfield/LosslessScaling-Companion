@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 from ctypes import wintypes
+from contextlib import ExitStack
 import json
 import os
 import subprocess
@@ -396,6 +397,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
     limiter: Optional[DynamicLimiterController] = None
     limiter_profile: Optional[Profile] = None
     rtss: Optional[RtssProfileManager] = None
+    rtss_overrides = ExitStack()
     scaling_may_have_started = False
     report = {
         "schema_version": 1,
@@ -453,11 +455,37 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             limiter_manager.config.rtss_frame_limiting_enabled = True
             limiter_manager.config.rtss_install_path = args.rtss_path or manager.config.rtss_install_path
             limiter_manager.save_config()
+            report["rtss_detection"] = rtss_overrides.enter_context(
+                rtss.temporary_detection_level(limiter_profile, level=3))
             rtss.apply_profile(limiter_profile, framerate_limit=args.maximum_fps)
             stored_cap = rtss.read_limit(limiter_profile)
             report["rtss_prelaunch"] = {"requested_cap": args.maximum_fps, "stored_cap": stored_cap}
             if stored_cap != args.maximum_fps:
                 raise RuntimeError("RTSS did not confirm the requested cap before workload launch")
+
+        default_limiter = default_profile_limiter_settings(
+            default_profile,
+            globally_enabled=manager.config.rtss_frame_limiting_enabled,
+            global_mode=manager.config.rtss_default_limit_mode,
+        ) if args.use_default_profile and default_profile else None
+        if default_limiter and default_profile:
+            limiter_profile = default_profile.model_copy(deep=True)
+            limiter_profile.id = f"benchmark-{uuid.uuid4().hex}"
+            limiter_profile.target_process = benchmark_exe.name
+            limiter_profile.target_executable_path = str(benchmark_exe)
+            rtss = RtssProfileManager(args.rtss_path or manager.config.rtss_install_path)
+            report["rtss_detection"] = rtss_overrides.enter_context(
+                rtss.temporary_detection_level(limiter_profile, level=3))
+            rtss.apply_profile(
+                limiter_profile,
+                configured_path=args.rtss_path or manager.config.rtss_install_path,
+                framerate_limit=default_limiter["configured_limit"],
+            )
+            report["default_profile_rtss"] = {
+                "enabled": True,
+                **default_limiter,
+                "settings_adjusted": False,
+            }
 
         workload_command = [str(benchmark_exe)]
         if bundled_workload:
@@ -535,28 +563,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
         report["latency_output_hwnd"] = output_hwnd
         process_ids = [workload.pid, *([lossless_pid] if lossless_pid else [])]
 
-        default_limiter = default_profile_limiter_settings(
-            default_profile,
-            globally_enabled=manager.config.rtss_frame_limiting_enabled,
-            global_mode=manager.config.rtss_default_limit_mode,
-        ) if args.use_default_profile and default_profile else None
-        if default_limiter and default_profile:
-            limiter_profile = default_profile.model_copy(deep=True)
-            limiter_profile.id = f"benchmark-{uuid.uuid4().hex}"
-            limiter_profile.target_process = benchmark_exe.name
-            limiter_profile.target_executable_path = str(benchmark_exe)
-            rtss = RtssProfileManager(args.rtss_path or manager.config.rtss_install_path)
-            rtss.apply_profile(
-                limiter_profile,
-                configured_path=args.rtss_path or manager.config.rtss_install_path,
-                framerate_limit=default_limiter["configured_limit"],
-            )
-            report["default_profile_rtss"] = {
-                "enabled": True,
-                **default_limiter,
-                "settings_adjusted": False,
-            }
-        elif args.dynamic_limiter:
+        if not default_limiter and args.dynamic_limiter:
             limiter_state = AppState()
             limiter_state.is_scaling_active = True
             limiter_state.current_active_profile = limiter_profile
@@ -566,7 +573,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             }
             limiter = DynamicLimiterController(limiter_manager, limiter_state, rtss)
             limiter._lossless_pid = lossless_pid
-        else:
+        elif not default_limiter:
             report["default_profile_rtss"] = {
                 "enabled": False,
                 "settings_adjusted": False,
@@ -757,6 +764,14 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                 workload.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 workload.kill()
+        try:
+            rtss_overrides.close()
+            if "rtss_detection" in report:
+                report["rtss_detection_restored"] = True
+        except Exception as error:
+            report["rtss_detection_restored"] = False
+            report["rtss_detection_restore_error"] = str(error)
+            exit_code = max(exit_code, 3)
         report["finished_at"] = datetime.now(timezone.utc).isoformat()
         report["exit_code"] = exit_code
         _write_json(run_dir / "result.json", report)

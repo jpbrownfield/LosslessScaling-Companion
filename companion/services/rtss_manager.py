@@ -6,6 +6,8 @@ import ctypes
 import logging
 import os
 import re
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -23,6 +25,7 @@ LIMIT_METHOD_VALUES = {
     "back_edge_sync": 2,
 }
 MANAGED_KEYS = ("Limit", "LimitDenominator", "SyncLimiter")
+_PROFILE_API_LOCK = threading.RLock()
 
 
 class RtssProfileManager:
@@ -30,6 +33,59 @@ class RtssProfileManager:
 
     def __init__(self, configured_path: Optional[str] = None):
         self.configured_path = configured_path
+
+    @contextmanager
+    def temporary_detection_level(self, profile: Profile, *, level: int = 3):
+        """Override one benchmark executable, preserving its exact prior profile."""
+        if isinstance(level, bool) or level not in range(4):
+            raise ValueError("RTSS application detection level must be between 0 and 3")
+        process_name = self._target_process(profile)
+        root = self.detect_install()
+        if root is None:
+            raise RuntimeError("RTSS installation could not be detected")
+        path = self._profiles_dir(root) / f"{process_name}.cfg"
+        original = path.read_bytes() if path.exists() else None
+        try:
+            self._set_detection_level(root, process_name, level)
+            yield {"process": process_name, "level": level}
+        finally:
+            if original is None:
+                path.unlink(missing_ok=True)
+            else:
+                temporary = path.with_suffix(path.suffix + ".tmp")
+                temporary.write_bytes(original)
+                os.replace(temporary, path)
+            self._notify_rtss(root)
+
+    @staticmethod
+    def _set_detection_level(root: Path, process_name: str, level: int) -> None:
+        # Use RTSS's documented property rather than guessing its underlying
+        # Hooking flags. Empty profile names select Global and are never used.
+        if not process_name or process_name.casefold() == "global":
+            raise ValueError("A specific executable is required for RTSS detection")
+        dll_name = "RTSSHooks64.dll" if ctypes.sizeof(ctypes.c_void_p) == 8 else "RTSSHooks.dll"
+        with _PROFILE_API_LOCK:
+            api = ctypes.CDLL(str(root / dll_name))
+            for name in ("LoadProfile", "SaveProfile"):
+                method = getattr(api, name)
+                method.argtypes = [ctypes.c_char_p]
+                method.restype = None
+            for name in ("GetProfileProperty", "SetProfileProperty"):
+                method = getattr(api, name)
+                method.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32]
+                method.restype = ctypes.c_int32
+            encoded = process_name.encode("mbcs" if os.name == "nt" else "utf-8")
+            value = ctypes.c_uint32(level)
+            api.LoadProfile(encoded)
+            if not api.SetProfileProperty(b"AppDetectionLevel", ctypes.byref(value), ctypes.sizeof(value)):
+                raise RuntimeError("RTSS could not set benchmark application detection level")
+            api.SaveProfile(encoded)
+            api.LoadProfile(encoded)
+            readback = ctypes.c_uint32()
+            if (not api.GetProfileProperty(b"AppDetectionLevel", ctypes.byref(readback), ctypes.sizeof(readback))
+                    or readback.value != level):
+                raise RuntimeError("RTSS benchmark application detection level did not verify")
+            RtssProfileManager._notify_rtss(root)
 
     def status(self, configured_path: Optional[str] = None) -> dict:
         root = self.detect_install(configured_path)

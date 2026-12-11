@@ -184,7 +184,15 @@ class BenchmarkPrelaunchTests(unittest.TestCase):
                 process.wait.return_value = 0
                 events = []
 
+                def set_detection(install, process_name, level):
+                    self.assertEqual(install, rtss_root)
+                    self.assertEqual(process_name, 'LSBenchmark.exe')
+                    self.assertEqual(level, 3)
+                    events.append('detection')
+                    profile_path.write_text(profile_path.read_text() + '; fixture High detection\n')
+
                 def launch(*_, **kw):
+                    self.assertIn('; fixture High detection', profile_path.read_text())
                     self.assertEqual(rtss._get_value(profile_path.read_text(), 'Framerate', 'Limit'), 240)
                     self.assertEqual(kw['startupinfo'].wShowWindow, 1)
                     events.append('launch')
@@ -213,6 +221,7 @@ class BenchmarkPrelaunchTests(unittest.TestCase):
                     patch.object(rtss, 'detect_install', return_value=rtss_root),
                     patch.object(rtss, 'status', return_value={'installed': True, 'running': True}),
                     patch.object(rtss, '_notify_rtss'),
+                    patch.object(rtss, '_set_detection_level', side_effect=set_detection),
                     patch('companion.services.managed_runtime.ManagedRuntime', return_value=Mock(settings=settings)),
                     patch('scripts.benchmark_lossless_scaling.external_dll_search'),
                     patch('scripts.benchmark_lossless_scaling.subprocess.Popen', side_effect=launch),
@@ -232,7 +241,7 @@ class BenchmarkPrelaunchTests(unittest.TestCase):
                     result = main(['--benchmark-exe', str(workload), '--dynamic-limiter', '--duration', '300', '--maximum-fps', '240',
                                    '--yes', '--report-dir', str(root/'reports')])
                 self.assertEqual(result, 2)
-                expected = ['launch']
+                expected = ['detection', 'launch']
                 if stage != 'launch_failure':
                     expected.append('preflight')
                 if stage == 'preflight_pass':
@@ -242,6 +251,8 @@ class BenchmarkPrelaunchTests(unittest.TestCase):
                 # Real profile writes and rollback preserve the user's existing keys.
                 self.assertEqual(profile_path.read_text(), original)
                 self.assertTrue(report['rtss_profile_restored'])
+                self.assertTrue(report['rtss_detection_restored'])
+                self.assertEqual(report['rtss_detection'], {'process': 'LSBenchmark.exe', 'level': 3})
                 self.assertEqual(report['rtss_prelaunch']['stored_cap'], 240)
                 if stage == 'preflight_failure':
                     self.assertIn('before the long test', report['error'])
