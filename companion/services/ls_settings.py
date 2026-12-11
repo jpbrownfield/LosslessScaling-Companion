@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import copy
 import logging
+import ntpath
+import re
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
@@ -369,6 +371,37 @@ class LosslessSettingsXml:
         self._write_tree(tree, backup=backup)
         return True
 
+    @staticmethod
+    def _native_paths_overlap(rule: str, target: str) -> bool:
+        rule = rule.strip().replace('/', '\\').casefold()
+        target = target.strip().replace('/', '\\').casefold()
+        if not rule or not target:
+            return False
+        # A bare executable name may run from any directory. Two distinct full
+        # paths remain independent, even when their executable names coincide.
+        if not (ntpath.dirname(rule) and ntpath.dirname(target)):
+            rule, target = ntpath.basename(rule), ntpath.basename(target)
+        expression = re.escape(rule).replace(r'\*', '.*').replace(r'\?', '.')
+        return re.fullmatch(expression, target) is not None
+
+    @classmethod
+    def _competing_profile_paths(cls, profiles, target, pattern: str):
+        """Return competing live rules; saved Companion mappings stay intact."""
+        targets = [item for item in pattern.split(';') if item.strip()]
+        conflicts = []
+        for other in profiles:
+            if other is target:
+                continue
+            node = other.find('Path')
+            if node is None or not node.text:
+                continue
+            rules = node.text.split(';')
+            remaining = [rule for rule in rules
+                         if not any(cls._native_paths_overlap(rule, item) for item in targets)]
+            if len(remaining) != len(rules):
+                conflicts.append((node, ';'.join(remaining)))
+        return conflicts
+
     def profile_values_change_required(
         self, title: Optional[str], values: Dict[str, object], *, strict_title: bool = False,
         prioritize: bool = False, sync_fallback: bool = False,
@@ -383,24 +416,32 @@ class LosslessSettingsXml:
             return None
         profile = self._find_profile(root, title, fallback=not strict_title)
         if profile is None:
+            if strict_title:
+                logger.info("Native profile refresh required: title %r is missing", title)
             return True if strict_title else None
         profiles = root.findall("./GameProfiles/Profile")
-        if prioritize and profiles.index(profile) > 1:
-            return True
         effective = self._frame_generation_values(root, values)
+        if prioritize and self._competing_profile_paths(profiles, profile, str(effective.get('Path') or '')):
+            logger.info("Native profile %r has competing executable mappings", title)
+            return True
         for key, value in effective.items():
             expected = str(value).lower() if isinstance(value, bool) else str(value)
             if (self._text(profile, key) or "").strip().casefold() != expected.casefold():
+                logger.info("Native profile %r differs: %s requested=%r, saved=%r",
+                            title, key, expected, self._text(profile, key))
                 return True
         if sync_fallback:
             fallback = profiles[0]
             if (self._text(fallback, "Path") or "").strip():
+                logger.info("Native fallback refresh required: executable mapping is not empty")
                 return True
             for key, value in effective.items():
                 if key in {"Title", "Path", "PreferredGpuId", "OutputDisplayId"}:
                     continue
                 expected = str(value).lower() if isinstance(value, bool) else str(value)
                 if (self._text(fallback, key) or "").strip().casefold() != expected.casefold():
+                    logger.info("Native fallback for %r differs: %s requested=%r, saved=%r",
+                                title, key, expected, self._text(fallback, key))
                     return True
         return False
 
@@ -473,8 +514,16 @@ class LosslessSettingsXml:
             if path_node is not None:
                 path_node.text = ""
 
-        # Native LS takes the first matching executable rule. Preserve its
-        # first/default entry, then prefer the currently requested helper profile.
+        # LS alphabetizes every game entry on startup, so moving the requested
+        # rule to slot 1 cannot give it runtime precedence. Temporarily remove
+        # competing mappings in this private runtime instead. Each Companion
+        # profile retains its full saved mapping and restores it on activation.
+        if prioritize:
+            for node, remaining in self._competing_profile_paths(
+                    profiles_node.findall('Profile'), target, str(effective.get('Path') or '')):
+                node.text = remaining
+        # Keep the current profile near the fallback for the immediate handoff;
+        # the stale check deliberately accepts LS's subsequent alphabetical order.
         if prioritize and list(profiles_node).index(target) > 1:
             profiles_node.remove(target)
             profiles_node.insert(1, target)

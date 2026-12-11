@@ -27,6 +27,7 @@ A Windows companion for **Lossless Scaling (LS)** that activates executable prof
 
 3. **Multi-Application Profile Engine:**
    - Create and customize profiles for specific executables (e.g. `Cyberpunk2077.exe`, `chrome.exe`) or web domains (e.g. `youtube.com`).
+   - Accepts Lossless Scaling's alphabetical profile order after startup. Activating a profile resolves overlapping executable rules in the private runtime while preserving each Companion profile's saved mappings and settings.
    - Automatically matches the active window when switching tasks.
    - Offers one per-profile **Automatically scale this application** toggle; there is no blur-triggered de-scaling.
    - A checked-by-default General Settings option enables autoscaling only for profiles newly created through the companion. Imported Lossless Scaling profiles start with helper autoscaling off, and changing the default never rewrites existing profiles.

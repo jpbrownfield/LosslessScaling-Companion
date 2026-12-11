@@ -124,6 +124,65 @@ class NativeProfileHandoffTests(unittest.TestCase):
         self.activate(self.fixed)
         self.assertEqual(self.events, [])
 
+    def launch_with_native_sort(self, **kwargs):
+        result = self.launch(**kwargs)
+        # LS startup keeps the fallback first, sorts the remaining profiles by
+        # Title, then saves Settings.xml before accepting a scaling request.
+        tree = ET.parse(self.settings_path)
+        node = tree.getroot().find('GameProfiles')
+        profiles = list(node)
+        node[:] = profiles[:1] + sorted(profiles[1:], key=lambda p: p.findtext('Title').casefold())
+        tree.write(self.settings_path, encoding='utf-8', xml_declaration=True)
+        return result
+
+    def test_native_startup_sort_does_not_make_a_successful_refresh_stale(self):
+        self.activate(self.dynamic)
+        self.watcher.launch_lossless_scaling.side_effect = self.launch_with_native_sort
+        self.assertTrue(self.owner.activate_profile(self.fixed, force=True, for_scaling=True,
+                                                   suppress_auto_scale=True))
+        profiles = self.settings.read()['profiles']
+        self.assertGreater(next(i for i, p in enumerate(profiles) if p['Title'] == self.fixed.name), 1)
+        self.assertFalse(self.owner._live_deployment_stale(self.fixed))
+        self.events.clear()
+        self.activate(self.fixed)
+        self.assertEqual(self.events, [])
+        self.owner._wait_for_ls_ready = Mock(return_value=True)
+        self.owner._confirm_scaling_state = Mock(return_value=True)
+        self.owner._verify_gpu_after_scaling = Mock(return_value='confirmed')
+        self.assertTrue(self.owner.set_scaling(True, self.fixed, reason='override_hotkey',
+                                              target_pid=42, target_hwnd=82))
+        self.owner.hotkey_trigger.assert_called_once()
+        self.assertEqual(self.state.scaling_control_status['state'], 'confirmed')
+        self.assertEqual(self.events, [])
+
+    def test_overlapping_game_rules_keep_current_choice_after_native_startup_sort(self):
+        self.fixed.target_process = self.dynamic.target_process
+        self.watcher.launch_lossless_scaling.side_effect = self.launch_with_native_sort
+        for profile in (self.dynamic, self.fixed, self.dynamic):
+            self.activate(profile)
+            matches = [p for p in self.settings.read()['profiles'] if p.get('Path') == 'a.exe']
+            self.assertEqual([p['Title'] for p in matches], [profile.lossless_profile_title])
+            self.assertFalse(self.owner._live_deployment_stale(profile))
+            self.assert_fallback_matches(profile)
+
+    def test_prioritizing_a_native_rule_preserves_unrelated_paths_and_settings(self):
+        self.running = False
+        self.settings.upsert_profile('Earlier', {'Path': r'C:\Games\a.exe;other.exe', 'DrawFps': True})
+        self.settings.upsert_profile('Selected', {'Path': 'a.exe'}, prioritize=True)
+        earlier = self.settings.get_profile('Earlier')
+        self.assertEqual(earlier['Path'], 'other.exe')
+        self.assertEqual(earlier['DrawFps'], 'true')
+
+    def test_distinct_full_paths_do_not_compete_but_wildcard_native_rules_do(self):
+        self.running = False
+        self.settings.upsert_profile('Other installation', {'Path': r'D:\Other\a.exe'})
+        self.settings.upsert_profile('Wildcard', {'Path': '*.exe;unrelated.dll'})
+        values = {'Path': r'C:\Games\a.exe'}
+        self.settings.upsert_profile('Selected', values, prioritize=True)
+        self.assertEqual(self.settings.get_profile('Other installation')['Path'], r'D:\Other\a.exe')
+        self.assertEqual(self.settings.get_profile('Wildcard')['Path'], 'unrelated.dll')
+        self.assertFalse(self.settings.profile_values_change_required('Selected', values, prioritize=True))
+
     def test_cod_settings_work_when_native_executable_lookup_falls_back(self):
         self.fixed.target_process = 'COD.EXE'
         self.fixed.native_scaling_settings.update({'DrawFps': 'true', 'CaptureApi': 'DXGI'})
