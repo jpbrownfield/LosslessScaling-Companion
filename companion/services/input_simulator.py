@@ -4,6 +4,7 @@ Provides ultra-reliable, low-latency keystroke injection for Lossless Scaling.
 """
 
 import ctypes
+import logging
 import time
 from typing import List, Union
 from ctypes import wintypes
@@ -104,6 +105,38 @@ user32.MapVirtualKeyW.restype = wintypes.UINT
 
 
 class InputSimulator:
+    @classmethod
+    def wait_for_hotkey_release(cls, key: str, timeout: float = 3.0) -> bool:
+        """Wait for physical modifiers/key release without changing user input.
+
+        LS requires an exact modifier match, even for its unmodified F24 hook.
+        A fixed delay after the proxy hotkey does not guarantee Alt is released.
+        """
+        keys = {"Ctrl": 0x11, "Alt": 0x12, "Shift": 0x10,
+                "Left Windows": 0x5B, "Right Windows": 0x5C,
+                key: cls.vk_from_string(key)}
+        started = time.monotonic()
+        clear_since = None
+        held = []
+        while True:
+            now = time.monotonic()
+            held = [name for name, vk in keys.items()
+                    if user32.GetAsyncKeyState(vk) & 0x8000]
+            if held:
+                clear_since = None
+            elif clear_since is None:
+                clear_since = now
+            elif now - clear_since >= 0.05:
+                if now - started >= 0.15:
+                    logging.getLogger("LSCompanion.InputSimulator").info(
+                        "Activation keys released after %.2fs", now - started)
+                return True
+            if now - started >= timeout:
+                logging.getLogger("LSCompanion.InputSimulator").warning(
+                    "Activation deferred: keys still held or changing: %s", held)
+                return False
+            time.sleep(0.025)
+
     @staticmethod
     def vk_from_string(key_name: str) -> int:
         clean = normalize_key_name(key_name)

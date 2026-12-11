@@ -499,6 +499,56 @@ class ScalingRecoveryTests(unittest.TestCase):
         self.assertTrue(self.state.is_scaling_active)
         self.assertEqual(self.events, [])
 
+    def test_automatic_start_finishing_during_manual_preparation_does_not_toggle_again(self):
+        def prepare(*_args, **_kwargs):
+            self.state.is_scaling_active = True
+            self.state.scaling_target_pid, self.state.scaling_target_hwnd = 42, 82
+            return True
+        self.automation.activate_profile.side_effect = prepare
+        self.assertTrue(self.automation.handle_override_hotkey())
+        self.automation.hotkey_trigger.assert_not_called()
+        self.assertEqual(self.automation.overlay_indicator._state.border.state, "active")
+
+    def test_late_overlay_cannot_adopt_explorer_after_a_failed_game_start(self):
+        self.assertFalse(self.automation.set_scaling(
+            True, self.default, reason="override_hotkey", target_pid=42, target_hwnd=82))
+        self.assertEqual(self.automation._pending_scaling_target, (42, 82))
+        self.manager.config.minimize_other_windows_on_scale = True
+        self.automation.window_manager = Mock()
+        self.watcher.recent_unscaled_foreground_target.return_value = ProcessInfo(
+            99, "explorer.exe", "C:/Windows/explorer.exe", "Files", 999)
+        self.automation.reconcile_observed_scaling_state(True, {
+            "pid": 99, "hwnd": 999, "processName": "explorer.exe",
+            "detectionSource": "win32_window_hook"})
+        self.assertTrue(self.state.is_scaling_active)
+        self.assertIsNone(self.state.scaling_target_pid)
+        self.assertFalse(self.state.scaling_target_verified_for_minimization)
+        self.automation.window_manager.minimize_others_on_target_monitor.assert_not_called()
+        self.watcher.recent_unscaled_foreground_target.assert_not_called()
+        self.assertIsNone(self.automation.overlay_indicator._state.border.state)
+        self.automation.reconcile_observed_scaling_state(True, {
+            "pid": 42, "hwnd": 82, "processName": "game.exe", "detectionSource": "log_file"})
+        self.assertEqual(self.state.scaling_target_pid, 42)
+        self.automation.window_manager.minimize_others_on_target_monitor.assert_called_once_with(82, target_pid=42)
+
+    def test_held_modifiers_defer_without_emitting_or_recording_an_ambiguous_toggle(self):
+        self.automation.hotkey_trigger = None
+        with patch("companion.services.automation.InputSimulator.wait_for_hotkey_release", return_value=False), \
+                patch("companion.services.automation.InputSimulator.trigger_hotkey") as trigger:
+            self.assertFalse(self.automation.set_scaling(True, self.default, reason="manual"))
+        trigger.assert_not_called()
+        self.assertFalse(self.automation._scaling_confirmation_failed)
+        self.assertIn("Release Ctrl", self.state.scaling_control_status["message"])
+
+    def test_focus_is_checked_again_after_waiting_for_key_release(self):
+        self.automation.hotkey_trigger = None
+        self.watcher.maintain_scaling_target_foreground.return_value = False
+        with patch("companion.services.automation.InputSimulator.wait_for_hotkey_release", return_value=True), \
+                patch("companion.services.automation.InputSimulator.trigger_hotkey") as trigger:
+            self.assertFalse(self.automation.set_scaling(
+                True, self.default, reason="manual", target_pid=42, target_hwnd=82))
+        trigger.assert_not_called()
+
     def test_failed_deactivation_also_pauses_automatic_handoffs_until_idle_is_observed(self):
         self.state.is_scaling_active = True
         self.state.scaling_target_pid, self.state.scaling_target_hwnd = 42, 82

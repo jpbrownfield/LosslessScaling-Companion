@@ -273,6 +273,7 @@ class StartupReadinessTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         watcher = Mock()
+        watcher.lossless_scaling_ui_ready.return_value = True
         owner = AutomationController(ProfileManager(Path(directory.name)), AppState(), watcher)
         return owner, watcher
 
@@ -296,6 +297,27 @@ class StartupReadinessTests(unittest.TestCase):
                         patch("companion.services.automation.time.sleep", side_effect=lambda seconds: elapsed.__setitem__(0, elapsed[0]+seconds)):
                     self.assertTrue(owner._wait_for_ls_ready())
                 self.assertEqual(elapsed[0], 4.5 if replaced else 2.)
+
+    def test_old_process_must_still_have_a_responsive_ui(self):
+        owner, watcher = self.controller()
+        elapsed = [0.]
+        watcher.lossless_scaling_instance.return_value = (42, 0.)
+        watcher.lossless_scaling_ui_ready.side_effect = lambda pid: elapsed[0] >= 2.
+        with patch("companion.services.automation.time.time", return_value=100.), \
+                patch("companion.services.automation.time.monotonic", side_effect=lambda: elapsed[0]), \
+                patch("companion.services.automation.time.sleep", side_effect=lambda s: elapsed.__setitem__(0, elapsed[0]+s)):
+            self.assertTrue(owner._wait_for_ls_ready(timeout=3.))
+        self.assertEqual(elapsed[0], 2.)
+
+    def test_unresponsive_ui_times_out_even_with_an_old_process(self):
+        owner, watcher = self.controller()
+        elapsed = [0.]
+        watcher.lossless_scaling_instance.return_value = (42, 0.)
+        watcher.lossless_scaling_ui_ready.return_value = False
+        with patch("companion.services.automation.time.time", return_value=100.), \
+                patch("companion.services.automation.time.monotonic", side_effect=lambda: elapsed[0]), \
+                patch("companion.services.automation.time.sleep", side_effect=lambda s: elapsed.__setitem__(0, elapsed[0]+s)):
+            self.assertFalse(owner._wait_for_ls_ready(timeout=1.))
 
 
 class CachedPreparationAssetsTests(unittest.TestCase):

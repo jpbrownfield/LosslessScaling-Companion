@@ -14,6 +14,30 @@ from companion.services.process_watcher import ProcessInfo, ProcessWatcher
 
 
 class ProcessWatcherScalingControlTests(unittest.TestCase):
+    def test_ui_readiness_requires_managed_wpf_window_and_a_response(self):
+        watcher, _ = self.make_watcher()
+        module = "companion.services.process_watcher.user32."
+        for owner, class_name, style, reply, expected in (
+            (42, "HwndWrapper[LS]", 0x00C00000, 1, True),
+            (42, "HwndWrapper[LS]", 0x00C00000, 0, False),
+            (99, "HwndWrapper[LS]", 0x00C00000, 1, False),
+            (42, "Overlay", 0x80000000, 1, False),
+            (42, "HwndWrapper[LS]", 0x40000000 | 0x00C00000, 1, False),
+        ):
+            with self.subTest(owner=owner, class_name=class_name, reply=reply):
+                def enum(callback, _):
+                    return callback(123, 0)
+                with patch(module + "EnumWindows", side_effect=enum), \
+                        patch(module + "GetWindowThreadProcessId", side_effect=lambda hwnd, pid: setattr(pid._obj, "value", owner)), \
+                        patch(module + "GetClassNameW", side_effect=lambda hwnd, buffer, size: setattr(buffer, "value", class_name)), \
+                        patch(module + "GetWindowLongW", return_value=style), \
+                        patch(module + "SendMessageTimeoutW", return_value=reply) as ping, \
+                        patch(module + "ShowWindow") as show:
+                    self.assertIs(watcher.lossless_scaling_ui_ready(42), expected)
+                show.assert_not_called()
+                if expected:
+                    self.assertEqual(ping.call_args.args[5], 100)
+
     def test_output_monitor_probe_uses_the_managed_presentation_window(self):
         watcher, _ = self.make_watcher()
         executable = watcher.profile_manager.config.lossless_scaling_exe_path

@@ -85,6 +85,7 @@ class AutomationController:
         self._scaling_confirmation_failed = False
         self._output_route_error: Optional[str] = None
         self._failed_scaling_expected_active: Optional[bool] = None
+        self._pending_scaling_target: Optional[tuple[int, int]] = None
         self._consecutive_failed_starts = 0
         self._clone_rebuild_attempted = False
         self._clone_rebuild_pending = False
@@ -398,6 +399,7 @@ class AutomationController:
                 return False
             if not active:
                 self._pending_profile_restart = None
+                self._pending_scaling_target = None
             else:
                 self._clear_missing_scaling_session()
             selected = profile or self.state.current_active_profile
@@ -714,6 +716,16 @@ class AutomationController:
                 attempt_suffix = (
                     f" (attempt {attempt}/{max_attempts})" if max_attempts > 1 else ""
                 )
+                if self.hotkey_trigger is None:
+                    if not InputSimulator.wait_for_hotkey_release(hotkey.key):
+                        self._set_control_status(
+                            "error", "Release Ctrl, Alt, Shift and Windows keys, then retry scaling")
+                        return False
+                    if active and target_pid and target_hwnd and self.process_watcher:
+                        if not self.process_watcher.maintain_scaling_target_foreground(target_pid, target_hwnd):
+                            self._set_control_status("idle", "Cancelled scaling after the target lost focus")
+                            self.overlay_indicator.set_border(None)
+                            return False
                 self._set_control_status(
                     "pending",
                     f"Waiting for Lossless Scaling to confirm "
@@ -749,12 +761,16 @@ class AutomationController:
                     self.overlay_indicator.set_border(None)
                     self.process_watcher.invalidate_foreground_cache()
                     return False
+                self._pending_scaling_target = (
+                    (target_pid, target_hwnd) if active and target_pid and target_hwnd else None
+                )
                 emitted = trigger_hotkey(
                     modifiers=hotkey.modifiers,
                     key=hotkey.key,
                     hold_ms=hotkey.hold_delay_ms,
                 )
                 if not emitted:
+                    self._pending_scaling_target = None
                     if self.scaling_confirmation_end is not None:
                         self.scaling_confirmation_end()
                     self._set_control_status("error", f"Hotkey injection failed for {reason}")
@@ -849,6 +865,7 @@ class AutomationController:
                     pass
                 return False
             self.state.mark_scaling_toggled(active)
+            self._pending_scaling_target = None
             self._output_route_error = None
             self._scaling_confirmation_failed = False
             self._failed_scaling_expected_active = None
@@ -1073,6 +1090,7 @@ class AutomationController:
                     "settingsPreserved": True, "message": message}
 
     def _reset_scaling_to_idle(self) -> None:
+        self._pending_scaling_target = None
         self._pending_profile_restart = None
         self.state.mark_scaling_toggled(False)
         self.state.scaling_owner_profile_id = None
@@ -1324,8 +1342,9 @@ class AutomationController:
             return False
         self._clear_missing_scaling_session()
         target = self.process_watcher.get_foreground_window_info() if self.process_watcher else None
+        was_active = self.state.is_scaling_active
         action = ("stopping scaling"
-                  if self.state.is_scaling_active else "starting scaling")
+                  if was_active else "starting scaling")
         try:
             self.overlay_indicator.log(f"Hotkey received: {action}",
                                        kind="hotkey")
@@ -1341,7 +1360,7 @@ class AutomationController:
             # Do not restart/apply an unrelated foreground profile before the
             # scoped start guard gets a chance to reject its scaling request.
             return False
-        if self.state.is_scaling_active:
+        if was_active:
             session_pid = int(self.state.scaling_target_pid or 0)
             session_hwnd = int(self.state.scaling_target_hwnd or 0)
             if (target is not None and session_pid and session_hwnd
@@ -1407,14 +1426,25 @@ class AutomationController:
             elif self.state.scaling_control_status.get("state") != "error":
                 self._set_control_status("error", "Could not apply the selected profile before scaling")
             return False
-        return self.set_scaling(
-            True,
-            profile,
-            reason="override_hotkey",
-            force=True,
-            target_pid=target.pid,
-            target_hwnd=target.hwnd,
-        )
+        with self._lock:
+            # Automatic activation may finish while profile preparation waits
+            # for this lock. This request already chose START above; sending a
+            # second native toggle would turn that successful session off.
+            if (self.state.is_scaling_active
+                    and self.state.scaling_target_pid == target.pid
+                    and self.state.scaling_target_hwnd == target.hwnd):
+                logger.info("Foreground start already completed for PID %s / HWND %s; no second toggle",
+                            target.pid, target.hwnd)
+                self.overlay_indicator.set_border("active", anchor_hwnd=target.hwnd)
+                return True
+            return self.set_scaling(
+                True,
+                profile,
+                reason="override_hotkey",
+                force=True,
+                target_pid=target.pid,
+                target_hwnd=target.hwnd,
+            )
 
     def handle_scaling_target_closed(self) -> None:
         """Close the old host without toggling on the newly focused window."""
@@ -1484,7 +1514,23 @@ class AutomationController:
                 verified_target = bool(
                     observed_pid and target.get("detectionSource") == "log_file"
                 )
-                if not verified_target and self.process_watcher:
+                pending_target = self._pending_scaling_target
+                if pending_target and not verified_target:
+                    # A late overlay can appear after focus has moved to
+                    # Explorer. Intent alone does not prove its capture source,
+                    # and the new foreground must never become the game.
+                    verified_target = bool(
+                        (observed_pid, observed_hwnd) == pending_target
+                        and self.process_watcher
+                        and self.process_watcher.window_identity_valid(*pending_target)
+                    )
+                    if not verified_target:
+                        observed_pid = observed_hwnd = None
+                        target = {**target, "pid": None, "hwnd": None,
+                                  "processName": None, "exePath": None, "windowTitle": None,
+                                  "detectionSource": "overlay_window"}
+                        self.state.current_scaled_target = dict(target)
+                if not verified_target and not pending_target and self.process_watcher:
                     expected_name = target.get("processName")
                     if str(expected_name or "").casefold() == "losslessscaling.exe":
                         expected_name = None
@@ -1500,6 +1546,8 @@ class AutomationController:
                             observed_hwnd,
                             observed_pid,
                         )
+                if verified_target:
+                    self._pending_scaling_target = None
                 # A later foreground/overlay guess must not replace a source
                 # already verified for this active scaling session.
                 if verified_target or not previously_verified:
@@ -1523,6 +1571,8 @@ class AutomationController:
                     )
                     self.state.current_active_profile = matched
             elif not active:
+                if previous:
+                    self._pending_scaling_target = None
                 self.state.scaling_target_pid = None
                 self.state.scaling_target_hwnd = None
                 self.state.scaling_target_verified_for_minimization = False
@@ -1553,7 +1603,7 @@ class AutomationController:
                     self.overlay_indicator.log(
                         f"Scaling started (native hotkey): {label}",
                         kind="ok", anchor_hwnd=anchor)
-                    self.overlay_indicator.set_border("active",
+                    self.overlay_indicator.set_border("active" if anchor else None,
                                                       anchor_hwnd=anchor)
                 except Exception:
                     pass
@@ -1648,6 +1698,18 @@ class AutomationController:
                 if self.state.is_scaling_active:
                     self._queue_profile_restart(profile)
             return captured
+
+    def refresh_profile_editor_state(self) -> bool:
+        """Refresh native edits when idle; dashboard reads never wait on a start."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            self.refresh_gpu_selections()
+            if self.profile_manager.config.addon_manager_enabled:
+                self.capture_active_addon_config()
+            return True
+        finally:
+            self._lock.release()
 
     def capture_reshade_settings(self) -> bool:
         """Capture the deployed preset's owner, even during a profile handoff."""
@@ -1941,16 +2003,20 @@ class AutomationController:
                 route["deviceName"] = selected["deviceName"]
         return route
 
-    def refresh_gpu_selections(self, inventory=None):
+    def refresh_gpu_selections(self, inventory=None, *, wait=True):
         if self._targeted_gpu_test_active:
             # Dashboard snapshots may read progress while the test owns the
             # controller lock. Do not remap profiles or block those snapshots.
             return inventory if inventory is not None else self.gpu_router.detect()
-        with self._lock:
+        if not self._lock.acquire(blocking=wait):
+            return inventory if inventory is not None else self.profile_manager.config.gpu_inventory_snapshot
+        try:
             if inventory is None:
                 inventory = self.gpu_router.detect()
             self.gpu_selections.refresh(inventory)
             return inventory
+        finally:
+            self._lock.release()
 
     @staticmethod
     def _adapter_report_dir(profile_manager) -> Optional[str]:
@@ -2181,8 +2247,8 @@ class AutomationController:
             self._verifying_route = False
 
     def _wait_for_ls_ready(self, min_uptime_seconds: float = 4.0,
-                           timeout: float = 15.0) -> bool:
-        """Wait until a fresh LS instance is plausibly ready for its hotkey.
+                           timeout: float = 30.0) -> bool:
+        """Wait for a stable LS instance with a responsive WPF message loop.
 
         Cold starts with the ReShade hook plus ~100 addon DLLs outlast the
         stock 1s launch pause; a hotkey sent before LS registers it is lost
@@ -2192,11 +2258,12 @@ class AutomationController:
             return False
         started = time.monotonic()
         deadline = started + max(1.0, timeout)
-        logger.info("LS startup readiness: waiting for %.1fs of continuous process uptime (timeout %.1fs)",
+        logger.info("LS startup readiness: waiting for responsive UI and %.1fs of continuous process uptime (timeout %.1fs)",
                     min_uptime_seconds, timeout)
         first_seen = None
         identity = None
         interruptions = 0
+        ui_ready = False
         while time.monotonic() < deadline:
             try:
                 instance = self.process_watcher.lossless_scaling_instance()
@@ -2219,7 +2286,12 @@ class AutomationController:
                     age = max(0.0, min(min_uptime_seconds, time.time()-instance[1])) if exact else 0.0
                     first_seen = time.monotonic()-age
                     logger.info("LS startup readiness: managed process detected; already running %.2fs", age)
-                if time.monotonic() - first_seen >= max(0.0, min_uptime_seconds):
+                try:
+                    ui_ready = self.process_watcher.lossless_scaling_ui_ready(instance[0]) if exact else False
+                except (OSError, ValueError):
+                    ui_ready = False
+                if (ui_ready is True
+                        and time.monotonic() - first_seen >= max(0.0, min_uptime_seconds)):
                     logger.info("LS startup readiness passed after %.2fs (%s process interruptions)",
                                 time.monotonic() - started, interruptions)
                     return True
@@ -2230,8 +2302,8 @@ class AutomationController:
                 first_seen = None
                 identity = None
             time.sleep(0.25)
-        logger.error("LS initialization timed out after %.2fs: process detected=%s; interruptions=%s; clone=%s",
-                     time.monotonic() - started, first_seen is not None, interruptions,
+        logger.error("LS initialization timed out after %.2fs: process detected=%s; responsive UI=%s; interruptions=%s; clone=%s",
+                     time.monotonic() - started, first_seen is not None, ui_ready, interruptions,
                      self.profile_manager.config.lossless_scaling_exe_path)
         return False
 

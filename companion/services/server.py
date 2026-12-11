@@ -800,9 +800,7 @@ class CompanionWebSocketServer:
                 return
 
             if msg_type == "GET_PROFILE_DETAILS":
-                await asyncio.to_thread(self.automation.refresh_gpu_selections)
-                if self.config.addon_manager_enabled:
-                    await asyncio.to_thread(self.automation.capture_active_addon_config)
+                await asyncio.to_thread(self.automation.refresh_profile_editor_state)
                 await websocket.send(json.dumps({
                     "type": "PROFILE_DETAILS",
                     "generation": msg.get("generation"),
@@ -811,9 +809,7 @@ class CompanionWebSocketServer:
                 return
 
             if msg_type == "GET_PROFILE_DETAIL":
-                await asyncio.to_thread(self.automation.refresh_gpu_selections)
-                if self.config.addon_manager_enabled:
-                    await asyncio.to_thread(self.automation.capture_active_addon_config)
+                await asyncio.to_thread(self.automation.refresh_profile_editor_state)
                 profile = self.profile_manager.get_profile_by_id(str(msg.get("profileId") or ""))
                 if profile is None:
                     raise ValueError("Unknown profile")
@@ -3177,7 +3173,7 @@ class CompanionWebSocketServer:
         process_lasso_detected = bool(
             selected_process_lasso_log and selected_process_lasso_log.is_file()
         )
-        gpu_inventory = self.automation.refresh_gpu_selections()
+        gpu_inventory = self.automation.refresh_gpu_selections(wait=False)
         displayed_override_hotkey = self.config.override_hotkey
         if not self.config.override_lossless_hotkey:
             displayed_override_hotkey = (

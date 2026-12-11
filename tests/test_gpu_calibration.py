@@ -500,10 +500,13 @@ class ScaleUntilFramesTests(unittest.TestCase):
 
     def test_wait_for_ls_ready(self):
         automation = self.make_automation()
+        automation.process_watcher.lossless_scaling_instance.return_value = (42, 0.)
+        automation.process_watcher.lossless_scaling_ui_ready.return_value = True
         automation.process_watcher.check_is_lossless_scaling_running.return_value = True
         self.assertTrue(
             automation._wait_for_ls_ready(min_uptime_seconds=0, timeout=2))
         automation.process_watcher.check_is_lossless_scaling_running.return_value = False
+        automation.process_watcher.lossless_scaling_instance.return_value = None
         self.assertFalse(
             automation._wait_for_ls_ready(min_uptime_seconds=0, timeout=1))
 

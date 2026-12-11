@@ -506,6 +506,34 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detail["action"], "edit")
         self.assertEqual(detail["profile"]["addon_config"], self.automation.addon_configs.effective(profile, reshade_enabled=False))
 
+    async def test_profile_reads_and_settings_do_not_wait_for_scaling_confirmation(self):
+        profile = self.manager.create_profile_from_process("game.exe")
+        acquired, release = threading.Event(), threading.Event()
+        def scaling_request():
+            with self.automation._lock:
+                acquired.set()
+                release.wait(5.)
+        worker = threading.Thread(target=scaling_request)
+        worker.start()
+        try:
+            self.assertTrue(acquired.wait(1.))
+            websocket = self.FakeWebSocket()
+            with patch.object(self.automation, "capture_active_addon_config") as capture, \
+                    patch.object(self.automation.gpu_router, "detect") as detect:
+                await asyncio.wait_for(self.server.process_message(websocket, json.dumps({
+                    "type": "GET_PROFILE_DETAILS", "generation": 2})), timeout=1.)
+                await asyncio.wait_for(self.server.process_message(websocket, json.dumps({
+                    "type": "GET_PROFILE_DETAIL", "profileId": profile.id})), timeout=1.)
+                self.assertEqual(self.automation.refresh_gpu_selections(wait=False),
+                                 self.manager.config.gpu_inventory_snapshot)
+            capture.assert_not_called()
+            detect.assert_not_called()
+            self.assertEqual([json.loads(m)["type"] for m in websocket.messages],
+                             ["PROFILE_DETAILS", "PROFILE_DETAIL"])
+        finally:
+            release.set()
+            worker.join(2.)
+
     async def test_dashboard_can_open_proxy_menu(self):
         websocket = self.FakeWebSocket()
         self.server.client_authority[websocket] = "dashboard"

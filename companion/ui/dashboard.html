@@ -3090,6 +3090,11 @@
 
       const count = document.getElementById('profileCount');
       count.textContent = `${filtered.length} ${query ? 'matching ' : ''}profile${filtered.length === 1 ? '' : 's'}`;
+      // Runtime/config notifications can repeat unchanged summaries. Preserve
+      // the existing buttons and loaded icons while a click is in progress.
+      const renderKey = JSON.stringify([filtered, query, dashboardSessionToken]);
+      if (listEl.dataset.renderKey === renderKey) return;
+      listEl.dataset.renderKey = renderKey;
       if (filtered.length === 0) {
         listEl.innerHTML = `<div class="profile-empty"><div class="empty-symbol" aria-hidden="true">${profiles.length ? '&#8981;' : '+'}</div><strong>${profiles.length ? 'No matching profiles' : 'A better setup starts here'}</strong><p>${profiles.length ? 'Try another application name or domain.' : 'Add an application to customize its scaling, frame generation, and add-ons.'}</p>${profiles.length ? '' : '<button class="btn btn-primary" type="button" data-add-first-profile>Add your first profile</button>'}</div>`;
         return;

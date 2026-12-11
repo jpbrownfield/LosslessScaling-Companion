@@ -16,6 +16,12 @@ from companion.services.reshade_manager import ReshadeManager
 
 
 class ProfileEffectsTests(unittest.TestCase):
+    def setUp(self):
+        # Physical keyboard state belongs to the input simulator's own tests.
+        release = patch("companion.services.automation.InputSimulator.wait_for_hotkey_release", return_value=True)
+        release.start()
+        self.addCleanup(release.stop)
+
     def test_external_preset_deploys_a_menu_config_before_reshade_starts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -137,6 +143,9 @@ class ProfileEffectsTests(unittest.TestCase):
             return True
 
         def target_is_foreground(self, pid, hwnd):
+            return True
+
+        def maintain_scaling_target_foreground(self, pid, hwnd):
             return True
 
     def test_neural_render_preserves_native_hdr_profile_setting(self):

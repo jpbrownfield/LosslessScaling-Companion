@@ -30,6 +30,13 @@ kernel32 = ctypes.windll.kernel32
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
+_WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+user32.SendMessageTimeoutW.argtypes = (
+    wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+    wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
+)
+user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
 class ProcessInfo:
     def __init__(self, pid: int, name: str, exe_path: str, title: str, hwnd: Optional[int] = None):
         self.pid = pid
@@ -452,6 +459,38 @@ class ProcessWatcher:
         """Exact PID and birth time, including externally replaced instances."""
         from .adapter_report import configured_process
         return configured_process(self.profile_manager.config.lossless_scaling_exe_path)
+
+    def lossless_scaling_ui_ready(self, pid: int) -> bool:
+        """Probe the managed WPF message loop without showing its hidden window.
+
+        LS installs its keyboard hook before showing its main WPF window.
+        Process age alone cannot establish that initialization has reached it.
+        """
+        responsive = False
+
+        def inspect(hwnd, _):
+            nonlocal responsive
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value != pid:
+                return True
+            class_name = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, class_name, len(class_name))
+            style = user32.GetWindowLongW(hwnd, -16)
+            if (not class_name.value.startswith("HwndWrapper[")
+                    or style & 0x40000000 or not style & 0x00C00000):
+                return True
+            result = ctypes.c_size_t()
+            # WM_NULL; bounded even if the UI thread is stuck in engine startup.
+            responsive = bool(user32.SendMessageTimeoutW(
+                hwnd, 0, 0, 0, 0x0001 | 0x0002 | 0x0020, 100,
+                ctypes.byref(result)))
+            return not responsive
+
+        callback = _WNDENUMPROC(inspect)
+        if not user32.EnumWindows(callback, 0) and not responsive:
+            return False
+        return responsive
 
     def scaling_output_present(self) -> bool:
         from .ls_inspector import LosslessScalingInspector

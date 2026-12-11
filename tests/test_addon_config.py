@@ -13,6 +13,46 @@ from companion.services.release_providers import ProviderRegistry
 
 
 class AddonConfigServiceTests(unittest.TestCase):
+    def test_unchanged_panel_reads_do_not_create_config_publication_loop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = SimpleNamespace(config_dir=directory,
+                config=SimpleNamespace(default_addon_config={}), save_config=Mock())
+            service = AddonConfigService(manager)
+            live = Path(directory) / "addons/config.json"
+            live.parent.mkdir()
+            data = {"global": {}, "addons": {"XESSUPSC": {"_enabled": True}}}
+            live.write_text(json.dumps(data), encoding="utf-8")
+            profile = Profile(name="Game")
+            self.assertTrue(service.capture(profile, str(Path(directory) / "LosslessScaling.exe")))
+            snapshot = service._snapshot_path(profile)
+            stamp = snapshot.stat().st_mtime_ns
+            for _ in range(10):
+                self.assertFalse(service.capture(profile, str(Path(directory) / "LosslessScaling.exe")))
+            manager.save_config.assert_called_once()
+            self.assertEqual(snapshot.stat().st_mtime_ns, stamp)
+            # A real native edit still publishes once and updates the snapshot.
+            data["addons"]["XESSUPSC"]["sharpen"] = "0.7"
+            live.write_text(json.dumps(data), encoding="utf-8")
+            self.assertTrue(service.capture(profile, str(Path(directory) / "LosslessScaling.exe")))
+            self.assertFalse(service.capture(profile, str(Path(directory) / "LosslessScaling.exe")))
+            self.assertEqual(manager.save_config.call_count, 2)
+
+    def test_unchanged_default_config_still_repairs_its_scaling_alias_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = {"global": {}, "addons": {"XESSUPSC": {"_enabled": True}}}
+            manager = SimpleNamespace(config_dir=directory,
+                config=SimpleNamespace(default_addon_config=data), save_config=Mock())
+            service = AddonConfigService(manager)
+            live = Path(directory) / "addons/config.json"
+            live.parent.mkdir()
+            live.write_text(json.dumps(data), encoding="utf-8")
+            profile = Profile(name="Default", is_default=True, addon_config=data,
+                              native_scaling_settings={"ScalingType": "LS1"})
+            self.assertTrue(service.capture(profile, str(Path(directory) / "LosslessScaling.exe")))
+            self.assertEqual(profile.native_scaling_settings["ScalingType"], "NIS")
+            self.assertFalse(service.capture(profile, str(Path(directory) / "LosslessScaling.exe")))
+            manager.save_config.assert_called_once()
+
     def test_model_default_follows_current_clone_but_custom_paths_survive(self):
         with tempfile.TemporaryDirectory() as directory:
             service = AddonConfigService(SimpleNamespace(config_dir=directory,

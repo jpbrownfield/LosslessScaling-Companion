@@ -229,6 +229,7 @@ def make_automation(settings_profiles, gpu_map=None, disp_map=None,
     automation = AutomationController(
         manager, AppState(), watcher, gpu_router=router,
         lossless_settings=settings)
+    automation._wait_for_ls_ready = Mock(return_value=True)
     return automation, manager, watcher, settings
 
 

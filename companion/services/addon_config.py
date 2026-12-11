@@ -111,9 +111,16 @@ class AddonConfigService:
             data = self._clean(json.loads(live.read_text(encoding="utf-8")))
         except (OSError, json.JSONDecodeError):
             return False
+        before_settings = dict(profile.native_scaling_settings)
         self._sync_scaling_alias(profile, data)
+        config = self.profile_manager.config
+        changed = (profile.addon_config != data
+                   or profile.native_scaling_settings != before_settings
+                   or (profile.is_default and config.default_addon_config != data))
+        if not changed:
+            return False
         if profile.is_default:
-            self.profile_manager.config.default_addon_config = data
+            config.default_addon_config = data
         profile.addon_config = copy.deepcopy(data)
         self._write(self._snapshot_path(profile), data)
         self.profile_manager.save_config()
