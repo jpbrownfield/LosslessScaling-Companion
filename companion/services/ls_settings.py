@@ -377,12 +377,14 @@ class LosslessSettingsXml:
         target = target.strip().replace('/', '\\').casefold()
         if not rule or not target:
             return False
-        # A bare executable name may run from any directory. Two distinct full
-        # paths remain independent, even when their executable names coincide.
-        if not (ntpath.dirname(rule) and ntpath.dirname(target)):
-            rule, target = ntpath.basename(rule), ntpath.basename(target)
+        # A bare target may run from any directory. Compare the rule's filename
+        # in that case; otherwise follow LS and test both the full target and
+        # its filename. A wildcard can match directory text as well as a name.
+        if not ntpath.dirname(target):
+            rule = ntpath.basename(rule)
         expression = re.escape(rule).replace(r'\*', '.*').replace(r'\?', '.')
-        return re.fullmatch(expression, target) is not None
+        return any(re.fullmatch(expression, candidate) is not None
+                   for candidate in (target, ntpath.basename(target)))
 
     @classmethod
     def _competing_profile_paths(cls, profiles, target, pattern: str):

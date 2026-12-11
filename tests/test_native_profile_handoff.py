@@ -183,6 +183,12 @@ class NativeProfileHandoffTests(unittest.TestCase):
         self.assertEqual(self.settings.get_profile('Wildcard')['Path'], 'unrelated.dll')
         self.assertFalse(self.settings.profile_values_change_required('Selected', values, prioritize=True))
 
+    def test_native_wildcards_can_match_directory_text_without_matching_filename(self):
+        self.running = False
+        self.settings.upsert_profile('Wildcard', {'Path': '*games*.exe;unrelated.dll'})
+        self.settings.upsert_profile('Selected', {'Path': r'C:\Games\a.exe'}, prioritize=True)
+        self.assertEqual(self.settings.get_profile('Wildcard')['Path'], 'unrelated.dll')
+
     def test_cod_settings_work_when_native_executable_lookup_falls_back(self):
         self.fixed.target_process = 'COD.EXE'
         self.fixed.native_scaling_settings.update({'DrawFps': 'true', 'CaptureApi': 'DXGI'})
