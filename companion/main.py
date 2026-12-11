@@ -383,6 +383,7 @@ class CompanionApplication:
                     self.dynamic_limiter.poll()
                     self.automation.profile_preparation.poll()
                 self.automation.gloam_integration.poll()
+                self.automation.maintain_storage()
             except Exception as e:
                 logger.exception("Process monitor tick failed")
             time.sleep(1.0)

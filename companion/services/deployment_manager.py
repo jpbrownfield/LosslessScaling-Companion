@@ -306,16 +306,19 @@ class DeploymentManager:
             elif temporary.exists():
                 temporary.unlink(missing_ok=True)
 
-    def _consolidate_transaction_backups(self) -> None:
+    def _consolidate_transaction_backups(self, protected_paths=()) -> None:
         """Fold old UUID rollback folders into one preinsert backup and remove them."""
         if not self.backup_root.is_dir():
             return
+        protected = [Path(path).resolve() for path in protected_paths if path]
         removed = []
         for directory in self.backup_root.iterdir():
             if (
                 not directory.is_dir()
                 or len(directory.name) != 32
                 or any(character not in "0123456789abcdefABCDEF" for character in directory.name)
+                or not (directory / "prechange").is_dir()
+                or any(path == directory.resolve() or path.is_relative_to(directory.resolve()) for path in protected)
             ):
                 continue
             try:
@@ -582,7 +585,9 @@ class DeploymentManager:
             desired = self._normalize_desired(files)
             fingerprint = self._fingerprint(profile_id, desired)
             active = self._read_manifest(lossless_scaling_exe)
-            self._consolidate_transaction_backups()
+            self._consolidate_transaction_backups(
+                [entry.get("original_backup") for entry in active.get("files", [])]
+                + [active.get("legacy_addon_backup")])
             root = None
             installs_echo = any(
                 str(item.get("source_package") or "").casefold().startswith("ls-addon-manager/")
