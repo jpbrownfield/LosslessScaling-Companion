@@ -1,4 +1,5 @@
 """Confirmation failures must not become repeated toggle or profile-restart loops."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -43,6 +44,76 @@ class ScalingRecoveryTests(unittest.TestCase):
         self.automation._confirm_scaling_state = Mock(return_value=False)
         self.automation._wait_for_ls_ready = Mock(side_effect=lambda: self.events.append("ready") or True)
         self.automation.activate_profile = Mock(return_value=True)
+
+    def test_hotkey_can_scale_after_host_rewrites_its_deployed_config(self):
+        exe = self.manager.config_dir / "LosslessScaling.exe"
+        exe.write_bytes(b"test host")
+        self.manager.config.lossless_scaling_exe_path = str(exe)
+        source = self.automation.addon_configs.materialize(self.default, reshade_enabled=False)
+        files = [dict(relative_path="addons/config.json", source_path=str(source),
+                      role="addon_manager_config", source_package="generated/echo-addon-config/default")]
+        self.automation.resolve_deployment_files = Mock(return_value=files)
+        self.automation._live_deployment_stale = AutomationController._live_deployment_stale.__get__(self.automation)
+        self.automation._confirm_scaling_state.return_value = True
+
+        def activate(*_args, **_kwargs):
+            self.automation.deployment_manager.apply(
+                profile_id=self.default.id, lossless_scaling_exe=str(exe), files=files)
+            live = exe.parent / "addons/config.json"
+            config = json.loads(live.read_text())
+            config["addons"]["DLSSNR02"]["modelPath"] = str(exe.parent / "nvngx_dlssnr.dll")
+            live.write_text(json.dumps(config, indent=4), encoding="utf-8")
+            self.state.current_active_profile = self.default
+            return True
+
+        self.automation.activate_profile.side_effect = activate
+        self.assertTrue(self.automation.handle_override_hotkey())
+        self.automation.activate_profile.assert_called_once()
+        self.assertEqual(self.events, ["key"])
+        self.assertEqual(self.state.scaling_control_status["state"], "confirmed")
+        self.assertEqual(self.automation.overlay_indicator._state.border.state, "active")
+
+    def test_repeated_deployment_failure_clears_hotkey_border_without_toggling(self):
+        self.automation._live_deployment_stale.return_value = True
+        for _ in range(2):
+            self.assertFalse(self.automation.handle_override_hotkey())
+            self.assertEqual(self.state.scaling_control_status["state"], "error")
+            self.assertIsNone(self.automation.overlay_indicator._state.border.state)
+        self.automation.hotkey_trigger.assert_not_called()
+
+    def test_foreground_hotkey_rejection_clears_pending_border(self):
+        self.watcher.get_foreground_window_info.return_value = None
+        self.assertFalse(self.automation.handle_override_hotkey())
+        self.assertIsNone(self.automation.overlay_indicator._state.border.state)
+        self.automation.hotkey_trigger.assert_not_called()
+
+    def test_foreground_hotkey_exception_clears_pending_border(self):
+        self.automation.activate_profile.side_effect = OSError("deployment unavailable")
+        with self.assertRaisesRegex(OSError, "deployment unavailable"):
+            self.automation.handle_override_hotkey()
+        self.assertIsNone(self.automation.overlay_indicator._state.border.state)
+        self.automation.hotkey_trigger.assert_not_called()
+
+    def test_failed_profile_activation_does_not_attempt_scaling(self):
+        self.automation.activate_profile.return_value = False
+        self.assertFalse(self.automation.handle_override_hotkey())
+        self.automation.hotkey_trigger.assert_not_called()
+        self.assertIsNone(self.automation.overlay_indicator._state.border.state)
+
+    def test_failed_saved_addon_activation_does_not_attempt_scaling(self):
+        self.automation.addon_configs.has_pending = Mock(side_effect=[True, False])
+        self.automation.activate_profile.return_value = False
+        self.assertFalse(self.automation.set_scaling(True, self.effects, reason="focus",
+                                                   target_pid=42, target_hwnd=82))
+        self.automation.hotkey_trigger.assert_not_called()
+
+    def test_automatic_deployment_failure_clears_pending_border(self):
+        self.automation._live_deployment_stale.return_value = True
+        self.automation.overlay_indicator.set_border("pending", anchor_hwnd=82, immediate=True)
+        self.assertFalse(self.automation.set_scaling(True, self.effects, reason="focus",
+                                                   target_pid=42, target_hwnd=82))
+        self.assertIsNone(self.automation.overlay_indicator._state.border.state)
+        self.automation.hotkey_trigger.assert_not_called()
 
     def test_unconfirmed_focus_activation_restarts_and_refreshes_before_retry(self):
         def refresh(*_args, **_kwargs):

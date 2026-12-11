@@ -255,6 +255,20 @@ class NativeProfileHandoffTests(unittest.TestCase):
         self.watcher.launch_lossless_scaling.assert_not_called()
         self.assertIsNone(self.state.current_active_profile)
 
+    def test_scaling_preparation_reports_the_underlying_plan_error(self):
+        self.owner.resolve_deployment_files.side_effect = RuntimeError("Selected shader is missing")
+        self.assertFalse(self.owner.activate_profile(self.fixed, force=True, for_scaling=True))
+        self.assertEqual(self.state.scaling_control_status["state"], "error")
+        self.assertIn("Selected shader is missing", self.state.scaling_control_status["message"])
+        self.watcher.stop_lossless_scaling.assert_not_called()
+
+    def test_scaling_deployment_failure_reports_the_locked_file(self):
+        self.owner.deployment_manager.apply.side_effect = PermissionError("addons/config.json is locked")
+        self.assertFalse(self.owner.activate_profile(self.fixed, force=True, for_scaling=True))
+        self.assertEqual(self.state.scaling_control_status["state"], "error")
+        self.assertIn("addons/config.json is locked", self.state.scaling_control_status["message"])
+        self.owner.hotkey_trigger.assert_not_called()
+
     def test_legacy_x2_and_multiplier_only_profiles_clear_adaptive_mode(self):
         for values in ({'LSFG3Mode': 'X2'}, {'FrameGeneration': 'LSFG3', 'LSFG3Multiplier': '2'}):
             self.running = False

@@ -438,22 +438,26 @@ class AutomationController:
                     self._set_control_status("error", str(error))
                     return False
             if active and selected and self.addon_configs.has_pending(selected):
-                self.activate_profile(
+                refreshed = self.activate_profile(
                     selected, force=True, suppress_auto_scale=True,
                     target_pid=target_pid, target_hwnd=target_hwnd,
                     for_scaling=True,
                 )
+                if refreshed is False:
+                    return False
                 if self.addon_configs.has_pending(selected):
                     self._set_control_status("error", "Could not apply saved add-on settings before scaling")
                     return False
             if active and selected and self._live_deployment_stale(selected, target_hwnd=target_hwnd):
                 # An idle foreground switch deferred the DLL swap; refresh
                 # Lossless Scaling now that scaling is actually starting.
-                self.activate_profile(
+                refreshed = self.activate_profile(
                     selected, force=True, suppress_auto_scale=True,
                     target_pid=target_pid, target_hwnd=target_hwnd,
                     for_scaling=True,
                 )
+                if refreshed is False:
+                    return False
                 if self._live_deployment_stale(selected, target_hwnd=target_hwnd):
                     self._set_control_status("error", "Could not refresh Lossless Scaling deployment before scaling")
                     return False
@@ -983,6 +987,8 @@ class AutomationController:
             logger.log(logging.ERROR if state == "error" else logging.INFO,
                        "Scaling control [%s]: %s", state, message)
         self.state.scaling_control_status = {"state": state, "message": message}
+        if state == "error":
+            self.overlay_indicator.set_border(None)
 
     def _record_scaling_failure(self, active: bool) -> None:
         self._scaling_confirmation_failed = True
@@ -1280,6 +1286,17 @@ class AutomationController:
 
     def _scale_foreground(self) -> bool:
         """Shared explicit scale action for the shortcut and delayed Scale Now."""
+        completed = False
+        try:
+            completed = self._scale_foreground_request()
+            return completed
+        finally:
+            # Rejections and exceptions can happen before set_scaling owns
+            # the request. Never leave the hotkey's pending border behind.
+            if not completed:
+                self.overlay_indicator.set_border(None)
+
+    def _scale_foreground_request(self) -> bool:
         if self.state.update_in_progress:
             return False
         self._clear_missing_scaling_session()
@@ -1360,9 +1377,12 @@ class AutomationController:
             suppress_auto_scale=True,
             for_scaling=True,
         )
-        if recovering and refreshed is False:
-            self._record_scaling_failure(True)
-            self._set_control_status("error", "Could not reload the profile for manual recovery")
+        if refreshed is False:
+            if recovering:
+                self._record_scaling_failure(True)
+                self._set_control_status("error", "Could not reload the profile for manual recovery")
+            elif self.state.scaling_control_status.get("state") != "error":
+                self._set_control_status("error", "Could not apply the selected profile before scaling")
             return False
         return self.set_scaling(
             True,
@@ -3766,7 +3786,9 @@ class AutomationController:
                 deployment_change = deployment_change or bool(gpu_route_change) or native_settings_change
             except (GraphicsResolutionError, OSError, ValueError, RuntimeError) as error:
                 logger.error("Profile '%s' graphics plan is invalid: %s", profile.name if profile else "none", error)
-                return
+                if for_scaling:
+                    self._set_control_status("error", f"Could not prepare Lossless Scaling deployment: {error}")
+                return False
             # Focus may prepare a profile without ever scaling it (notably
             # browsers). Only a real scaling operation earns setup toasts.
             notify_overlay = for_scaling or self.state.is_scaling_active
@@ -3806,8 +3828,10 @@ class AutomationController:
                         "Profile '%s' was not activated because Lossless Scaling could not be stopped",
                         profile.name if profile else "none",
                     )
+                    if for_scaling:
+                        self._set_control_status("error", "Could not stop Lossless Scaling to refresh its deployment")
                     self.overlay_indicator.set_border(None)
-                    return
+                    return False
 
             if preparing and not preparation_valid():
                 return
@@ -3831,6 +3855,8 @@ class AutomationController:
                 transition_succeeded = True
             except Exception as error:
                 logger.error("Profile '%s' activation failed: %s", profile.name if profile else "none", error)
+                if for_scaling:
+                    self._set_control_status("error", f"Could not refresh Lossless Scaling deployment: {error}")
                 self.overlay_indicator.set_border(None)
             finally:
                 if (restart_lossless_scaling and self.process_watcher
@@ -3838,6 +3864,8 @@ class AutomationController:
                     restart_succeeded = self.process_watcher.launch_lossless_scaling(force=True)
                     if not restart_succeeded:
                         logger.error("DLL profile was applied, but Lossless Scaling could not be restarted")
+                        if for_scaling:
+                            self._set_control_status("error", "Lossless Scaling deployment was refreshed, but it could not be restarted")
                         self.overlay_indicator.set_border(None)
 
             if preparing:

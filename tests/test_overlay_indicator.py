@@ -311,6 +311,9 @@ class OverlayWiringTests(unittest.TestCase):
     def test_hotkey_flash_and_border_pending(self):
         automation, _, script = make_automation(override_lossless_hotkey=True)
         automation.state.is_scaling_active = False
+        automation.process_watcher.get_foreground_window_info.return_value = ProcessInfo(
+            42, "game.exe", "C:/game.exe", "The Game", 82)
+        automation.activate_profile = Mock(return_value=True)
         automation.set_scaling = Mock(return_value=True)
         automation.handle_override_hotkey()
         self.assertTrue(any("Hotkey received" in line

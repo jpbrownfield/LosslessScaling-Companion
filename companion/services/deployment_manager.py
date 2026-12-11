@@ -26,7 +26,12 @@ class DeploymentManager:
     MUTABLE_CONFIG_ROLES = {
         "lossless_proxy_config", "addon_manager_config", "special_k_config", "neural_reshade_config", "display_commander_config", "reshade_preset",
     }
-    RUNTIME_MUTATED_CONFIG_ROLES = {"neural_reshade_config", "display_commander_config", "reshade_preset"}
+    # The host saves normalized JSON and resolved defaults on startup. Like
+    # ReShade's runtime settings, these edits do not require another restart.
+    # Saved profile edits still change the desired source fingerprint.
+    RUNTIME_MUTATED_CONFIG_ROLES = {
+        "addon_manager_config", "neural_reshade_config", "display_commander_config", "reshade_preset",
+    }
     # Installing/updating our fork is an explicit takeover of these exact
     # component files. Unknown files beside them are left alone, and the
     # normal fail-closed rule still protects every unrelated managed binary.

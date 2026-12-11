@@ -24,6 +24,31 @@ def make_source(root: Path, name: str, data: bytes) -> str:
 
 
 class ClonedFolderDeploymentTests(unittest.TestCase):
+    def test_host_config_rewrite_does_not_require_another_deployment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            exe = make_ls_folder(root / "host")
+            source = make_source(root, "config.json", b'{"addons":{},"global":{}}\n')
+            manager = DeploymentManager(AssetStore(str(root / "store")))
+            files = [dict(relative_path="addons/config.json", source_path=source,
+                          role="addon_manager_config", source_package="generated/echo-addon-config/game")]
+            manager.apply(profile_id="game", lossless_scaling_exe=str(exe), files=files)
+            live = exe.parent / "addons/config.json"
+            # The native host serializes JSON differently and saves resolved
+            # defaults (including its model path) during startup.
+            runtime = {"addons": {"DLSSNR02": {"modelPath": "nvngx_dlssnr.dll"}}, "global": {}}
+            live.write_text(json.dumps(runtime, indent=4), encoding="utf-8")
+            self.assertFalse(manager.needs_change("game", files, lossless_scaling_exe=str(exe)))
+            manager.apply(profile_id="game", lossless_scaling_exe=str(exe), files=files)
+            self.assertEqual(json.loads(live.read_text()), runtime)
+            # An actual saved profile change must still be deployed.
+            Path(source).write_text('{"addons":{"DLSSNR02":{"_enabled":true}}}', encoding="utf-8")
+            self.assertTrue(manager.needs_change("game", files, lossless_scaling_exe=str(exe)))
+            manager.apply(profile_id="game", lossless_scaling_exe=str(exe), files=files)
+            self.assertTrue(json.loads(live.read_text())["addons"]["DLSSNR02"]["_enabled"])
+            live.unlink()
+            self.assertTrue(manager.needs_change("game", files, lossless_scaling_exe=str(exe)))
+
     def test_installations_keep_independent_originals_and_state_after_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
