@@ -461,12 +461,13 @@ class ProcessWatcher:
         return configured_process(self.profile_manager.config.lossless_scaling_exe_path)
 
     def lossless_scaling_ui_ready(self, pid: int) -> bool:
-        """Probe the managed WPF message loop without showing its hidden window.
+        """Probe the managed UI message loop without showing its hidden window.
 
         LS installs its keyboard hook before showing its main WPF window.
         Process age alone cannot establish that initialization has reached it.
         """
         responsive = False
+        window_class_prefix = "WindowsForms10." if self.state.simulation_mode else "HwndWrapper["
 
         def inspect(hwnd, _):
             nonlocal responsive
@@ -477,7 +478,7 @@ class ProcessWatcher:
             class_name = ctypes.create_unicode_buffer(256)
             user32.GetClassNameW(hwnd, class_name, len(class_name))
             style = user32.GetWindowLongW(hwnd, -16)
-            if (not class_name.value.startswith("HwndWrapper[")
+            if (not class_name.value.startswith(window_class_prefix)
                     or style & 0x40000000 or not style & 0x00C00000):
                 return True
             result = ctypes.c_size_t()

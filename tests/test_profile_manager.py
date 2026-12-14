@@ -68,6 +68,21 @@ class ProfileManagerTests(unittest.TestCase):
         self.assertFalse(restarted.repair_session)
         self.assertEqual(restarted.get_profile_by_id(profile.id).rtss.framerate_limit, 90)
 
+    def test_invalid_target_list_can_be_repaired_after_startup(self):
+        data = self.manager.config.model_dump()
+        data["profiles"][0]["target_processes"] = 42
+        original = json.dumps(data)
+        self.manager.config_file.write_text(original, encoding="utf-8")
+        recovery = ProfileManager(self.manager.config_dir)
+        path = ["profiles", 0, "target_processes"]
+        self.assertTrue(recovery.repair_session)
+        self.assertEqual(recovery.validation_issues[0]["path"], path)
+        self.assertEqual(recovery.config_file.read_text(), original)
+        recovery.repair_setting(path, "one.exe, ONE.EXE, two.exe")
+        restarted = ProfileManager(self.manager.config_dir)
+        self.assertFalse(restarted.repair_session)
+        self.assertEqual(restarted.config.profiles[0].target_processes, ["one.exe", "two.exe"])
+
     def test_repair_refuses_to_overwrite_external_changes(self):
         data = self.manager.config.model_dump()
         data["port"] = "bad"
@@ -152,6 +167,16 @@ class ProfileManagerTests(unittest.TestCase):
         self.manager.add_or_update_profile(youtube)
         self.assertEqual(self.manager.match_profile(domain="www.youtube.com"), youtube)
         self.assertNotEqual(self.manager.match_profile(domain="notyoutube.com"), youtube)
+
+    def test_most_specific_domain_wins_for_exact_and_subdomain_requests(self):
+        parent = Profile(name="Parent", target_domain="example.com")
+        child = Profile(name="Child", target_domain=".Video.Example.Com.")
+        duplicate = Profile(name="Duplicate", target_domain="video.example.com")
+        self.manager.config.profiles = [parent, child, duplicate]
+        for match in (self.manager.match_profile, self.manager.match_target_profile):
+            for domain in ("video.example.com", "hd.video.example.com."):
+                with self.subTest(match=match.__name__, domain=domain):
+                    self.assertIs(match(domain=domain), child)
 
     def test_domain_profile_precedes_browser_executable_profile(self):
         browser = self.manager.get_profile_by_id("default-browser")

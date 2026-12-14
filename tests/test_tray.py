@@ -369,6 +369,15 @@ class CompanionApplicationShutdownTests(unittest.TestCase):
         self.assertTrue(app._shutdown_complete.is_set())
 
     @patch("companion.ui.dashboard_window.close_dashboard_window")
+    def test_shutdown_keeps_instance_guard_while_server_can_still_write(self, close_dashboard):
+        app = self.application_stub()
+        app._start_shutdown_watchdog = Mock()
+        app.server_thread.is_alive.return_value = True
+        app.stop()
+        app._instance_guard.release.assert_not_called()
+        self.assertFalse(app._shutdown_complete.is_set())
+
+    @patch("companion.ui.dashboard_window.close_dashboard_window")
     def test_installer_handoff_stops_tray_and_application(self, close_dashboard):
         app = self.application_stub()
         app.request_stop = Mock()

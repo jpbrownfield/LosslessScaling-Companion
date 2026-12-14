@@ -363,23 +363,9 @@ class ProfileManager:
         Finds the most specific matching profile.
         Matches domain first if available, then process name, then active profile fallback.
         """
-        # 1. Exact domain match
-        if domain:
-            domain_clean = domain.casefold().strip().rstrip(".")
-            for p in self.config.profiles:
-                if p.target_domain:
-                    target = p.target_domain.casefold().strip().lstrip(".").rstrip(".")
-                    if domain_clean == target or domain_clean.endswith(f".{target}"):
-                        return p
-
-        # 2. Process name match
-        if process_name:
-            proc_clean = process_name.lower().strip()
-            for p in self.config.profiles:
-                if proc_clean in self._profile_process_names(p):
-                    return p
-
-        # 3. Active profile or first profile fallback
+        matched = self.match_target_profile(process_name=process_name, domain=domain)
+        if matched is not None:
+            return matched
         if self.config.active_profile_id:
             active = self.get_profile_by_id(self.config.active_profile_id)
             if active:
@@ -396,11 +382,17 @@ class ProfileManager:
         """Return only an explicit process/domain match, without a fallback."""
         if domain:
             domain_clean = domain.casefold().strip().rstrip(".")
+            best = None
+            best_length = 0
             for profile in self.config.profiles:
                 if profile.target_domain:
-                    target = profile.target_domain.casefold().strip().lstrip(".").rstrip(".")
-                    if domain_clean == target or domain_clean.endswith(f".{target}"):
+                    target = profile.target_domain.casefold().strip().strip(".")
+                    if target and domain_clean == target:
                         return profile
+                    if len(target) > best_length and domain_clean.endswith(f".{target}"):
+                        best, best_length = profile, len(target)
+            if best is not None:
+                return best
         normalized_path = self._normalized_executable(executable_path)
         if normalized_path:
             for profile in self.config.profiles:

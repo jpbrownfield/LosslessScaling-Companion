@@ -167,6 +167,18 @@ class ScalingRecoveryTests(unittest.TestCase):
         self.assertFalse(self.automation._scaling_confirmation_failed)
         self.assertEqual(self.state.scaling_control_status["state"], "idle")
 
+    def test_browser_start_rechecks_focus_before_moving_a_window_after_cold_launch(self):
+        self.running = False
+        self.default.native_scaling_settings["OutputDisplayId"] = "1"
+        self.watcher.maintain_scaling_target_foreground.return_value = False
+        self.automation.window_manager = Mock()
+        self.assertFalse(self.automation.set_scaling(True, self.default, reason="browser_video",
+                                                     target_pid=42, target_hwnd=82))
+        self.assertEqual(self.events, ["launch", "ready"])
+        self.automation.window_manager.move_window_to_display.assert_not_called()
+        self.watcher.focus_window_identity.assert_not_called()
+        self.assertEqual(self.state.scaling_control_status["state"], "idle")
+
     def test_retry_can_restore_focus_from_lossless_scaling_after_startup(self):
         self.watcher.maintain_scaling_target_foreground.return_value = True
         self.watcher.target_is_foreground.side_effect = [True, True]

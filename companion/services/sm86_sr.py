@@ -42,7 +42,7 @@ def installed(packages):
                  and package.get("archive_sha256") == ARCHIVE_SHA256), None)
 
 
-def deployment_files(store, profile, *, host_version):
+def deployment_files(store, profile, *, host_version, packages=None):
     from .addon_host import addon_version_key
 
     mode = selection(profile.addon_config)
@@ -50,7 +50,7 @@ def deployment_files(store, profile, *, host_version):
         return []
     if addon_version_key(host_version) < addon_version_key("build-5-lsc.2"):
         raise ValueError("SM86 Super Resolution needs the current bundled Companion host; update it in Add-ons")
-    package = installed(store.list_packages())
+    package = installed(store.list_packages() if packages is None else packages)
     if package is None:
         raise ValueError("Install the SM86 Super Resolution backend in Add-ons before applying L-INT8 or M-INT8")
     payload = Path(package["payload_path"]).resolve(strict=True)

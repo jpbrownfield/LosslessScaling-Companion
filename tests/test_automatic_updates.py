@@ -119,7 +119,8 @@ class AutomaticUpdateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([profile.model_dump() for profile in self.manager.config.profiles], profiles_before)
         self.assertEqual(self.manager.config.addon_manager.version, "1.1.0")
 
-    async def discover_reshade_update(self, selected_version, *, other_version=None):
+    async def discover_reshade_update(self, selected_version, *, other_version=None,
+                                     staged=("6.8.0", "6.9.0"), latest="6.8.0"):
         profile = self.manager.config.profiles[0]
         profile.graphics.reshade.enabled = True
         profile.graphics.reshade.version = selected_version
@@ -129,18 +130,28 @@ class AutomaticUpdateTests(unittest.IsolatedAsyncioTestCase):
             other.graphics.reshade.version = other_version
             self.server.state.current_active_profile = other
         self.server.asset_store.list_packages = Mock(return_value=[
-            {"provider": "reshade", "version": "6.8.0"},
-            {"provider": "reshade", "version": "6.9.0"},
+            {"provider": "reshade", "version": version} for version in staged
         ])
         self.server.release_manager = Mock()
         self.server.release_manager.check.side_effect = lambda provider, **_: [
-            {"version": "6.8.0", "assets": [{"name": "ReShade_Setup_6.8.0_Addon.exe"}]}
+            {"version": latest, "assets": [{"name": f"ReShade_Setup_{latest}_Addon.exe"}]}
         ] if provider == "reshade" else []
-        self.server.release_manager.stage_release.return_value = {"provider": "reshade", "version": "6.8.0"}
+        self.server.release_manager.stage_release.return_value = {"provider": "reshade", "version": latest}
         with patch("companion.services.server.GraphicsSourceDetector.status", return_value={
             "reshade": {"detected": True, "version": "6.0.0"},
         }):
             return await CompanionWebSocketServer._refresh_addon_updates(self.server, force=True)
+
+    async def test_automatic_update_preserves_newer_unpinned_package_in_mixed_profiles(self):
+        staged = ("6.9.0", "6.11.0")
+        status = await self.discover_reshade_update(None, staged=staged, latest="6.10.0")
+        self.assertEqual(status["updates"], [])
+        status = await self.discover_reshade_update(None, other_version="6.8.0", staged=staged, latest="6.10.0")
+        self.assertEqual(status["updates"][0]["currentVersion"], "6.8.0")
+        await self.server.automatic_updates.run_pending()
+        unpinned, older = self.manager.config.profiles[:2]
+        self.assertIsNone(unpinned.graphics.reshade.version)
+        self.assertEqual(older.graphics.reshade.version, "6.10.0")
 
     async def test_cached_latest_package_does_not_hide_an_older_profile_pin(self):
         status = await self.discover_reshade_update("6.7.0")

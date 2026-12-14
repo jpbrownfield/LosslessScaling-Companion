@@ -243,7 +243,7 @@ class AutomationController:
             )
             from . import amd_nr
             if amd_nr.enabled(profile.addon_config):
-                amd_nr.prepare_cache(self.asset_store, self.profile_manager.config_dir)
+                amd_nr.prepare_cache(self.asset_store, self.profile_manager.config_dir, packages=packages)
         files = self.graphics_resolver.resolve(
             profile,
             lossless_scaling_exe=self.profile_manager.config.lossless_scaling_exe_path,
@@ -253,6 +253,7 @@ class AutomationController:
             # callers may still use ``None`` solely for legacy receipt tests.
             addon_manager_enabled=True if use_addon_manager else False,
             addon_manager_config=self.profile_manager.config.addon_manager,
+            packages=packages,
         )
         if profile and config_path:
             files.append({
@@ -558,6 +559,13 @@ class AutomationController:
                 and target_hwnd
                 and not self._targeted_gpu_test_active
             ):
+                # A cold launch can outlast the browser's fullscreen delay. Moving a
+                # maximized window can activate it, so check before touching it.
+                if (reason == "browser_video" and target_pid and self.process_watcher
+                        and not self.process_watcher.maintain_scaling_target_foreground(target_pid, target_hwnd)):
+                    self._set_control_status("idle", "Cancelled browser scaling after the target lost focus")
+                    self.overlay_indicator.set_border(None)
+                    return False
                 profile_gpu_id, profile_display_id = self._profile_gpu_route_ids(selected)
                 if profile_display_id:
                     explicit_route = self.gpu_router.route_for_ls_ids(
@@ -633,12 +641,10 @@ class AutomationController:
                 verified = False
                 for _ in range(3):
                     try:
-                        # A deferred edit must never focus the game over a
-                        # dashboard/editor the user returned to during reload.
-                        if _confirmation_retry:
-                            verified = self.process_watcher.maintain_scaling_target_foreground(target_pid, target_hwnd)
-                            break
-                        if reason == "profile_edit" or self._targeted_gpu_test_active:
+                        # Deferred requests may restore focus from LS itself, but must
+                        # respect a user switch to another application.
+                        if (_confirmation_retry or reason in {"browser_video", "profile_edit"}
+                                or self._targeted_gpu_test_active):
                             verified = self.process_watcher.maintain_scaling_target_foreground(
                                 target_pid, target_hwnd
                             )

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 from websockets.legacy.client import connect
 
+from companion.core.models import Profile, ReshadeConfig
 from companion.core.profile_manager import ProfileManager
 from companion.core.state import AppState
 from companion.services.server import CompanionWebSocketServer
@@ -88,6 +89,27 @@ class StatePublicationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AppStateTests(unittest.TestCase):
+    def test_runtime_snapshot_copies_status_without_traversing_profile_settings(self):
+        class UnusedSetting(dict):
+            def __deepcopy__(self, memo):
+                raise AssertionError("Runtime status copied editor settings")
+
+        state = AppState()
+        profile = Profile(name="Game", reshade=ReshadeConfig(menu_proxy_enabled=False))
+        profile.addon_config = UnusedSetting()
+        state.current_active_profile = profile
+        state.current_scaled_target = {"window": {"title": "Game"}}
+        snapshot = state.runtime_snapshot()
+        self.assertEqual(snapshot["activeProfile"], {
+            "id": profile.id, "name": "Game",
+            "graphics": {"neural_render": {"implementation": profile.graphics.neural_render.implementation}},
+            "reshade": {"menu_proxy_enabled": False},
+        })
+        snapshot["scalingTarget"]["window"]["title"] = "Changed"
+        self.assertEqual(state.current_scaled_target["window"]["title"], "Game")
+        state.current_active_profile = None
+        self.assertIsNone(state.runtime_snapshot()["activeProfile"])
+
     def test_unchanged_values_do_not_publish_and_snapshot_is_independent(self):
         state = AppState()
         changed = Mock()

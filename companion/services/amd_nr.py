@@ -51,9 +51,9 @@ def verified_files(package):
     return result
 
 
-def prepare_cache(store, config_dir):
+def prepare_cache(store, config_dir, *, packages=None):
     """Seed once into writable user data. Never edit the immutable package DB."""
-    package = installed(store.list_packages())
+    package = installed(store.list_packages() if packages is None else packages)
     if package is None:
         return
     destination = cache_path(config_dir)
@@ -78,11 +78,11 @@ def prepare_cache(store, config_dir):
         os.replace(temporary, marker)
 
 
-def deployment_files(store, profile, *, host_version):
+def deployment_files(store, profile, *, host_version, packages=None):
     from .addon_host import addon_version_key
     if not enabled(profile.addon_config):
         return []
-    package = installed(store.list_packages())
+    package = installed(store.list_packages() if packages is None else packages)
     # NVIDIA profiles do not need the optional AMD download. The native AMD
     # addon reports a missing runtime when an AMD capture actually arrives.
     if package is None:

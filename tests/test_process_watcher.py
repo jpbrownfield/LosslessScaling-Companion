@@ -17,13 +17,17 @@ class ProcessWatcherScalingControlTests(unittest.TestCase):
     def test_ui_readiness_requires_managed_wpf_window_and_a_response(self):
         watcher, _ = self.make_watcher()
         module = "companion.services.process_watcher.user32."
-        for owner, class_name, style, reply, expected in (
-            (42, "HwndWrapper[LS]", 0x00C00000, 1, True),
-            (42, "HwndWrapper[LS]", 0x00C00000, 0, False),
-            (99, "HwndWrapper[LS]", 0x00C00000, 1, False),
-            (42, "Overlay", 0x80000000, 1, False),
-            (42, "HwndWrapper[LS]", 0x40000000 | 0x00C00000, 1, False),
+        for simulation, owner, class_name, style, reply, expected in (
+            (False, 42, "HwndWrapper[LS]", 0x00C00000, 1, True),
+            (False, 42, "HwndWrapper[LS]", 0x00C00000, 0, False),
+            (False, 99, "HwndWrapper[LS]", 0x00C00000, 1, False),
+            (False, 42, "Overlay", 0x80000000, 1, False),
+            (False, 42, "HwndWrapper[LS]", 0x40000000 | 0x00C00000, 1, False),
+            (False, 42, "WindowsForms10.Window.8.app.0.123", 0x00C00000, 1, False),
+            (True, 42, "WindowsForms10.Window.8.app.0.123", 0x00C00000, 1, True),
+            (True, 42, "WindowsForms10.Window.8.app.0.123", 0x00C00000, 0, False),
         ):
+            watcher.state.simulation_mode = simulation
             with self.subTest(owner=owner, class_name=class_name, reply=reply):
                 def enum(callback, _):
                     return callback(123, 0)

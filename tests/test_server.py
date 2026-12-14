@@ -1844,6 +1844,20 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(trigger_hotkey.call_count, 2)
 
     @patch("companion.services.automation.InputSimulator.trigger_hotkey", return_value=True)
+    async def test_fullscreen_enter_after_app_switch_leaves_new_window_in_foreground(self, trigger_hotkey):
+        self.manager.config.global_hotkey.activation_delay_ms = 0
+        watcher = Mock()
+        watcher.get_foreground_window_info.return_value = ProcessInfo(123, "chrome.exe", "chrome.exe", "Video", 456)
+        watcher.target_is_foreground.return_value = False
+        self.server.process_watcher = self.automation.process_watcher = watcher
+        await self.server.handle_fullscreen_event({
+            "event": "FULLSCREEN_ENTER", "domain": "youtube.com", "processName": "chrome.exe",
+        })
+        watcher.target_is_foreground.assert_called_once_with(123, 456)
+        watcher.focus_window_identity.assert_not_called()
+        trigger_hotkey.assert_not_called()
+
+    @patch("companion.services.automation.InputSimulator.trigger_hotkey", return_value=True)
     async def test_quick_fullscreen_exit_cancels_pending_activation(self, trigger_hotkey):
         self.manager.config.global_hotkey.activation_delay_ms = 200
         event = {

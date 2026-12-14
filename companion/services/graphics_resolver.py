@@ -24,10 +24,12 @@ class GraphicsResolver:
     def __init__(self, store: AssetStore):
         self.store = store
 
-    def _package(self, provider: str, config: ManagedPackageConfig) -> Optional[Dict]:
+    def _package(self, provider: str, config: ManagedPackageConfig, packages=None) -> Optional[Dict]:
         if not config.enabled:
             return None
-        candidates = [item for item in self.store.list_packages() if item.get("provider") == provider]
+        if packages is None:
+            packages = self.store.list_packages()
+        candidates = [item for item in packages if item.get("provider") == provider]
         if provider == "ls-addon-manager":
             candidates = [
                 item for item in candidates
@@ -42,8 +44,7 @@ class GraphicsResolver:
         if not candidates:
             requested = config.version or "an installed version"
             raise GraphicsResolutionError(f"{provider} requires {requested}; stage it before applying")
-        candidates.sort(key=lambda item: addon_version_key(item.get("version")), reverse=True)
-        return candidates[0]
+        return max(candidates, key=lambda item: addon_version_key(item.get("version")))
 
     @staticmethod
     def _require_x64(path: Path, label: str) -> Path:
@@ -285,6 +286,7 @@ class GraphicsResolver:
         reshade_overlay_hotkey: str = "end",
         addon_manager_enabled: Optional[bool] = False,
         addon_manager_config: Optional[ManagedPackageConfig] = None,
+        packages: Optional[List[Dict]] = None,
     ) -> List[Dict]:
         if profile is None:
             return []
@@ -310,9 +312,12 @@ class GraphicsResolver:
         ):
             raise GraphicsResolutionError("Enable the Companion Addon Host to load graphics add-ons or custom DLLs")
         if addon_manager_enabled is True:
+            if packages is None:
+                packages = self.store.list_packages()
             manager_package = self._package(
                 "ls-addon-manager",
                 addon_manager_config or ManagedPackageConfig(enabled=True),
+                packages,
             )
             manager_files = self._recipe_files(manager_package)
             if not any(
@@ -323,8 +328,8 @@ class GraphicsResolver:
                     "Companion Addon Host package has no Lossless.dll deployment entry"
                 )
             files.extend(manager_files)
-            files.extend(sm86_sr.deployment_files(self.store, profile, host_version=manager_package["version"]))
-            files.extend(amd_nr.deployment_files(self.store, profile, host_version=manager_package["version"]))
+            files.extend(sm86_sr.deployment_files(self.store, profile, host_version=manager_package["version"], packages=packages))
+            files.extend(amd_nr.deployment_files(self.store, profile, host_version=manager_package["version"], packages=packages))
             files.append(
                 {
                     "relative_path": "Lossless_original.dll",
@@ -341,6 +346,7 @@ class GraphicsResolver:
             reshade_package = self._package(
                 "reshade",
                 graphics.reshade.model_copy(update={"enabled": reshade_selected}),
+                packages,
             )
             if reshade_package:
                 has_selected_reshade_config = bool(
@@ -364,7 +370,7 @@ class GraphicsResolver:
                         source_path=str(self._blank_neural_reshade_config(profile.id, reshade_overlay_hotkey)),
                         role="neural_reshade_config", source_package="generated/reshade-config"))
 
-            special_k_package = self._package("special-k", graphics.special_k)
+            special_k_package = self._package("special-k", graphics.special_k, packages)
             if special_k_package:
                 files.extend(
                     item for item in self._recipe_files(special_k_package)
@@ -391,7 +397,7 @@ class GraphicsResolver:
 
         neural = graphics.neural_render
         if neural.implementation == "ls_reshade_feeder":
-            feeder_package = self._package("dlss5-feeder", neural.package)
+            feeder_package = self._package("dlss5-feeder", neural.package, packages)
             if feeder_package is None:
                 raise GraphicsResolutionError("The LS ReShade/Feeder recipe package is disabled")
             files.extend(self._recipe_files(feeder_package))
@@ -401,7 +407,7 @@ class GraphicsResolver:
             and profile.reshade.enabled
             and (profile.reshade.managed_profile_id or profile.reshade.preset_path)
         )
-        reshade_package = self._package("reshade", graphics.reshade)
+        reshade_package = self._package("reshade", graphics.reshade, packages)
         if reshade_package:
             recipe_files = self._recipe_files(reshade_package)
             if has_selected_reshade_config:
@@ -414,7 +420,7 @@ class GraphicsResolver:
                     != "reshade.ini"
                 ]
             files.extend(recipe_files)
-        special_k_package = self._package("special-k", graphics.special_k)
+        special_k_package = self._package("special-k", graphics.special_k, packages)
         if special_k_package:
             # Companion owns the per-profile local-injection config. Ignore any
             # generic dxgi.ini bundled in the package recipe.

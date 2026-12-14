@@ -14,6 +14,28 @@ def _unique(prefix="test"):
 
 
 class SingleInstanceGuardTests(unittest.TestCase):
+    def test_second_launch_signals_owner_before_touching_profile_storage(self):
+        from companion.main import CompanionApplication
+        with patch("companion.main.SingleInstanceGuard") as factory, patch("companion.main.ProfileManager") as manager:
+            guard = factory.return_value
+            guard.acquire.return_value = False
+            CompanionApplication().start()
+            guard.request_dashboard.assert_called_once_with()
+            manager.assert_not_called()
+            guard.release.assert_not_called()
+
+    def test_initialization_failure_releases_guard(self):
+        from companion.main import CompanionApplication
+        with patch("companion.main.SingleInstanceGuard") as factory, patch("companion.main.ProfileManager") as manager:
+            guard = factory.return_value
+            def fail(config_dir):
+                guard.acquire.assert_called_once_with()
+                raise OSError("unreadable settings")
+            manager.side_effect = fail
+            with self.assertRaisesRegex(OSError, "unreadable"):
+                CompanionApplication().start()
+            guard.release.assert_called_once_with()
+
     def test_dashboard_request_is_pid_bound_and_consumed_once(self):
         with tempfile.TemporaryDirectory() as directory, patch(
             "companion.services.single_instance._lock_file_path", return_value=Path(directory) / "companion.lock"

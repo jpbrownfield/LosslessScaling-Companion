@@ -1525,9 +1525,15 @@ class CompanionWebSocketServer:
                     self.component_operation_status["version"] = str(release.get("version") or "")
                 automatic = websocket is self._automatic_update_client
                 release_version = str(release.get("version") or "")
-                if (automatic and provider == "ls-addon-manager" and self.config.addon_manager.version
-                        and not newer_addon_version(self.config.addon_manager.version, release_version)):
-                    raise ValueError("The Echo release is no longer newer than the selected version")
+                staged_version = None
+                if automatic:
+                    # Capture the effective unpinned version before staging changes it.
+                    packages = await asyncio.to_thread(self.asset_store.list_packages)
+                    staged_version = self._latest_staged_versions(packages).get(provider)
+                    if provider == "ls-addon-manager":
+                        current = self.config.addon_manager.version or staged_version
+                        if current and not newer_addon_version(current, release_version):
+                            raise ValueError("The Echo release is no longer newer than the selected version")
                 assets = list(release.get("assets") or [])
 
                 def asset_priority(asset: Dict) -> tuple:
@@ -1596,7 +1602,8 @@ class CompanionWebSocketServer:
                 for profile in self.config.profiles:
                     component = getattr(profile.graphics, provider.replace("-", "_"))
                     if component.enabled or (provider == "reshade" and profile.reshade and profile.reshade.enabled):
-                        if automatic and component.version and not newer_addon_version(component.version, release_version):
+                        current = component.version or staged_version
+                        if automatic and current and not newer_addon_version(current, release_version):
                             continue
                         component.version = str(result.get("version") or "") or None
                         updated_profiles.add(profile.id)
@@ -2413,6 +2420,8 @@ class CompanionWebSocketServer:
             logger.info(f"Triggering Lossless Scaling for fullscreen enter in {delay_ms}ms...")
             # Run delay asynchronously without blocking the event loop
             await asyncio.sleep(delay_ms / 1000.0)
+            if not self.process_watcher.target_is_foreground(foreground.pid, foreground.hwnd):
+                return
             
             # Fire hardware hotkey
             await asyncio.to_thread(
@@ -2460,6 +2469,17 @@ class CompanionWebSocketServer:
         await self.broadcast_state()
 
     @staticmethod
+    def _latest_staged_versions(packages):
+        latest = {}
+        for package in packages:
+            provider, version = package.get("provider"), package.get("version")
+            if provider and version and (
+                provider not in latest or addon_version_key(version) > addon_version_key(latest[provider])
+            ):
+                latest[provider] = version
+        return latest
+
+    @staticmethod
     def _same_addon_version(left: str, right: str) -> bool:
         if str(left).startswith("build-") or str(right).startswith("build-"):
             return addon_version_key(left) == addon_version_key(right)
@@ -2498,16 +2518,13 @@ class CompanionWebSocketServer:
                     logger.warning("Daily add-on update check failed for %s: %s", provider, error)
                     return provider, None
 
-            checked, sources = await asyncio.gather(
+            checked, sources, packages = await asyncio.gather(
                 asyncio.gather(*(check(provider) for provider in check_providers)),
                 self._run_background_thread(GraphicsSourceDetector.status),
+                self._run_background_thread(self.asset_store.list_packages),
             )
             latest = {provider: release for provider, release in checked if release}
-            packages = self.asset_store.list_packages()
-            installed = {
-                provider: [str(item.get("version") or "") for item in packages if item.get("provider") == provider]
-                for provider in providers
-            }
+            installed = self._latest_staged_versions(packages)
             # Staged packages and external installers are fallbacks for an
             # unselected integration, never evidence that a pinned profile was updated.
             selected = {provider: [] for provider in providers}
@@ -2518,7 +2535,7 @@ class CompanionWebSocketServer:
                     component = getattr(profile.graphics, provider.replace("-", "_"))
                     if component.enabled or (provider == "reshade" and profile.reshade and profile.reshade.enabled):
                         # Match the resolver's selection for an unpinned profile.
-                        version = component.version or max(installed[provider], default="")
+                        version = component.version or installed.get(provider)
                         if version:
                             selected[provider].append(version)
             source_versions = {
@@ -2538,7 +2555,7 @@ class CompanionWebSocketServer:
                     continue
                 latest_version = str(release.get("version") or "")
                 current_versions = selected[provider] or (
-                    [max(installed[provider])] if installed[provider] else []
+                    [installed[provider]] if provider in installed else []
                 )
                 if not current_versions and source_versions.get(provider):
                     current_versions = [source_versions[provider]]
@@ -3105,23 +3122,6 @@ class CompanionWebSocketServer:
             },
         } for profile in self.profile_manager.config.profiles]
 
-    def _active_profile_status(self) -> Optional[Dict]:
-        return self._active_profile_status_for(self.state.current_active_profile)
-
-    @staticmethod
-    def _active_profile_status_for(profile) -> Optional[Dict]:
-        if profile is None:
-            return None
-        return {
-            "id": profile.id,
-            "name": profile.name,
-            "graphics": {"neural_render": {
-                "implementation": profile.graphics.neural_render.implementation,
-            }},
-            "reshade": {"menu_proxy_enabled": profile.reshade.menu_proxy_enabled}
-            if profile.reshade else None,
-        }
-
     async def send_full_data_update(self, websocket: WebSocketServerProtocol, visible_windows_only: bool = True) -> None:
         await websocket.send(await self._full_data_payload(visible_windows_only))
 
@@ -3275,18 +3275,8 @@ class CompanionWebSocketServer:
     def _runtime_payload(self) -> Dict:
         # No disk recovery scans, GPU enumeration, or configuration writes on
         # this path. Those belong to their explicit status/configuration APIs.
-        revision, state = self.state.snapshot()
-        profile = state["current_active_profile"]
         return {
-            "stateRevision": revision,
-            "simulationMode": state["simulation_mode"],
-            "isScalingActive": state["is_scaling_active"],
+            **self.state.runtime_snapshot(),
             "losslessScalingFound": self._lossless_scaling_found(),
-            "losslessScalingRunning": state["lossless_scaling_running"],
-            "activeProfile": self._active_profile_status_for(profile),
-            "scalingTarget": state["current_scaled_target"],
-            "dynamicLimiter": state["dynamic_limiter_status"],
-            "scalingControl": state["scaling_control_status"],
-            "gpuIndexMapping": state["gpu_mapping_status"],
             "gloamHdrStatus": self.automation.gloam_integration.snapshot(),
         }

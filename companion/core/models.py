@@ -310,10 +310,15 @@ class Profile(BaseModel):
         if value is None:
             return []
         values = value.split(",") if isinstance(value, str) else value
+        if not isinstance(values, (list, tuple, set, frozenset)):
+            raise ValueError("Expected a list of targets or a comma-separated string")
         normalized = []
+        seen = set()
         for item in values:
             item = str(item).strip()
-            if item and item.casefold() not in {entry.casefold() for entry in normalized}:
+            key = item.casefold()
+            if item and key not in seen:
+                seen.add(key)
                 normalized.append(item)
         return normalized
 

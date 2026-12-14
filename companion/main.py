@@ -62,7 +62,11 @@ class CompanionApplication:
     def __init__(self, config_dir: Optional[Path] = None):
         runtime_log_buffer()
         self.simulation_mode = simulation_mode_enabled()
-        self.profile_manager = ProfileManager(config_dir)
+        self.config_dir = config_dir
+        self._instance_guard: Optional[SingleInstanceGuard] = None
+
+    def _initialize(self):
+        self.profile_manager = ProfileManager(self.config_dir)
         try:
             log_path = configure_runtime_logging(self.profile_manager.config_dir)
             logger.info("Companion session starting (simulation=%s); persistent log: %s", self.simulation_mode, log_path)
@@ -195,7 +199,6 @@ class CompanionApplication:
         self._shutdown_lock = threading.Lock()
         self._shutdown_complete = threading.Event()
         self._shutdown_watchdog_started = False
-        self._instance_guard: Optional[SingleInstanceGuard] = None
         self._native_auto_scale_enforced = False
         self._next_native_auto_scale_check = 0.0
         self.tray = CompanionTrayIcon(
@@ -408,14 +411,7 @@ class CompanionApplication:
                 target_info.is_active, self.state.current_scaled_target)
 
     def start(self):
-        try:
-            configure_runtime_logging(self.profile_manager.config_dir)
-        except OSError:
-            logger.exception("Could not open the persistent Companion log")
-        logger.info("Initializing LS Companion...")
-        self._instance_guard = SingleInstanceGuard(
-            "simulation" if self.simulation_mode else "companion"
-        )
+        self._instance_guard = SingleInstanceGuard("simulation" if self.simulation_mode else "companion")
         if not self._instance_guard.acquire():
             if self._instance_guard.request_dashboard():
                 logger.info("Requested dashboard activation in the running Companion")
@@ -431,6 +427,18 @@ class CompanionApplication:
                 flush=True,
             )
             return
+        try:
+            self._initialize()
+        except BaseException:
+            self._instance_guard.release()
+            self._instance_guard = None
+            raise
+        try:
+            self._run()
+        finally:
+            self.stop()
+
+    def _run(self):
         self.running = True
 
         try:
@@ -465,8 +473,6 @@ class CompanionApplication:
             self.tray.run()
         except KeyboardInterrupt:
             self.request_stop()
-        finally:
-            self.stop()
 
     def stop(self):
         if self._shutdown_complete.is_set():
@@ -507,14 +513,14 @@ class CompanionApplication:
                 self.loop.call_soon_threadsafe(lambda: None)
             if self.server_thread and self.server_thread is not threading.current_thread():
                 self.server_thread.join(timeout=3)
+            if any(thread and thread.is_alive() for thread in (self.server_thread, self.monitor_thread)):
+                logger.error("Companion workers are still stopping; holding the instance guard until exit")
+                return
             guard = getattr(self, "_instance_guard", None)
             if guard is not None:
                 guard.release()
                 self._instance_guard = None
-            if self.server_thread and self.server_thread.is_alive():
-                logger.error("Server thread did not stop during the graceful shutdown window")
-            else:
-                self._shutdown_complete.set()
+            self._shutdown_complete.set()
 
 
 

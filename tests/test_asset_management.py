@@ -845,9 +845,12 @@ class GraphicsResolverTests(unittest.TestCase):
                 "source": "Lossless.dll", "destination": "Lossless.dll", "role": "addon_manager_host",
             }]}),
         })
-        return GraphicsResolver(store).resolve(
-            profile, lossless_scaling_exe=str(executable), addon_manager_enabled=True,
-        )
+        with patch.object(store, "list_packages", wraps=store.list_packages) as scan:
+            plan = GraphicsResolver(store).resolve(
+                profile, lossless_scaling_exe=str(executable), addon_manager_enabled=True,
+            )
+        scan.assert_called_once_with()
+        return plan
 
 
 if __name__ == "__main__":

@@ -7,6 +7,33 @@ const html = fs.readFileSync('companion/ui/dashboard.html', 'utf8');
 const code = html.slice(html.indexOf('    function renderProfiles()'),
   html.indexOf('    function renderReshadeProfileChoices('));
 
+test('process search preserves the profile count and the empty profile action opens Add', () => {
+  let clicks = 0;
+  const button = {};
+  const nodes = {
+    profileList: {dataset: {}, querySelector: () => button}, profileSearch: {value: 'game'},
+    profileCount: {}, procSearch: {value: 'game'}, processList: {},
+    addProfileBtn: {click() { clicks++; }}
+  };
+  const context = vm.createContext({
+    document: {getElementById: id => nodes[id]}, profiles: [],
+    runningProcesses: [{name: 'game.exe', pid: 1}], dashboardSessionToken: 'session',
+    profileTargets: () => '', escapeHtml: value => value,
+  });
+  vm.runInContext(html.slice(html.indexOf('    function renderProcesses()'),
+    html.indexOf('    function profileAvatar(')) + code, context);
+  context.renderProfiles();
+  button.onclick();
+  assert.equal(clicks, 1);
+  context.renderProcesses();
+  assert.equal(nodes.profileCount.textContent, '0 matching profiles');
+  assert.match(nodes.processList.innerHTML, /game\.exe/);
+  context.profiles = [{name: 'Editor'}];
+  context.renderProfiles();
+  assert.match(nodes.profileList.innerHTML, /No matching profiles/);
+  assert.doesNotMatch(nodes.profileList.innerHTML, /Add your first profile/);
+});
+
 test('unchanged config pushes preserve profile buttons and loaded icons', () => {
   let replacements = 0;
   const list = {dataset: {}, set innerHTML(value) { replacements++; this.markup = value; }};

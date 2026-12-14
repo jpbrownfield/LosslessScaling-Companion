@@ -94,6 +94,27 @@ class AppState:
                 if not name.startswith("_")
             })
 
+    def runtime_snapshot(self) -> dict:
+        """Capture one dashboard revision without copying saved profile settings."""
+        with self._lock:
+            profile = self.current_active_profile
+            return {
+                "stateRevision": self._revision,
+                "simulationMode": self.simulation_mode,
+                "isScalingActive": self.is_scaling_active,
+                "losslessScalingRunning": self.lossless_scaling_running,
+                "activeProfile": {
+                    "id": profile.id,
+                    "name": profile.name,
+                    "graphics": {"neural_render": {"implementation": profile.graphics.neural_render.implementation}},
+                    "reshade": {"menu_proxy_enabled": profile.reshade.menu_proxy_enabled} if profile.reshade else None,
+                } if profile else None,
+                "scalingTarget": copy.deepcopy(self.current_scaled_target),
+                "dynamicLimiter": copy.deepcopy(self.dynamic_limiter_status),
+                "scalingControl": copy.deepcopy(self.scaling_control_status),
+                "gpuIndexMapping": copy.deepcopy(self.gpu_mapping_status),
+            }
+
     def mark_scaling_toggled(self, new_state: Optional[bool] = None) -> bool:
         with self._lock:
             if new_state is not None:
