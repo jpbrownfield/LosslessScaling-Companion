@@ -2450,13 +2450,19 @@
       const body = document.getElementById('dynamicLimiterBenchmarkTrace');
       body.replaceChildren();
       if (!summary) return;
+      if (summary.stage) {
+        document.getElementById('dynamicLimiterBenchmarkSummary').textContent =
+          `Cap check ${summary.status}. ${summary.failure_reason}`;
+        return;
+      }
       if (summary.policy_version !== 1) {
         document.getElementById('dynamicLimiterBenchmarkSummary').textContent = 'Previous report used the retired LS utilization target. Run the headroom benchmark for a current result.';
         return;
       }
       const resolution = result.workloadResolution;
       document.getElementById('dynamicLimiterBenchmarkSummary').textContent =
-        `${summary.status === 'running' ? 'Running' : summary.status === 'pass' ? 'Reserve sustained' : 'Reserve not verified'}: ${summary.target_percent}% GPU headroom` +
+        `${summary.status === 'running' ? 'Running' : (summary.headroom_status ?? summary.status) === 'pass' ? 'Reserve sustained' : 'Reserve not verified'}: ${summary.target_percent}% GPU headroom` +
+        `${summary.adaptive_recovery ? ` | Adaptive recovery: ${summary.adaptive_recovery.status}` : ''}` +
         `${resolution ? ` | ${resolution.width} x ${resolution.height}` : ''}` +
         ` | ${summary.status === 'running' ? 'Current limit' : 'Final limit'}: ${summary.final_limit ?? 'unavailable'} FPS | Adjustments: ${summary.adjustment_count ?? 0}` +
         ` | ${summary.status === 'running' ? 'Current headroom' : 'Settling headroom median'}: ${summary.settling_headroom_percent?.median ?? 'unavailable'}%` +
@@ -2518,6 +2524,8 @@
         ? 'A benchmark capture is running.'
         : msg.lastExitCode === 0
           ? 'Test completed. Results are shown below and the full JSON report was retained.'
+          : msg.lastExitCode === 4 && msg.result?.dynamicLimiter?.status === 'inconclusive'
+            ? 'Test inconclusive. See the measured results below.'
           : msg.lastExitCode != null
             ? `Test failed with exit code ${msg.lastExitCode}${msg.lastError ? `: ${msg.lastError}` : '.'}`
         : msg.ready

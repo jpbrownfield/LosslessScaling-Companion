@@ -33,6 +33,7 @@ class RtssProfileManager:
 
     def __init__(self, configured_path: Optional[str] = None):
         self.configured_path = configured_path
+        self.last_update_notified: Optional[bool] = None
 
     @contextmanager
     def temporary_detection_level(self, profile: Profile, *, level: int = 3):
@@ -179,7 +180,7 @@ class RtssProfileManager:
         profile.rtss.managed_target_process = process_name
         profile.rtss.managed_install_path = str(root)
         profile.rtss.original_values = original
-        self._notify_rtss(root)
+        self.last_update_notified = self._notify_rtss(root)
         logging.getLogger("LSCompanion.RTSS").info("Applied %s FPS cap to %s using %s (profile=%s, path=%s)",
                                                  values["Limit"], process_name, profile.rtss.limit_method, profile.name, profile_path)
         return profile_path
@@ -377,9 +378,9 @@ class RtssProfileManager:
             return raw.decode("mbcs" if os.name == "nt" else "latin-1")
 
     @staticmethod
-    def _notify_rtss(root: Path) -> None:
+    def _notify_rtss(root: Path) -> bool:
         if os.name != "nt":
-            return
+            return False
         for dll_name in ("RTSSHooks64.dll", "RTSSHooks.dll"):
             dll_path = root / dll_name
             if not dll_path.is_file():
@@ -389,6 +390,7 @@ class RtssProfileManager:
                 update.argtypes = []
                 update.restype = None
                 update()
-                return
+                return True
             except (OSError, AttributeError):
                 continue
+        return False

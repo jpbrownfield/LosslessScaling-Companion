@@ -114,6 +114,11 @@ void record_input_event() {
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    static const UINT set_shader_load = RegisterWindowMessageW(L"LSCompanion.Benchmark.SetShaderLoad.v1");
+    if (set_shader_load && message == set_shader_load && wparam >= 16 && wparam <= 4096) {
+        g_options.shader_load = static_cast<int>(wparam);
+        return g_options.shader_load;
+    }
     switch (message) {
     case WM_KEYDOWN:
         if (wparam == VK_F15 && !(lparam & (1u << 30))) {

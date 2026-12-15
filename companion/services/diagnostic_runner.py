@@ -130,7 +130,7 @@ class DiagnosticRunner:
             ("rtss", "RTSS integration readiness", self._rtss),
             ("startup", "Windows startup integration", self._startup),
             ("runtime", "Companion runtime and WebSocket state", self._runtime),
-            ("rtss_adaptive_benchmark", "Adaptive RTSS: initial monitor GPU and monitoring overhead (about 8 minutes)", self._rtss_adaptive_benchmark),
+            ("rtss_adaptive_benchmark", "Adaptive RTSS cap enforcement and GPU headroom recovery", self._rtss_adaptive_benchmark),
         )
 
     def _nr_capture_trace(self) -> Dict:
@@ -2201,8 +2201,11 @@ class DiagnosticRunner:
             else:
                 archive = None
             return self._result(status, "Adaptive RTSS acceptance: "+verdict.get("status", "failed before verdict")+
-                                ". Telemetry, source-cap response, LS benefit, and observer overhead are reported separately.",
+                                ". Measures source cap response and GPU headroom recovery under a fixed render load.",
                                 exitCode=code, verdict=verdict, capResponse=report.get("cap_response"),
+                                unscaledCapResponse=report.get("unscaled_cap_response"),
+                                scaledCapResponse=report.get("scaled_cap_response"),
+                                renderPressure=report.get("render_pressure"),
                                 evidenceArchive=Path(archive).name if archive else None,
                                  singleGpuIdentity=report.get("single_gpu_identity"),
                                  singleGpuRequest=report.get("single_gpu_request"),

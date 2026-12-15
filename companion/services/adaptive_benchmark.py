@@ -10,7 +10,8 @@ import math
 import time
 from pathlib import Path
 
-from .benchmark_metrics import read_presentmon_csv, summarize_presentmon_rows, presentmon_time_seconds
+from .benchmark_metrics import (read_presentmon_csv, summarize_presentmon_rows,
+                                presentmon_time_seconds, source_frame_interval_ms)
 from .performance_benchmark import PresentMonCapture
 
 
@@ -47,7 +48,79 @@ def capture_metrics(paths, pid, chain=None, warmup=2.):
     summary["swapchain_verified"] = chain is not None and bool(rows)
     summary["raw_rows"] = len(rows)
     summary["observed_process_rows"] = observed
+    cutoff = min(times) + warmup if times else 0
+    intervals = [(timestamp, interval) for row, timestamp in zip(rows, timestamps)
+                 if timestamp is not None and timestamp >= cutoff
+                 and (interval := source_frame_interval_ms(row)) is not None and interval > 0]
+    bins = {int(timestamp - cutoff) for timestamp, _ in intervals}
+    summary["timed_intervals"] = len(intervals)
+    summary["covered_seconds"] = len(bins)
+    summary["frame_time_seconds"] = sum(value for _, value in intervals) / 1000
+    summary["source_fps"] = 1000 / statistics.fmean(value for _, value in intervals) if intervals else None
     return summary
+
+
+def _sufficient_source_timing(summary, seconds):
+    return (summary["timed_intervals"] >= max(30, .8 * summary["rows"])
+            and summary["covered_seconds"] >= math.ceil(seconds - 2)
+            and summary["frame_time_seconds"] >= .8 * (seconds - 2)
+            and summary["span_seconds"] >= seconds - 1)
+
+
+def measure_source_cap(*, rtss, profile, presentmon, directory, process_names, source_pid,
+                       cap, seconds=8.):
+    if rtss.read_limit(profile) != cap:
+        raise RuntimeError(f"RTSS cap readback failed at {cap} FPS")
+    capture = PresentMonCapture(presentmon, Path(directory), process_id=source_pid)
+    try:
+        capture.start(process_names, seconds)
+        capture.wait(timeout=seconds + 15)
+        summary = capture_metrics(capture.csv_files(), source_pid)
+    finally:
+        capture.stop()
+    fps = summary["source_fps"]
+    enough = _sufficient_source_timing(summary, seconds)
+    return {"requested_cap": cap, "measured_fps": fps, "rows": summary["rows"],
+            "span_seconds": summary["span_seconds"], "sufficient_evidence": enough,
+            "timed_intervals": summary["timed_intervals"], "covered_seconds": summary["covered_seconds"],
+            "runtime_enforced": bool(enough and abs(fps - cap) <= max(1., cap * .03)),
+            "raw_rows": summary["raw_rows"], "observed_process_rows": summary["observed_process_rows"],
+            "source_pid": source_pid, "update_profiles_called": rtss.last_update_notified}
+
+
+def headroom_recovery(samples, headroom, before, after, target):
+    """Verify that a controller reduction under pressure preceded sustained reserve."""
+    limit = before["requested_cap"]
+    pressure_time = None
+    for row in samples:
+        current = row.get("current_limit")
+        if current is None:
+            continue
+        reserve = row.get("gpu_headroom_percent")
+        if current < limit and reserve is not None and reserve < target:
+            pressure_time = row["elapsed_seconds"]
+            break
+        limit = current
+    result = {"status": "inconclusive", "before": before, "after": after,
+              "pressure_adjustment_seconds": pressure_time}
+    if pressure_time is None:
+        return {**result, "status": "unexercised", "reason": "No controller reduction under measured GPU pressure"}
+    if not before["sufficient_evidence"] or not after["sufficient_evidence"]:
+        return {**result, "reason": "Insufficient source frame timing under the fixed render load"}
+    final = after["requested_cap"]
+    tolerance = max(1., final * .03)
+    if after["measured_fps"] > final + tolerance:
+        return {**result, "status": "fail", "reason": "Measured source rate exceeds the controller's final cap"}
+    delta = before["measured_fps"] - final
+    if (delta <= tolerance or not after["runtime_enforced"]
+            or before["measured_fps"] - after["measured_fps"] < delta * .4):
+        return {**result, "reason": "Source FPS did not show a distinguishable response to the controller reduction"}
+    if not headroom["sustained_target_reached"]:
+        return {**result, "status": "fail", "reason": "The controller did not sustain the requested GPU reserve"}
+    if (samples[-1]["elapsed_seconds"] - pressure_time + 1 < headroom["settling_seconds"]
+            or headroom["settling_headroom_percent"]["median"] <= reserve):
+        return {**result, "reason": "A full settling window with improved GPU headroom was not observed"}
+    return {**result, "status": "pass", "reason": "Source FPS fell and the GPU headroom reserve recovered"}
 
 
 def summarize_overhead(phases):
@@ -178,13 +251,12 @@ def cap_response_check(*, rtss, profile, presentmon, directory, process_names, s
         capture.wait(timeout=seconds+15)
         source = capture_metrics(capture.csv_files(), source_pid)
         baseline = [p.get("source",{}).get("metrics",{}).get("frame_time_ms",{}).get("mean") for p in baseline_phases]
-        mean = source["metrics"]["frame_time_ms"]["mean"]
-        if (not mean or not baseline or any(x is None or x <= 0 for x in baseline)
-                or source["rows"] < 30 or source["span_seconds"] < seconds-2):
+        if (not _sufficient_source_timing(source, seconds) or not baseline
+                or any(x is None or x <= 0 for x in baseline)):
             return {"status":"inconclusive", "reason":"Insufficient source-rate ETW evidence",
                     "source_rows": source["rows"], "source_span_seconds": source["span_seconds"],
                     "initial_cap": fixed_cap, "trial_cap": trial}
-        before, after = statistics.mean(1000/x for x in baseline), 1000/mean
+        before, after = statistics.mean(1000/x for x in baseline), source["source_fps"]
         was_limited = abs(before-fixed_cap) <= max(1., fixed_cap*.03)
         matched = abs(after-trial) <= max(1.,trial*.03) and before-after >= (fixed_cap-trial)*.4
         return {"status": "pass" if was_limited and matched else "fail" if was_limited else "inconclusive",
@@ -204,80 +276,72 @@ def cap_enforcement_preflight(*, rtss, profile, presentmon, directory, process_n
                               source_pid, fixed_cap, minimum, seconds=8., sample_callback=None,
                               step_fps=None):
     """Measure cap response and restoration before the long run."""
-    def measure(label, cap=fixed_cap):
+    def measure(label, cap):
         if sample_callback:
             sample_callback(label)
-        if rtss.read_limit(profile) != cap:
-            raise RuntimeError(f"RTSS cap readback failed at {cap} FPS")
-        capture = PresentMonCapture(presentmon, Path(directory)/label, process_id=source_pid)
-        try:
-            capture.start(process_names, seconds)
-            capture.wait(timeout=seconds+15)
-            return capture_metrics(capture.csv_files(), source_pid)
-        finally:
-            capture.stop()
+        return measure_source_cap(rtss=rtss, profile=profile, presentmon=presentmon,
+                                  directory=Path(directory)/label, process_names=process_names,
+                                  source_pid=source_pid, cap=cap, seconds=seconds)
 
-    def evidence(summary, cap):
-        mean = summary["metrics"]["frame_time_ms"]["mean"]
-        fps = 1000/mean if mean and mean > 0 else None
-        enough = summary["rows"] >= 30 and summary["span_seconds"] >= seconds-2
-        matched = enough and fps is not None and abs(fps-cap) <= max(1., cap*.03)
-        return {"requested_cap": cap, "measured_fps": fps, "rows": summary["rows"],
-                "span_seconds": summary["span_seconds"], "sufficient_evidence": enough,
-                "runtime_enforced": bool(matched), "raw_rows": summary["raw_rows"],
-                "observed_process_rows": summary["observed_process_rows"], "source_pid": source_pid}
+    initial = measure(f"cap-{fixed_cap}" if step_fps else "cap-baseline", fixed_cap)
+    result = {"status": "inconclusive", "initial": initial, "initial_cap": fixed_cap,
+              "steps": [initial], "runtime_enforcement_verified": False}
+    if not initial["sufficient_evidence"]:
+        result["reason"] = (f"PresentMon recorded no source frames for workload PID {source_pid}"
+                            if not initial["raw_rows"] else "Insufficient timed source frame intervals")
+        return result
+    baseline = initial["measured_fps"]
+    if step_fps:
+        caps = list(range(fixed_cap - step_fps, minimum, -step_fps))
+        if fixed_cap > minimum:
+            caps.append(minimum)
+    else:
+        if baseline > fixed_cap + max(1., fixed_cap * .03):
+            result.update(status="fail", reason="Source FPS exceeds the initial RTSS cap; check hook attachment")
+            return result
+        ceiling = fixed_cap if initial["runtime_enforced"] else baseline
+        targets = [.9] if initial["runtime_enforced"] else [.9, .75]
+        caps = list(dict.fromkeys(max(minimum, int(ceiling * ratio)) for ratio in targets))
 
-    if step_fps is not None:
-        caps = range(fixed_cap, minimum - 1, -step_fps)
-        steps = []
-        try:
-            for cap in caps:
-                if cap != fixed_cap:
-                    rtss.apply_profile(profile, profile, framerate_limit=cap)
-                steps.append(evidence(measure(f"cap-{cap}", cap), cap))
-        finally:
+    trials = []
+    try:
+        for cap in caps:
+            if cap >= fixed_cap:
+                continue
+            rtss.apply_profile(profile, profile, framerate_limit=cap)
+            trials.append(measure(f"cap-{cap}", cap))
+    finally:
+        if any(cap < fixed_cap for cap in caps):
             rtss.apply_profile(profile, profile, framerate_limit=fixed_cap)
             if rtss.read_limit(profile) != fixed_cap:
-                raise RuntimeError("Could not restore the initial RTSS cap after the sweep")
-        restored = evidence(measure("cap-restored"), fixed_cap)
-        checks = [*steps, restored]
-        verified = (len(steps) >= 2 and all(check["runtime_enforced"] for check in checks))
-        exceeded = any(
-            check["sufficient_evidence"] and check["measured_fps"] is not None
-            and check["measured_fps"] > check["requested_cap"] + max(1., check["requested_cap"]*.03)
-            for check in checks
-        )
-        return {"status": "pass" if verified else "fail" if exceeded else "inconclusive",
-                "steps": steps, "restored": restored, "runtime_enforcement_verified": verified}
+                raise RuntimeError("Could not restore the initial RTSS cap after the test")
 
-    baseline = measure("cap-baseline")
-    initial = evidence(baseline, fixed_cap)
-    if not initial["runtime_enforced"]:
-        excessive = initial["sufficient_evidence"] and initial["measured_fps"] is not None and initial["measured_fps"] > fixed_cap+max(1., fixed_cap*.03)
-        if not initial["raw_rows"]:
-            reason = f"PresentMon recorded no source frames for workload PID {source_pid}; inspect the source capture and workload presentation logs"
-        elif excessive:
-            reason = "Measured source FPS exceeds the requested RTSS cap; check RTSS application detection and hook attachment"
-        else:
-            reason = "The source is below the requested cap or source-rate ETW evidence is insufficient"
-        return {"status": "fail" if excessive else "inconclusive", "initial": initial,
-                "initial_cap": fixed_cap, "runtime_enforcement_verified": False,
-                "reason": reason}
-    if sample_callback:
-        sample_callback("cap-response")
-    result = cap_response_check(rtss=rtss, profile=profile, presentmon=presentmon,
-        directory=directory, process_names=process_names, source_pid=source_pid,
-        fixed_cap=fixed_cap, minimum=minimum, baseline_phases=[{"source": baseline}], seconds=seconds)
-    result.update(initial=initial, runtime_enforcement_verified=False)
-    if result["status"] != "pass":
+    result["steps"].extend(trials)
+    if not trials:
+        result["reason"] = "FPS bounds leave no room for a controlled cap change"
         return result
-    restored = evidence(measure("cap-restored"), fixed_cap)
-    result["restored"] = restored
-    result["runtime_enforcement_verified"] = restored["runtime_enforced"]
-    if not restored["runtime_enforced"]:
-        result.update(status="fail" if restored["sufficient_evidence"] else "inconclusive",
-                      reason="Source FPS did not return to the initial RTSS cap after the controlled step")
+    restored = measure("cap-restored", fixed_cap)
+    result.update(restored=restored, before_fps=baseline, after_fps=trials[-1]["measured_fps"],
+                  trial_cap=trials[-1]["requested_cap"])
+    checks = [initial, *trials, restored]
+    if any(c["sufficient_evidence"] and c["measured_fps"] > c["requested_cap"] + max(1., c["requested_cap"] * .03)
+           for c in checks):
+        result.update(status="fail", reason="Source FPS exceeded a requested cap; check RTSS reload and hook attachment")
+        return result
+    reachable = [c for c in trials if c["requested_cap"] < baseline - max(1., baseline * .03)]
+    if (not all(c["sufficient_evidence"] for c in checks)
+            or len(reachable) < (1 if initial["runtime_enforced"] else 2)
+            or not all(c["runtime_enforced"] for c in reachable)):
+        result["reason"] = "Insufficient evidence at distinct caps below the measured baseline"
+        return result
+    recovered = restored["measured_fps"] >= min(fixed_cap, baseline) - max(1., baseline * .03)
+    decreased = baseline - reachable[-1]["measured_fps"] >= .4 * (baseline - reachable[-1]["requested_cap"])
+    if not recovered or not decreased:
+        result.update(status="fail", reason="Source FPS did not track the controlled reduction and restoration")
+        return result
+    result.update(status="pass", runtime_enforcement_verified=True)
     return result
+
 
 
 def presentmon_trial_evidence(paths, source_pid, ls_pid, decisions):

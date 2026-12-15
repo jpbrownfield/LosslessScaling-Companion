@@ -13,10 +13,12 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from companion.services.external_process import external_dll_search
+from scripts.benchmark_lossless_scaling import set_benchmark_shader_load
 
 
 def check(benchmark: Path, fixture: Path) -> None:
@@ -42,7 +44,7 @@ def check(benchmark: Path, fixture: Path) -> None:
             ):
                 receipt, adapter = root / (label + ".json"), root / (label + "-adapter.json")
                 command = [str(executable.resolve()), "--width", "320", "--height", "240",
-                           "--shader-load", "16", "--duration", "1", "--startup-report", str(receipt),
+                           "--shader-load", "16", "--duration", "4" if label == "warp-ready" else "1", "--startup-report", str(receipt),
                            "--adapter-report", str(adapter), *extra]
                 startup = subprocess.STARTUPINFO()
                 startup.lpDesktop = desktop_name
@@ -55,6 +57,19 @@ def check(benchmark: Path, fixture: Path) -> None:
                                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                                    startupinfo=startup)
                     try:
+                        if label == "warp-ready":
+                            deadline = time.monotonic() + 15
+                            while process.poll() is None and time.monotonic() < deadline:
+                                try:
+                                    ready = json.loads(receipt.read_text())
+                                except (OSError, ValueError):
+                                    ready = {}
+                                if ready.get("status") == "ready":
+                                    assert set_benchmark_shader_load(ready["hwnd"], 32), ready
+                                    break
+                                time.sleep(.05)
+                            else:
+                                raise AssertionError("Timed out waiting to change the WARP workload's shader load")
                         code = process.wait(timeout=30)
                     finally:
                         if process.poll() is None:

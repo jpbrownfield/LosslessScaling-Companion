@@ -13,6 +13,7 @@ from ctypes import wintypes
 from contextlib import ExitStack
 import json
 import os
+import statistics
 import subprocess
 import sys
 import time
@@ -50,6 +51,72 @@ from companion.services.performance_benchmark import (
 from companion.services.process_watcher import ProcessWatcher
 from companion.services.release_providers import ReleaseManager
 from companion.services.rtss_manager import RtssProfileManager
+from companion.services.adaptive_benchmark import headroom_recovery, measure_source_cap
+
+
+class PreflightInconclusive(Exception):
+    pass
+
+
+def set_benchmark_shader_load(hwnd, load):
+    user32 = ctypes.windll.user32
+    user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+    user32.RegisterWindowMessageW.restype = wintypes.UINT
+    message = user32.RegisterWindowMessageW("LSCompanion.Benchmark.SetShaderLoad.v1")
+    send = user32.SendMessageTimeoutW
+    send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                     wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    send.restype = ctypes.c_ssize_t
+    reply = ctypes.c_size_t()
+    return bool(message and send(hwnd, message, load, 0, 2, 2000, ctypes.byref(reply))
+                and reply.value == load)
+
+
+def select_shader_load(starting_load, target, set_load, sample_gpu):
+    """Find pressure just below the requested reserve and hold the selected load."""
+    load = max(16, min(4096, starting_load))
+    lower, upper = 16, 4096
+    trials = []
+    desired = max(0., target - 5.)
+    for _ in range(9):
+        if not set_load(load):
+            return {"status": "unavailable", "reason": "Workload did not acknowledge shader load", "trials": trials}
+        # Discard the first counter interval, which overlaps the load change.
+        sample_gpu()
+        values, game_busy = [], []
+        for _ in range(3):
+            time.sleep(1)
+            sample = sample_gpu()
+            headroom = sample.get("gpu_headroom_percent")
+            if headroom is not None:
+                values.append(headroom)
+            if sample.get("game_gpu_percent") is not None:
+                game_busy.append(sample["game_gpu_percent"])
+        if len(values) < 2:
+            return {"status": "unavailable", "reason": "Insufficient GPU telemetry", "trials": trials}
+        reserve = statistics.median(values)
+        trials.append({"shader_load": load, "headroom_percent": reserve})
+        if reserve < target and abs(reserve - desired) <= 2:
+            break
+        if reserve >= target and game_busy and statistics.median(game_busy) >= 95:
+            # On split GPUs more work on a saturated source adapter cannot
+            # reliably generate pressure on the adapter used by LS.
+            break
+        if reserve >= target or reserve > desired + 2:
+            lower = load + 1
+            next_load = min(load * 2, (lower + upper) // 2)
+        else:
+            upper = load - 1
+            next_load = max(load // 2, (lower + upper) // 2)
+        if lower > upper:
+            break
+        load = next_load
+    best = min(trials, key=lambda trial: (trial["headroom_percent"] >= target,
+                                           abs(trial["headroom_percent"] - desired)))
+    if best != trials[-1] and not set_load(best["shader_load"]):
+        return {"status": "unavailable", "reason": "Could not restore selected shader load", "trials": trials}
+    return {"status": "pressure_observed" if best["headroom_percent"] < target else "unexercised",
+            **best, "trials": trials}
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -81,6 +148,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Exercise the real DynamicLimiterController using a temporary RTSS profile",
     )
     parser.add_argument("--rtss-path")
+    parser.add_argument("--rtss-high-detection", action="store_true",
+                        help="Temporarily use High application detection for the benchmark executable")
     parser.add_argument("--minimum-fps", type=int, default=30)
     parser.add_argument("--maximum-fps", type=int, default=120)
     parser.add_argument("--rtss-cap-sweep", action="store_true",
@@ -455,11 +524,14 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             limiter_manager.config.rtss_frame_limiting_enabled = True
             limiter_manager.config.rtss_install_path = args.rtss_path or manager.config.rtss_install_path
             limiter_manager.save_config()
-            report["rtss_detection"] = rtss_overrides.enter_context(
-                rtss.temporary_detection_level(limiter_profile, level=3))
+            if args.rtss_high_detection:
+                report["rtss_detection"] = rtss_overrides.enter_context(
+                    rtss.temporary_detection_level(limiter_profile, level=3))
             rtss.apply_profile(limiter_profile, framerate_limit=args.maximum_fps)
             stored_cap = rtss.read_limit(limiter_profile)
-            report["rtss_prelaunch"] = {"requested_cap": args.maximum_fps, "stored_cap": stored_cap}
+            report["rtss_prelaunch"] = {"requested_cap": args.maximum_fps, "stored_cap": stored_cap,
+                                        "detection": "high" if args.rtss_high_detection else "configured",
+                                        "update_profiles_called": rtss.last_update_notified is True}
             if stored_cap != args.maximum_fps:
                 raise RuntimeError("RTSS did not confirm the requested cap before workload launch")
 
@@ -474,8 +546,9 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             limiter_profile.target_process = benchmark_exe.name
             limiter_profile.target_executable_path = str(benchmark_exe)
             rtss = RtssProfileManager(args.rtss_path or manager.config.rtss_install_path)
-            report["rtss_detection"] = rtss_overrides.enter_context(
-                rtss.temporary_detection_level(limiter_profile, level=3))
+            if args.rtss_high_detection:
+                report["rtss_detection"] = rtss_overrides.enter_context(
+                    rtss.temporary_detection_level(limiter_profile, level=3))
             rtss.apply_profile(
                 limiter_profile,
                 configured_path=args.rtss_path or manager.config.rtss_install_path,
@@ -489,10 +562,10 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
 
         workload_command = [str(benchmark_exe)]
         if bundled_workload:
-            preflight_budget = 120 if args.dynamic_limiter else 30
+            preflight_budget = 330 if args.dynamic_limiter else 30
             if args.dynamic_limiter and args.rtss_cap_sweep:
-                sweep_steps = (args.maximum_fps - args.minimum_fps) // 10 + 2
-                preflight_budget = sweep_steps * 25 + 30
+                sweep_steps = (args.maximum_fps - args.minimum_fps + 9) // 10 + 2
+                preflight_budget += sweep_steps * 25
             workload_command.extend(
                 (
                     "--width", str(args.width),
@@ -517,6 +590,22 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             raise RuntimeError("Windows did not grant the benchmark foreground ownership")
         report.update({"benchmark_pid": workload.pid, "benchmark_hwnd": hwnd})
 
+        def run_preflight(phase, sweep=False):
+            from companion.services.adaptive_benchmark import cap_enforcement_preflight
+            result = cap_enforcement_preflight(
+                rtss=rtss, profile=limiter_profile, presentmon=presentmon_exe,
+                directory=run_dir / phase, process_names=[benchmark_exe.name], source_pid=workload.pid,
+                fixed_cap=args.maximum_fps, minimum=args.minimum_fps, step_fps=10 if sweep else None)
+            report[phase] = report["cap_response"] = result
+            if result["status"] != "pass":
+                reason = f"RTSS {phase} before the long test: {result.get('reason') or result['status']}"
+                report["dynamic_limiter_benchmark"] = {
+                    "policy_version": 1, "stage": phase, "status": result["status"],
+                    "target_percent": args.ls_gpu_target, "failure_reason": reason}
+                if result["status"] == "inconclusive":
+                    raise PreflightInconclusive(reason)
+                raise RuntimeError(reason)
+
         if default_profile:
             automation.activate_profile(
                 default_profile,
@@ -534,6 +623,8 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                 raise RuntimeError(
                     "Lossless Scaling is already active; stop scaling before starting a benchmark"
                 )
+            if args.dynamic_limiter:
+                run_preflight("unscaled_cap_response", args.rtss_cap_sweep)
             if not watcher.check_is_lossless_scaling_running() and not watcher.launch_lossless_scaling(force=True):
                 raise RuntimeError("Lossless Scaling could not be launched")
             scaling_may_have_started = True
@@ -580,16 +671,18 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             }
 
         if args.dynamic_limiter:
-            from companion.services.adaptive_benchmark import cap_enforcement_preflight
-            report["cap_response"] = cap_enforcement_preflight(
-                rtss=rtss, profile=limiter_profile, presentmon=presentmon_exe,
-                directory=run_dir, process_names=[benchmark_exe.name], source_pid=workload.pid,
-                fixed_cap=args.maximum_fps, minimum=args.minimum_fps,
-                step_fps=10 if args.rtss_cap_sweep else None,
-            )
-            if report["cap_response"].get("status") != "pass":
-                raise RuntimeError("RTSS source-cap verification failed before the long test: "
-                                   + str(report["cap_response"].get("reason") or "cap not verified"))
+            run_preflight("scaled_cap_response")
+            if bundled_workload:
+                report["render_pressure"] = select_shader_load(
+                    args.shader_load, args.ls_gpu_target, lambda load: set_benchmark_shader_load(hwnd, load),
+                    lambda: limiter.telemetry.sample_for_scaling(workload.pid, lossless_pid))
+
+            def measure_under_load(label, cap):
+                return measure_source_cap(rtss=rtss, profile=limiter_profile, presentmon=presentmon_exe,
+                                          directory=run_dir / label, process_names=[benchmark_exe.name],
+                                          source_pid=workload.pid, cap=cap)
+
+            report["loaded_baseline"] = measure_under_load("loaded-baseline", args.maximum_fps)
 
         capture = PresentMonCapture(presentmon_exe, run_dir)
         process_names = [benchmark_exe.name]
@@ -611,7 +704,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                 raise RuntimeError("Benchmark workload exited during capture")
             if limiter:
                 status = limiter.poll()
-                readback = limiter_profile_readback(rtss, limiter_profile)
+                readback = rtss.read_limit(limiter_profile)
                 report["limiter_status_samples"].append(
                     {"elapsed_seconds": args.duration - max(0.0, deadline - time.monotonic()), **status,
                      "rtss_readback_limit": readback,
@@ -717,12 +810,25 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                 settling_seconds=args.settling_seconds, tolerance_percent=args.target_tolerance,
             )
             readbacks = report["limiter_status_samples"]
+            convergence["headroom_status"] = convergence["status"]
+            final_cap = convergence["final_limit"]
+            if final_cap is not None:
+                final = measure_under_load("loaded-final", int(final_cap))
+                recovery = headroom_recovery(readbacks, convergence, report["loaded_baseline"], final, args.ls_gpu_target)
+            else:
+                recovery = {"status": "inconclusive", "reason": "No controller cap was recorded"}
+            convergence["adaptive_recovery"] = recovery
+            if recovery["status"] == "fail" or (convergence["status"] == "pass" and recovery["status"] != "pass"):
+                convergence.update(status="fail" if recovery["status"] == "fail" else "inconclusive",
+                                   failure_reason=recovery["reason"])
             convergence["rtss_profile_verified"] = bool(readbacks and all(row["rtss_profile_verified"] for row in readbacks))
             if not convergence["rtss_profile_verified"]:
                 convergence.update(status="fail", failure_reason="RTSS profile readback did not match the requested limits")
             report["dynamic_limiter_benchmark"] = convergence
             if convergence["status"] != "pass":
                 exit_code = 4
+    except PreflightInconclusive:
+        exit_code = 4
     except KeyboardInterrupt:
         report["interrupted"] = True
         exit_code = 1
@@ -740,7 +846,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                 report["rtss_profile_restored"] = rtss.remove_profile(limiter_profile)
             except Exception as error:
                 report["rtss_restore_error"] = str(error)
-                exit_code = max(exit_code, 3)
+                exit_code = 3
         if capture:
             capture.stop()
         if scaling_may_have_started:
@@ -757,7 +863,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                         raise RuntimeError("Lossless Scaling did not confirm benchmark cleanup")
             except Exception as error:
                 report["scaling_cleanup_error"] = str(error)
-                exit_code = max(exit_code, 3)
+                exit_code = 3
         if workload and workload.poll() is None:
             workload.terminate()
             try:
@@ -771,7 +877,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
         except Exception as error:
             report["rtss_detection_restored"] = False
             report["rtss_detection_restore_error"] = str(error)
-            exit_code = max(exit_code, 3)
+            exit_code = 3
         report["finished_at"] = datetime.now(timezone.utc).isoformat()
         report["exit_code"] = exit_code
         _write_json(run_dir / "result.json", report)

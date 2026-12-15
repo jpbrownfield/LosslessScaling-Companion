@@ -31,8 +31,12 @@ detects early process exits, requests a visible window and uses the normal syste
 DLL search during launch. All of this evidence is included even if startup fails;
 startup reporting adds no writes to the measured render loop.
 
-The last Debug / Application tests item in Companion runs adaptive RTSS acceptance
-on the 3090 with NR off. It checks workload/capture/presentation adapter identity,
-fixed-cap monitoring overhead, independent cap response and bounded adaptation,
-then restores the temporary settings and includes the CSV/JSON evidence in the
-exported diagnostic ZIP. RTSS must already be installed and running.
+The adaptive RTSS diagnostic measures source FPS with scaling off and on using
+the configured RTSS application detection level. The runner can temporarily
+request High detection with `--rtss-high-detection`. With scaling active, it
+varies the bundled pixel shader's iteration count to find a load that pushes
+GPU headroom below the configured reserve. It holds that load fixed while the
+production limiter adjusts the FPS cap. A recovery pass requires a measured
+source FPS reduction and sustained GPU headroom. The diagnostic restores the
+temporary profile and includes the frame captures, shader settings and verdict
+in the diagnostic ZIP. RTSS must already be installed and running.

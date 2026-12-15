@@ -6,12 +6,26 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from companion.core.profile_manager import ProfileManager
-from companion.services.adaptive_benchmark import cap_enforcement_preflight, capture_metrics, presentmon_trial_evidence
+from companion.services.adaptive_benchmark import cap_enforcement_preflight, capture_metrics, headroom_recovery, presentmon_trial_evidence
 from companion.services.rtss_manager import RtssProfileManager
-from scripts.benchmark_lossless_scaling import main
+from scripts.benchmark_lossless_scaling import main, select_shader_load
 
 
 class CapPreflightTests(unittest.TestCase):
+    def test_isolated_valid_intervals_cannot_verify_a_cap(self):
+        rows = [{"ProcessID": "100", "TimeInSeconds": str(i / 120),
+                 "FrameTime": str(1000 / 120) if i == 400 else "NA"} for i in range(960)]
+        with patch("companion.services.adaptive_benchmark.PresentMonCapture") as capture, \
+                patch("companion.services.adaptive_benchmark.read_presentmon_csv", return_value=rows):
+            capture.return_value.csv_files.return_value = ["frames.csv"]
+            rtss = Mock()
+            rtss.read_limit.return_value = 120
+            result = cap_enforcement_preflight(rtss=rtss, profile=Mock(), presentmon=None,
+                directory=".", process_names=["game.exe"], source_pid=100, fixed_cap=120, minimum=30)
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual(result["initial"]["timed_intervals"], 1)
+        rtss.apply_profile.assert_not_called()
+
     def test_ls_rows_cannot_substitute_for_missing_source_frames(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -71,12 +85,12 @@ class CapPreflightTests(unittest.TestCase):
         caps = list(range(120, 29, -10))
         with tempfile.TemporaryDirectory() as folder:
             result, rtss, captures = self.run_preflight(
-                Path(folder), [115, *caps[1:], 120], fixed_cap=120, step_fps=10)
-        self.assertEqual(result['status'], 'inconclusive')
+                Path(folder), [100, *[min(100, c) for c in caps[1:]], 100], fixed_cap=120, step_fps=10)
+        self.assertEqual(result['status'], 'pass')
         self.assertEqual([step['requested_cap'] for step in result['steps']], caps)
         self.assertFalse(result['steps'][0]['runtime_enforced'])
-        self.assertTrue(all(step['runtime_enforced'] for step in result['steps'][1:]))
-        self.assertTrue(result['restored']['runtime_enforced'])
+        self.assertTrue(all(step['runtime_enforced'] for step in result['steps'][2:]))
+        self.assertAlmostEqual(result['restored']['measured_fps'], 100)
         self.assertEqual(len(captures), 11)
         self.assertEqual([call.kwargs['framerate_limit'] for call in rtss.apply_profile.call_args_list],
                          [*caps[1:], 120])
@@ -107,16 +121,14 @@ class CapPreflightTests(unittest.TestCase):
         rtss.apply_profile.assert_not_called()
 
     def test_underpowered_or_short_capture_cannot_pass(self):
-        for rate, seconds in ((120, 8), (240, 1)):
+        for rate, seconds in ((25, 8), (240, 1)):
             with self.subTest(rate=rate, seconds=seconds), tempfile.TemporaryDirectory() as folder:
-                result, rtss, captures = self.run_preflight(Path(folder), [rate], seconds=seconds)
+                result, rtss, captures = self.run_preflight(Path(folder), [rate] * 3, seconds=seconds)
                 self.assertEqual(result['status'], 'inconclusive')
                 self.assertFalse(result['runtime_enforcement_verified'])
-                self.assertEqual(len(captures), 1)
-                rtss.apply_profile.assert_not_called()
 
     def test_ignored_reduction_or_restoration_cannot_pass(self):
-        for rates in ([240, 240], [240, 216, 216]):
+        for rates in ([240, 240, 240], [240, 216, 216]):
             with self.subTest(rates=rates), tempfile.TemporaryDirectory() as folder:
                 result, _, _ = self.run_preflight(Path(folder), rates)
                 self.assertEqual(result['status'], 'fail')
@@ -160,9 +172,42 @@ class CapPreflightTests(unittest.TestCase):
             self.assertEqual(presentmon_trial_evidence([path], 100, 200, [decision])[0]['status'], 'inconclusive')
 
 
+class HeadroomPressureTests(unittest.TestCase):
+    @patch("scripts.benchmark_lossless_scaling.time.sleep")
+    def test_pressure_search_holds_selected_load(self, _sleep):
+        loads = []
+        def set_load(value):
+            loads.append(value)
+            return True
+        result = select_shader_load(64, 20, set_load,
+                                    lambda: {"gpu_headroom_percent": max(0, 80 - loads[-1] / 2)})
+        self.assertEqual(result["status"], "pressure_observed")
+        self.assertEqual(result["shader_load"], loads[-1])
+        self.assertEqual(loads, [64, 128])
+        result = select_shader_load(64, 20, set_load, lambda: {"gpu_headroom_percent": 90})
+        self.assertEqual(result["status"], "unexercised")
+        self.assertLessEqual(max(loads), 4096)
+
+    def test_recovery_requires_pressure_source_response_and_sustained_reserve(self):
+        samples = [{"elapsed_seconds": i, "current_limit": 120 if i < 10 else 100,
+                    "gpu_headroom_percent": 6 if i <= 10 else 21} for i in range(60)]
+        headroom = {"settling_seconds": 30, "sustained_target_reached": True,
+                    "settling_headroom_percent": {"median": 21}}
+        before = {"sufficient_evidence": True, "requested_cap": 120, "measured_fps": 118}
+        after = {"sufficient_evidence": True, "requested_cap": 100, "measured_fps": 100,
+                 "runtime_enforced": True}
+        def check(rows=samples, summary=headroom, final=after):
+            return headroom_recovery(rows, summary, before, final, 20)["status"]
+        self.assertEqual(check(), "pass")
+        self.assertEqual(check([dict(s, current_limit=120) for s in samples]), "unexercised")
+        self.assertEqual(check(final=dict(after, measured_fps=120)), "fail")
+        self.assertEqual(check(final=dict(after, sufficient_evidence=False)), "inconclusive")
+        self.assertEqual(check(summary=dict(headroom, sustained_target_reached=False)), "fail")
+
+
 class BenchmarkPrelaunchTests(unittest.TestCase):
     def test_profile_precedes_launch_and_preflight_gates_long_capture_with_cleanup(self):
-        for stage in ('launch_failure', 'preflight_failure', 'preflight_pass'):
+        for stage in ('launch_failure', 'preflight_failure', 'inconclusive', 'preflight_pass'):
             with self.subTest(stage=stage), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 workload = root/'LSBenchmark.exe'
@@ -192,7 +237,7 @@ class BenchmarkPrelaunchTests(unittest.TestCase):
                     profile_path.write_text(profile_path.read_text() + '; fixture High detection\n')
 
                 def launch(*_, **kw):
-                    self.assertIn('; fixture High detection', profile_path.read_text())
+                    self.assertEqual('; fixture High detection' in profile_path.read_text(), stage == 'launch_failure')
                     self.assertEqual(rtss._get_value(profile_path.read_text(), 'Framerate', 'Limit'), 240)
                     self.assertEqual(kw['startupinfo'].wShowWindow, 1)
                     events.append('launch')
@@ -203,7 +248,7 @@ class BenchmarkPrelaunchTests(unittest.TestCase):
                 def preflight(**kw):
                     events.append('preflight')
                     self.assertEqual(kw['fixed_cap'], 240)
-                    return {'status': 'pass' if stage == 'preflight_pass' else 'fail',
+                    return {'status': {'preflight_pass': 'pass', 'inconclusive': 'inconclusive'}.get(stage, 'fail'),
                             'reason': 'fixture cap ignored', 'initial': {'measured_fps': 440}}
 
                 def long_capture(*_):
@@ -220,7 +265,7 @@ class BenchmarkPrelaunchTests(unittest.TestCase):
                     patch('scripts.benchmark_lossless_scaling.RtssProfileManager', return_value=rtss),
                     patch.object(rtss, 'detect_install', return_value=rtss_root),
                     patch.object(rtss, 'status', return_value={'installed': True, 'running': True}),
-                    patch.object(rtss, '_notify_rtss'),
+                    patch.object(rtss, '_notify_rtss', return_value=True),
                     patch.object(rtss, '_set_detection_level', side_effect=set_detection),
                     patch('companion.services.managed_runtime.ManagedRuntime', return_value=Mock(settings=settings)),
                     patch('scripts.benchmark_lossless_scaling.external_dll_search'),
@@ -230,6 +275,8 @@ class BenchmarkPrelaunchTests(unittest.TestCase):
                     patch('scripts.benchmark_lossless_scaling.find_process_id', return_value=200),
                     patch('companion.services.adapter_report.configured_process', return_value=(200, 1.)),
                     patch('scripts.benchmark_lossless_scaling.DynamicLimiterController'),
+                    patch('scripts.benchmark_lossless_scaling.select_shader_load', return_value={}),
+                    patch('scripts.benchmark_lossless_scaling.measure_source_cap', return_value={}),
                     patch('companion.services.adaptive_benchmark.cap_enforcement_preflight', side_effect=preflight),
                     patch('scripts.benchmark_lossless_scaling.PresentMonCapture', capture),
                 ]
@@ -239,20 +286,26 @@ class BenchmarkPrelaunchTests(unittest.TestCase):
                     inspector.return_value.detect_lossless_scaling_overlay_window.return_value = (False, None)
                     capture.return_value.start.side_effect = long_capture
                     result = main(['--benchmark-exe', str(workload), '--dynamic-limiter', '--duration', '300', '--maximum-fps', '240',
-                                   '--yes', '--report-dir', str(root/'reports')])
-                self.assertEqual(result, 2)
-                expected = ['detection', 'launch']
+                                   '--yes', '--report-dir', str(root/'reports'),
+                                   *(['--rtss-high-detection'] if stage == 'launch_failure' else [])])
+                self.assertEqual(result, 4 if stage == 'inconclusive' else 2)
+                expected = ['detection', 'launch'] if stage == 'launch_failure' else ['launch']
                 if stage != 'launch_failure':
                     expected.append('preflight')
                 if stage == 'preflight_pass':
-                    expected.append('long_capture')
+                    expected.extend(['preflight', 'long_capture'])
                 report = json.loads(next((root/'reports').glob('*/result.json')).read_text())
                 self.assertEqual(events, expected, report.get('error'))
                 # Real profile writes and rollback preserve the user's existing keys.
                 self.assertEqual(profile_path.read_text(), original)
                 self.assertTrue(report['rtss_profile_restored'])
-                self.assertTrue(report['rtss_detection_restored'])
-                self.assertEqual(report['rtss_detection'], {'process': 'LSBenchmark.exe', 'level': 3})
+                if stage == 'launch_failure':
+                    self.assertTrue(report['rtss_detection_restored'])
+                    self.assertEqual(report['rtss_detection'], {'process': 'LSBenchmark.exe', 'level': 3})
+                else:
+                    self.assertEqual(report['rtss_prelaunch']['detection'], 'configured')
+                if stage == 'inconclusive':
+                    self.assertEqual(report['dynamic_limiter_benchmark']['status'], 'inconclusive')
                 self.assertEqual(report['rtss_prelaunch']['stored_cap'], 240)
                 if stage == 'preflight_failure':
                     self.assertIn('before the long test', report['error'])

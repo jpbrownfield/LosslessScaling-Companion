@@ -38,6 +38,10 @@ def _first(row: Dict[str, str], names: Iterable[str]) -> Optional[float]:
     return None
 
 
+def source_frame_interval_ms(row: Dict[str, str]) -> Optional[float]:
+    return _first(row, _ALIASES["frame_time_ms"])
+
+
 def _percentile(values: List[float], percentile: float) -> Optional[float]:
     if not values:
         return None
