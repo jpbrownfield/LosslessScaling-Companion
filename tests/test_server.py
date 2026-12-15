@@ -150,6 +150,19 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(websocket.messages[-1])["type"], "ERROR")
             self.assertNotIn("entries", json.loads(websocket.messages[-1]))
 
+    async def test_only_dashboard_can_request_profile_backup_trim(self):
+        ws = self.FakeWebSocket()
+        with patch.object(self.server.automation, "trim_profile_backups", return_value={"removed": 2, "skipped": 0}) as trim:
+            for authority in ("readonly", "extension"):
+                self.server.client_authority[ws] = authority
+                await self.server.process_message(ws, '{"type":"TRIM_PROFILE_BACKUPS"}')
+                self.assertEqual(json.loads(ws.messages[-1])["type"], "ERROR")
+            trim.assert_not_called()
+            self.server.client_authority[ws] = "dashboard"
+            await self.server.process_message(ws, '{"type":"TRIM_PROFILE_BACKUPS"}')
+            self.assertEqual(json.loads(ws.messages[-1]), {"type": "PROFILE_BACKUPS_TRIMMED", "removed": 2, "skipped": 0})
+            trim.assert_called_once()
+
     async def test_clean_install_requires_dashboard_and_explicit_boolean_confirmation(self):
         for authority, confirmation in (("readonly", True), ("extension", True),
                                         ("dashboard", None), ("dashboard", "true")):

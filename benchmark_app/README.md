@@ -31,9 +31,9 @@ detects early process exits, requests a visible window and uses the normal syste
 DLL search during launch. All of this evidence is included even if startup fails;
 startup reporting adds no writes to the measured render loop.
 
-The adaptive RTSS diagnostic measures source FPS with scaling off and on using
-the configured RTSS application detection level. The runner can temporarily
-request High detection with `--rtss-high-detection`. With scaling active, it
+The adaptive RTSS diagnostic measures source FPS with scaling off and on. It
+temporarily sets High application detection for LSBenchmark.exe before launch
+and restores its previous RTSS profile during cleanup. With scaling active, it
 varies the bundled pixel shader's iteration count to find a load that pushes
 GPU headroom below the configured reserve. It holds that load fixed while the
 production limiter adjusts the FPS cap. A recovery pass requires a measured

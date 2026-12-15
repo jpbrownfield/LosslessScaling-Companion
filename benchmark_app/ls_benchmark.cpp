@@ -319,7 +319,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     swap_desc.BufferCount = 2;
     swap_desc.OutputWindow = hwnd;
     swap_desc.Windowed = TRUE;
-    swap_desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    swap_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* context = nullptr;

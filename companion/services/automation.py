@@ -151,18 +151,28 @@ class AutomationController:
         if pid:
             self._pending_native_stop = (time.monotonic(), pid, hwnd)
 
+    def _storage_busy(self) -> bool:
+        return (self.state.is_scaling_active or self.state.update_in_progress
+                or self.state.benchmark_mode_active or self.state.gpu_mapping_in_progress
+                or self.profile_manager.repair_session
+                or self.state.scaling_control_status.get("state") == "pending"
+                or self._scaling_confirmation_failed or self._pending_profile_restart
+                or self._clone_rebuild_pending or self._verifying_route or self._targeted_gpu_test_active)
+
+    def trim_profile_backups(self) -> dict:
+        from .storage_cleanup import StorageCleanup
+        with self._lock, self.profile_manager._lock, self.reshade_profiles._capture_lock:
+            if self._storage_busy():
+                raise RuntimeError("Wait until scaling and maintenance are idle before trimming profile backups.")
+            return StorageCleanup(self.profile_manager, self.asset_store).trim_profile_backups()
+
     def maintain_storage(self) -> None:
         """Trim owned history once per day, only between runtime operations."""
         now = time.monotonic()
         if now < self._next_storage_cleanup:
             return
         with self._lock, self.profile_manager._lock, self.reshade_profiles._capture_lock:
-            if (self.state.is_scaling_active or self.state.update_in_progress
-                    or self.state.benchmark_mode_active or self.state.gpu_mapping_in_progress
-                    or self.profile_manager.repair_session or self.profile_changes_blocked()
-                    or self.state.scaling_control_status.get("state") == "pending"
-                    or self._scaling_confirmation_failed or self._pending_profile_restart
-                    or self._clone_rebuild_pending or self._verifying_route or self._targeted_gpu_test_active):
+            if self._storage_busy() or self.profile_changes_blocked():
                 return
             from .storage_cleanup import StorageCleanup
             try:

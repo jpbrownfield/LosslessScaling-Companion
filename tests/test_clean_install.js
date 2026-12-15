@@ -30,6 +30,18 @@ function setup(accepted = true) {
   return {context, sent, prompts, values, ws, get: document.getElementById, reloads: () => reloads};
 }
 
+test('trim above reset runs just the profile backup action once', () => {
+  assert.ok(html.indexOf('id="trimProfileBackupsBtn"') < html.indexOf('id="cleanInstallBtn"'));
+  const ui = setup();
+  ui.get('trimProfileBackupsBtn').onclick();
+  ui.get('trimProfileBackupsBtn').onclick();
+  assert.deepEqual(ui.sent, [{type: 'TRIM_PROFILE_BACKUPS'}]);
+  assert.equal(ui.get('trimProfileBackupsBtn').disabled, true);
+  ui.context.showProfileBackupTrim(false, 'Removed 2 old backups.');
+  assert.equal(ui.get('trimProfileBackupsBtn').disabled, false);
+  assert.equal(ui.get('trimProfileBackupsStatus').textContent, 'Removed 2 old backups.');
+});
+
 test('orange clean install button appears above uninstall and confirmation describes all deleted state', async () => {
   assert.ok(html.indexOf('id="cleanInstallBtn"') < html.indexOf('id="revertAllChangesBtn"'));
   assert.match(html, /\.btn-clean-install \{ background: #f59e0b/);

@@ -154,6 +154,7 @@ class CompanionWebSocketServer:
         self.diagnostics_task: Optional[asyncio.Task] = None
         self.clone_rebuild_task: Optional[asyncio.Task] = None
         self.clean_install_task: Optional[asyncio.Task] = None
+        self.profile_backup_trim_task: Optional[asyncio.Task] = None
         self.clean_install_status = {"busy": False}
         self.clone_rebuild_status = {"busy": False, "message": "Rebuild the managed program files while preserving settings."}
         self._diagnostics_selected_test: Optional[str] = None
@@ -465,6 +466,10 @@ class CompanionWebSocketServer:
         except (ValueError, TypeError):
             return await self._process_message(websocket, raw_message)
         action = message.get("type") if isinstance(message, dict) else None
+        if (self.profile_backup_trim_task and not self.profile_backup_trim_task.done()
+                and isinstance(action, str) and not action.startswith("GET_")
+                and action not in {"PING", "TRIM_PROFILE_BACKUPS"}):
+            await asyncio.wait({self.profile_backup_trim_task})
         if (self.clean_install_task and not self.clean_install_task.done()
                 and action not in {"GET_RUNTIME_LOGS", "GET_CLEAN_INSTALL_STATUS", "PING"}):
             await websocket.send(json.dumps({"type": "ERROR", "action": action,
@@ -565,6 +570,7 @@ class CompanionWebSocketServer:
                 "GET_RUNTIME_LOGS",
                 "REBUILD_CLONED_INSTALLATION",
                 "CLEAN_INSTALL", "GET_CLEAN_INSTALL_STATUS",
+                "TRIM_PROFILE_BACKUPS",
                 "UPDATE_LOSSLESS_PROFILE", "SET_EDITOR_ACTIVITY",
                 "IMPORT_LOSSLESS_PROFILE",
                 "SET_ACTIVE_PROFILE",
@@ -646,6 +652,17 @@ class CompanionWebSocketServer:
                 str(msg_type).startswith("GET_") or msg_type in {"PING", "OPEN_CONFIG_FOLDER"}
             ):
                 raise ValueError("Repair saved settings and restart Companion before changing other settings or scaling")
+            if msg_type == "TRIM_PROFILE_BACKUPS":
+                task = self.profile_backup_trim_task
+                if task is None or task.done():
+                    if (self._editing_clients or self._active_mutations > 1 or self.component_install_lock.locked()
+                            or (self.diagnostics_task and not self.diagnostics_task.done())):
+                        raise RuntimeError("Close profile editors and finish other operations before trimming backups.")
+                    task = asyncio.create_task(self._run_background_thread(self.automation.trim_profile_backups))
+                    self.profile_backup_trim_task = task
+                result = await asyncio.shield(task)
+                await websocket.send(json.dumps({"type": "PROFILE_BACKUPS_TRIMMED", **result}))
+                return
             if msg_type == "REBUILD_CLONED_INSTALLATION":
                 if ((self.diagnostics_task and not self.diagnostics_task.done())
                         or self.component_install_lock.locked()

@@ -2181,7 +2181,7 @@ class DiagnosticRunner:
         command[command.index("--report-dir")+1] = str(report_root)
         command[command.index("--minimum-fps")+1] = "30"
         command[command.index("--maximum-fps")+1] = "120"
-        command.append("--rtss-cap-sweep")
+        command.extend(["--rtss-cap-sweep", "--rtss-high-detection"])
         try:
             self._claim_benchmark()
             if self.server.state.is_scaling_active:

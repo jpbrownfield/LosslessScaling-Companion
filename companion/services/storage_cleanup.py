@@ -33,6 +33,7 @@ class StorageCleanup:
         self.roots = (self.config_root, store.root.resolve())
         self.profile_ids = {profile.id for profile in profile_manager.config.profiles}
         self.removed = []
+        self.skipped = 0
 
     def _check(self, path):
         path = Path(path).absolute()
@@ -83,6 +84,7 @@ class StorageCleanup:
             self.removed.append(str(path))
             return True
         except OSError:
+            self.skipped += 1
             logger.info("Storage cleanup will retry a locked path: %s", path)
             return False
 
@@ -248,7 +250,7 @@ class StorageCleanup:
                 remaining.append((path, manifest))
         return remaining
 
-    def _generated(self, protected, deployed_profiles):
+    def _generated(self, protected, deployed_profiles, *, history_only=False):
         for folder in self._children(self.store.profiles):
             if not folder.is_dir():
                 continue
@@ -265,13 +267,13 @@ class StorageCleanup:
                 for path in files:
                     by_filename.setdefault(path.name, []).append(revision)
             retained = {path for path in revisions if path.name in protected}
-            if active:
+            if active or history_only:
                 for paths in by_filename.values():
                     retained.update(self._newest(paths)[:HISTORY_LIMIT])
             for revision in revisions:
                 if revision not in retained:
                     self._remove(revision)
-            if not active:
+            if not active and not history_only:
                 manifest = folder / "manifest.json"
                 if manifest.is_file() and self._json(manifest).get("profile_id") == folder.name:
                     self._remove(manifest)
@@ -317,6 +319,17 @@ class StorageCleanup:
             for path in self._newest(snapshots)[HISTORY_LIMIT:]:
                 if path.stem not in protected:
                     self._remove(path)
+
+    def trim_profile_backups(self):
+        if self.manager.repair_session or (self.config_root / JOURNAL).exists():
+            raise RuntimeError("Finish settings recovery before trimming profile backups.")
+        for path in (self.store.backups, self.store.deployments, self.store.staging,
+                     self.store.profiles, self.config_root / "reshade-profiles"):
+            self._check(path)
+        protected, deployed_profiles = self._references(self._manifests())
+        self._generated(protected, deployed_profiles, history_only=True)
+        self._reshade_history(protected)
+        return {"removed": len(self.removed), "skipped": self.skipped}
 
     def run(self):
         if self.manager.repair_session or (self.config_root / JOURNAL).exists():

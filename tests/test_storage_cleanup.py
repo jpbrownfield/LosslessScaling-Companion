@@ -58,6 +58,28 @@ class StorageCleanupTests(unittest.TestCase):
         self.assertEqual([p for p in shaders if p.exists()], shaders[-3:])
         self.assertEqual(self.cleanup(), [])
 
+    def test_manual_trim_only_removes_excess_profile_history(self):
+        revisions = self.generated("game", "config.json", 6)
+        manifest = self.manifest(revisions[0].parent.name)
+        rollback = self.store.backups / "lossless-scaling" / ("a" * 32) / "prechange"
+        rollback.mkdir(parents=True)
+        snapshot = self.manager.profile_settings.path(self.profile)
+        previous = snapshot.read_bytes()
+        backups = []
+        for i in range(4):
+            folder = self.manager.config_dir / "reshade-profiles/game/default-refresh-backups" / f"{i:032x}"
+            AssetStore._atomic_json(folder / "profile.json", {"id": "game"})
+            os.utime(folder, (100 + i, 100 + i))
+            backups.append(folder)
+        owner = AutomationController(self.manager, AppState(), asset_store=self.store)
+        self.assertEqual(owner.trim_profile_backups(), {"removed": 3, "skipped": 0})
+        self.assertEqual([p for p in revisions if p.exists()], [revisions[0], *revisions[-3:]])
+        self.assertEqual([p for p in backups if p.exists()], backups[-3:])
+        self.assertTrue(rollback.is_dir())
+        self.assertTrue(manifest.is_file())
+        self.assertEqual(snapshot.read_bytes(), previous)
+        self.assertEqual(owner.trim_profile_backups(), {"removed": 0, "skipped": 0})
+
     def test_deleted_profile_artifacts_are_removed_but_unknown_files_survive(self):
         obsolete = Profile(id="deleted", name="Deleted")
         files = self.generated(obsolete.id, "config.json", 5)
