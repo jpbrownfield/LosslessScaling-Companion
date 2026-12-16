@@ -777,7 +777,7 @@
         </section>
 
         <div style="margin-bottom:14px">
-          <button id="trimProfileBackupsBtn" class="btn btn-trim-backups" type="button" title="Keep the three newest revisions of each generated profile file and ReShade backup history, plus protected copies.">Trim profile backups</button>
+          <button id="trimProfileBackupsBtn" class="btn btn-trim-backups" type="button" title="Trim older profile files, plugin packages, installers and private Lossless Scaling copies. Keep a rollback version and files still in use.">Trim backups and old versions</button>
           <p id="trimProfileBackupsStatus" class="item-sub" role="status" style="white-space:normal;margin-top:8px"></p>
         </div>
         <div style="margin-bottom:14px">
@@ -2121,9 +2121,9 @@
           } else if (msg.type === 'RTSS_CALIBRATION_STATUS') {
             renderDynamicLimiterStatus(msg.status);
           } else if (msg.type === 'PROFILE_BACKUPS_TRIMMED') {
-            const removed = msg.removed === 1 ? 'Removed 1 old backup.' : `Removed ${msg.removed} old backups.`;
-            const skipped = msg.skipped ? ` Skipped ${msg.skipped} in use or inaccessible.` : '';
-            showProfileBackupTrim(false, (msg.removed || msg.skipped ? removed : 'Profile backups are already trimmed.') + skipped);
+            const removed = msg.removed === 1 ? 'Removed 1 old item.' : `Removed ${msg.removed} old items.`;
+            const skipped = msg.skipped ? ` Skipped ${msg.skipped} protected or inaccessible.` : '';
+            showProfileBackupTrim(false, (msg.removed || msg.skipped ? removed : 'No old versions or backups to remove.') + skipped);
           } else if (msg.type === 'CLEAN_INSTALL_STATUS') {
             renderCleanInstallStatus(msg);
           } else if (msg.type === 'ALL_CHANGES_REVERTED') {
@@ -5125,10 +5125,10 @@
     document.getElementById('trimProfileBackupsBtn').onclick = () => {
       if (profileBackupTrimBusy || cleanInstallBusy) return;
       if (!ws || ws.readyState !== WebSocket.OPEN) {
-        showProfileBackupTrim(false, 'Reconnect to Companion to trim profile backups.');
+        showProfileBackupTrim(false, 'Reconnect to Companion to trim backups and old versions.');
         return;
       }
-      showProfileBackupTrim(true, 'Trimming profile backups…');
+      showProfileBackupTrim(true, 'Trimming backups and old versions…');
       ws.send(JSON.stringify({type: 'TRIM_PROFILE_BACKUPS'}));
     };
     function renderCleanInstallStatus(status) {

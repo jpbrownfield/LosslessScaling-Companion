@@ -49,13 +49,13 @@ class StorageCleanupTests(unittest.TestCase):
         AssetStore._atomic_json(path, data)
         return path
 
-    def test_keeps_three_revisions_per_filename_and_deployed_baseline(self):
+    def test_keeps_two_revisions_per_filename_and_deployed_baseline(self):
         configs = self.generated("game", "config.json", 30)
         shaders = self.generated("game", "settings.ini", 8)
         self.manifest(configs[0].parent.name)
         self.cleanup()
-        self.assertEqual([p for p in configs if p.exists()], [configs[0], *configs[-3:]])
-        self.assertEqual([p for p in shaders if p.exists()], shaders[-3:])
+        self.assertEqual([p for p in configs if p.exists()], [configs[0], *configs[-2:]])
+        self.assertEqual([p for p in shaders if p.exists()], shaders[-2:])
         self.assertEqual(self.cleanup(), [])
 
     def test_manual_trim_only_removes_excess_profile_history(self):
@@ -72,9 +72,9 @@ class StorageCleanupTests(unittest.TestCase):
             os.utime(folder, (100 + i, 100 + i))
             backups.append(folder)
         owner = AutomationController(self.manager, AppState(), asset_store=self.store)
-        self.assertEqual(owner.trim_profile_backups(), {"removed": 3, "skipped": 0})
-        self.assertEqual([p for p in revisions if p.exists()], [revisions[0], *revisions[-3:]])
-        self.assertEqual([p for p in backups if p.exists()], backups[-3:])
+        self.assertEqual(owner.trim_profile_backups(), {"removed": 6, "skipped": 0})
+        self.assertEqual([p for p in revisions if p.exists()], [revisions[0], *revisions[-2:]])
+        self.assertEqual([p for p in backups if p.exists()], backups[-1:])
         self.assertTrue(rollback.is_dir())
         self.assertTrue(manifest.is_file())
         self.assertEqual(snapshot.read_bytes(), previous)
@@ -97,12 +97,64 @@ class StorageCleanupTests(unittest.TestCase):
         self.assertFalse(addon.exists())
         self.assertFalse((note.parent / "manifest.json").exists())
 
+    def test_manual_trim_prunes_plugin_versions_but_preserves_pins_and_deployments(self):
+        paths = {}
+        for number in range(1, 9):
+            source = self.root / "plugin.dll"
+            source.write_bytes(f"payload {number}".encode())
+            pkg = self.store.import_release_file(str(source), provider="special-k",
+                                                 version=f"1.{number}", source_metadata={})
+            paths[number] = Path(pkg["payload_path"])
+        self.manager.config.profiles[0].graphics.special_k.version = "1.1"
+        self.manager.config.default_addon_config = {"addons": {"custom": {"modelPath": str(paths[4] / "plugin.dll")}}}
+        self.store.write_profile_manifest("game", {"profile_id": "game", "files": [{
+            "source_package": "special-k/1.2/" + paths[2].parent.name,
+            "sha256": self.store.sha256(paths[2] / "plugin.dll")}]})
+        (paths[3] / "my-file").write_text("preserve")
+        result = StorageCleanup(self.manager, self.store).trim_profile_backups()
+        self.assertEqual(result, {"removed": 2, "skipped": 1})
+        self.assertEqual([i for i, p in paths.items() if p.exists()], [1, 2, 3, 4, 7, 8])
+
+    def test_manual_trim_retires_old_clones_and_companion_installers(self):
+        from companion.services.self_update import INSTALLER_NAME
+        _, copies, receipts = self.runtimes(4)
+        updates = self.manager.config_dir / "updates"
+        for version in ("1.0.0", "2.0.0", "3.0.0", "4.0.0", "5.0.0"):
+            directory = updates / version
+            directory.mkdir(parents=True)
+            installer = directory / INSTALLER_NAME
+            installer.write_bytes(version.encode())
+            AssetStore._atomic_json(directory / "update.json", {
+                "filename": INSTALLER_NAME, "version": version, "sha256": self.store.sha256(installer),
+                "releaseChannel": "full", "path": str(installer)})
+        service = StorageCleanup(self.manager, self.store)
+        with patch.object(service, "_running_runtimes", return_value=set()), \
+                patch("companion.version.current_version", return_value="3.0.0"):
+            service.trim_profile_backups()
+        self.assertEqual([p for p in copies if p.exists()], copies[-2:])
+        self.assertEqual([r for r in receipts if r[1].exists()], receipts[-2:])
+        self.assertEqual(sorted(p.name for p in updates.iterdir()), ["2.0.0", "3.0.0", "5.0.0"])
+
+    def test_locked_retired_package_is_hidden_and_retried(self):
+        for version in ("1.0", "2.0", "3.0"):
+            source = self.root / "plugin.dll"
+            source.write_text(version)
+            self.store.import_release_file(str(source), provider="special-k", version=version, source_metadata={})
+        service = StorageCleanup(self.manager, self.store)
+        with patch.object(service, "_remove", return_value=False):
+            service.trim_profile_backups()
+        self.assertEqual(sorted(p["version"] for p in self.store.list_packages()), ["2.0", "3.0"])
+        pending, = self.store.staging.glob("trim-pending-*")
+        self.assertTrue((pending / "payload/package.json").exists())
+        self.cleanup()
+        self.assertFalse(pending.exists())
+
     def test_deleted_profile_still_referenced_by_a_deployment_is_retained(self):
         files = self.generated("deleted", "config.json", 6)
         self.manifest(files[0].parent.name, profile_id="deleted")
         self.cleanup()
         self.assertTrue(files[0].is_file())
-        self.assertTrue(all(p.is_file() for p in files[-3:]))
+        self.assertTrue(all(p.is_file() for p in files[-2:]))
 
     def test_unrecognized_generated_content_is_not_deleted(self):
         folder = self.store.profiles / "deleted/generated" / ("f" * 64)
@@ -132,8 +184,8 @@ class StorageCleanupTests(unittest.TestCase):
         preset.write_text("current user preset")
         self.manifest(baselines[0].stem)
         self.cleanup()
-        self.assertEqual([p for p in backups if p.exists()], backups[-3:])
-        self.assertEqual([p for p in baselines if p.exists()], [baselines[0], *baselines[-3:]])
+        self.assertEqual([p for p in backups if p.exists()], backups[-1:])
+        self.assertEqual([p for p in baselines if p.exists()], [baselines[0], *baselines[-2:]])
         self.assertEqual(preset.read_text(), "current user preset")
 
     def runtimes(self, count):
