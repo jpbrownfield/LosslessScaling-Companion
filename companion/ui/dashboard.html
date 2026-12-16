@@ -2123,7 +2123,9 @@
           } else if (msg.type === 'PROFILE_BACKUPS_TRIMMED') {
             const removed = msg.removed === 1 ? 'Removed 1 old item.' : `Removed ${msg.removed} old items.`;
             const skipped = msg.skipped ? ` Skipped ${msg.skipped} protected or inaccessible.` : '';
-            showProfileBackupTrim(false, (msg.removed || msg.skipped ? removed : 'No old versions or backups to remove.') + skipped);
+            const reasons = Object.entries(msg.retentionReasons || {}).map(([reason, count]) => `${reason} (${count})`);
+            const detail = reasons.length ? ' ' + reasons.join('. ') + '.' : skipped;
+            showProfileBackupTrim(false, (msg.removed || msg.skipped || reasons.length ? removed : 'No old versions or backups to remove.') + detail);
           } else if (msg.type === 'CLEAN_INSTALL_STATUS') {
             renderCleanInstallStatus(msg);
           } else if (msg.type === 'ALL_CHANGES_REVERTED') {

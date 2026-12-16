@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import stat
 from pathlib import Path
 import subprocess
 import tempfile
@@ -112,8 +113,77 @@ class StorageCleanupTests(unittest.TestCase):
             "sha256": self.store.sha256(paths[2] / "plugin.dll")}]})
         (paths[3] / "my-file").write_text("preserve")
         result = StorageCleanup(self.manager, self.store).trim_profile_backups()
-        self.assertEqual(result, {"removed": 2, "skipped": 1})
+        self.assertEqual((result["removed"], result["skipped"]), (2, 1))
+        self.assertEqual(result["retentionReasons"]["Package files differ from their receipt"], 1)
         self.assertEqual([i for i, p in paths.items() if p.exists()], [1, 2, 3, 4, 7, 8])
+
+    def test_trim_retires_extra_hashes_within_kept_plugin_versions(self):
+        paths = {}
+        for version in ("1.0", "2.0"):
+            paths[version] = []
+            for i in range(4):
+                plugin = self.root / "plugin.dll"
+                plugin.write_text(version + str(i))
+                package = self.store.import_release_file(str(plugin), provider="special-k",
+                                                         version=version, source_metadata={})
+                directory = Path(package["payload_path"]).parent
+                os.utime(directory / "package.json", (100 + i, 100 + i))
+                paths[version].append(directory)
+        self.manager.config.default_addon_config = {"modelPath": str(paths["1.0"][0] / "payload/plugin.dll")}
+        result = StorageCleanup(self.manager, self.store).trim_profile_backups()
+        self.assertEqual(result["removed"], 5)
+        self.assertEqual([p for p in paths["1.0"] if p.exists()], [paths["1.0"][0], paths["1.0"][-1]])
+        self.assertEqual([p for p in paths["2.0"] if p.exists()], [paths["2.0"][-1]])
+
+    def test_known_source_of_shared_file_only_protects_its_package(self):
+        source = self.root / "common.ini"
+        source.write_text("shared across releases")
+        files = []
+        for version in ("1", "2", "3", "4", "5"):
+            record = self.store.import_release_file(str(source), provider="special-k",
+                                                    version=version, source_metadata={})
+            files.append(Path(record["payload_path"]) / source.name)
+        self.store.write_profile_manifest("game", {"files": [{
+            "source_path": str(files[1]), "sha256": self.store.sha256(files[1])}]})
+        self.cleanup()
+        self.assertEqual([p for p in files if p.exists()], [files[1], *files[-2:]])
+
+    def test_missing_ownership_only_allows_removal_of_empty_hash_directories(self):
+        runtime, copies, records = self.runtimes(4)
+        (copies[0].parent / ".companion-runtime.json").unlink()
+        installs = runtime.root / "installations"
+        empty = installs / ("1" * 24)
+        empty.mkdir()
+        unknown = installs / ("2" * 24)
+        unknown.write_text("user file")
+        populated = installs / ("3" * 24)
+        populated.mkdir()
+        (populated / "keep").touch()
+        self.cleanup()
+        self.assertFalse(empty.exists())
+        self.assertTrue(unknown.is_file())
+        self.assertTrue((populated / "keep").is_file())
+        self.assertTrue(copies[0].exists())
+        self.assertTrue(records[0][1].exists())
+        self.assertFalse(copies[1].exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows file attributes")
+    def test_retired_clone_with_readonly_files_can_be_trimmed(self):
+        _, copies, _ = self.runtimes(3)
+        for relative in ("copied.dll", "nested/copied.dll"):
+            path = copies[0].parent / relative
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"owned readonly clone contents")
+            path.chmod(stat.S_IREAD)
+        self.cleanup()
+        self.assertEqual([p for p in copies if p.exists()], copies[-2:])
+
+    @unittest.skipUnless(os.name == "nt", "Windows process snapshot")
+    def test_inaccessible_ls_process_still_blocks_runtime_retirement(self):
+        service = StorageCleanup(self.manager, self.store)
+        with patch.object(service, "_windows_ls_pids", return_value=[123]), \
+                patch("companion.services.storage_cleanup.psutil.Process", side_effect=PermissionError):
+            self.assertIsNone(service._running_runtimes())
 
     def test_manual_trim_retires_old_clones_and_companion_installers(self):
         from companion.services.self_update import INSTALLER_NAME

@@ -46,6 +46,7 @@ A Windows companion for **Lossless Scaling (LS)** that activates executable prof
    - Copies configured DLLs only into the Lossless Scaling directory.
    - Uses temporary transactional rollback data while applying changes, plus one persistent original backup and one preinsert backup for recognized legacy add-ons.
    - Trims storage on the first idle monitor tick, daily thereafter, or from **Trim backups and old versions** in Settings. Companion keeps the current private LS installation and one previous copy, the two newest plugin versions per provider, two revisions per generated profile file, and one ReShade refresh backup.
+   - When a plugin version has multiple downloads with the same file layout and architecture, Trim keeps one build per retained version, or up to two builds when there is only one version. Settings reports why additional copies were kept, and the Companion log lists their paths.
    - Trim preserves running installations, profile pins, files needed for deployment or recovery, user imports and source-installation originals. The Companion installer cache keeps the installed version, one previous cached installer, and the newest staged update on the configured channel.
    - Game executable paths are used only for foreground profile detection.
    - Display Commander and Reflex integration have been retired. Saved RTSS Reflex limiter selections migrate to the asynchronous limiter; other RTSS, ReShade and Special K HDR/presentation settings remain supported.

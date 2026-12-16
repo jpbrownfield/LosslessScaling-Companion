@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import uuid
+from collections import Counter
 
 import psutil
 
@@ -35,6 +37,33 @@ class StorageCleanup:
         self.profile_ids = {profile.id for profile in profile_manager.config.profiles}
         self.removed = []
         self.skipped = 0
+        self.reasons = Counter()
+
+    def _kept(self, path, reason, *, skipped=True):
+        self.skipped += int(skipped)
+        self.reasons[reason] += 1
+        logger.info("Trim kept %s (%s)", path, reason)
+
+    @staticmethod
+    def _retry_readonly(operation, path, error):
+        if isinstance(error, tuple):  # shutil.rmtree's onerror callback
+            error = error[1]
+        if os.name == "nt" and isinstance(error, PermissionError):
+            info = os.lstat(path)
+            if (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    and info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+                    and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    and operation in (os.remove, os.unlink)):
+                os.chmod(path, info.st_mode | stat.S_IWRITE)
+                operation(path)
+                return
+        raise error
+
+    def _unlink(self, path):
+        try:
+            path.unlink(missing_ok=True)
+        except PermissionError as error:
+            self._retry_readonly(os.unlink, path, error)
 
     def _check(self, path):
         path = Path(path).absolute()
@@ -55,6 +84,15 @@ class StorageCleanup:
         self._check(path)
         return list(path.iterdir()) if path.is_dir() else []
 
+    def _remove_if_empty(self, directory):
+        self._check(directory)
+        try:
+            directory.rmdir()
+        except OSError:
+            return False
+        self.removed.append(str(directory))
+        return True
+
     def _remove(self, path):
         try:
             self._check(path)
@@ -71,22 +109,21 @@ class StorageCleanup:
                     payload.extend(child for child in app.iterdir() if child not in {marker, config})
                     for child in payload:
                         if child.is_dir():
-                            shutil.rmtree(child)
+                            shutil.rmtree(child, onerror=self._retry_readonly)
                         else:
-                            child.unlink()
-                    config.unlink(missing_ok=True)
-                    marker.unlink()
+                            self._unlink(child)
+                    self._unlink(config)
+                    self._unlink(marker)
                     app.rmdir()
                     path.rmdir()
                 else:
-                    shutil.rmtree(path)
+                    shutil.rmtree(path, onerror=self._retry_readonly)
             else:
-                path.unlink()
+                self._unlink(path)
             self.removed.append(str(path))
             return True
         except OSError:
-            self.skipped += 1
-            logger.info("Storage cleanup will retry a locked path: %s", path)
+            self._kept(path, "Locked or inaccessible files")
             return False
 
     @staticmethod
@@ -148,36 +185,75 @@ class StorageCleanup:
                 if not isinstance(digest, str) or not HEX64.fullmatch(digest):
                     raise ValueError("Unrecognized deployment fingerprint; storage was preserved")
                 hashes.add(digest)
+                source_path = Path(entry["source_path"]) if entry.get("source_path") else None
                 if entry.get("source_package"):
                     self._package_sources.add(str(entry["source_package"]))
-                else:
+                elif not (source_path and source_path.is_absolute() and source_path.is_file()):
+                    # Only fall back to matching content across versions when
+                    # the deployment does not identify an available source.
                     self._legacy_hashes.add(digest)
-                if entry.get("source_path"):
-                    self._package_paths.add(Path(entry["source_path"]))
+                if source_path:
+                    self._package_paths.add(source_path)
         return hashes, profiles
 
     def _recoveries(self):
         return [*self.store.backups.rglob("pending-recovery.json"),
                 *self.store.staging.glob("deployment-rollback-*/recovery.json")]
 
+    @staticmethod
+    def _windows_ls_pids():
+        """Enumerate executable names without opening unrelated protected processes."""
+        import ctypes
+        from ctypes import wintypes as w
+
+        class ProcessEntry(ctypes.Structure):
+            _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD),
+                        ("heap", ctypes.c_size_t), ("module", w.DWORD), ("threads", w.DWORD),
+                        ("parent", w.DWORD), ("priority", w.LONG), ("flags", w.DWORD),
+                        ("name", w.WCHAR * 260)]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        snapshot = kernel.CreateToolhelp32Snapshot
+        snapshot.argtypes, snapshot.restype = [w.DWORD, w.DWORD], w.HANDLE
+        first, advance = kernel.Process32FirstW, kernel.Process32NextW
+        for method in (first, advance):
+            method.argtypes, method.restype = [w.HANDLE, ctypes.POINTER(ProcessEntry)], w.BOOL
+        kernel.CloseHandle.argtypes = [w.HANDLE]
+        handle = snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if handle == w.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            result = []
+            entry = ProcessEntry(size=ctypes.sizeof(ProcessEntry))
+            more = first(handle, ctypes.byref(entry))
+            while more:
+                if entry.name.casefold() == "losslessscaling.exe":
+                    result.append(entry.pid)
+                more = advance(handle, ctypes.byref(entry))
+            if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+                raise ctypes.WinError(ctypes.get_last_error())
+            return result
+        finally:
+            kernel.CloseHandle(handle)
+
     def _running_runtimes(self):
         running = set()
         try:
-            for process in psutil.process_iter():
+            if os.name == "nt":
+                pids = self._windows_ls_pids()
+            else:
+                pids = [p.pid for p in psutil.process_iter() if p.name().casefold() == "losslessscaling.exe"]
+            for pid in pids:
                 try:
-                    if process.name().casefold() == "losslessscaling.exe":
-                        executable = process.exe()
-                        if not executable:
-                            return None
-                        executable = Path(executable).resolve()
-                        if executable.name.casefold() != "losslessscaling.exe":
-                            return None
-                        running.add(executable.parent.parent)
+                    executable = Path(psutil.Process(pid).exe()).resolve()
+                    if executable.name.casefold() != "losslessscaling.exe":
+                        return None
+                    running.add(executable.parent.parent)
                 except psutil.NoSuchProcess:
                     continue
                 except (psutil.AccessDenied, OSError):
                     return None  # An uninspectable process might own an older copy.
-        except psutil.Error:
+        except (psutil.Error, OSError):
             return None
         return running
 
@@ -195,21 +271,28 @@ class StorageCleanup:
     def _retire_runtimes(self, records):
         runtime = getattr(self.manager, "managed_runtime", None)
         if runtime is None or runtime.root != self.config_root / "runtime/lossless-scaling":
+            installs = self.config_root / "runtime/lossless-scaling/installations"
+            if installs.is_dir() and any(installs.iterdir()):
+                self._kept(installs, "Current private installation could not be identified")
             return records
         if self._recoveries():
             return records
         running = self._running_runtimes()
         if running is None:
-            self.skipped += 1
+            self._kept(runtime.root, "Could not identify all running Lossless Scaling copies")
             return records
         running = {directory for directory in running if directory.parent == runtime.root / "installations"}
         current = Path(self.manager.config.lossless_scaling_exe_path).resolve()
         runtime.validate(current)
         current_directory = current.parent.parent
         candidates, metadata = [], {}
+        unidentified = set()
         for directory in self._children(runtime.root / "installations"):
+            if not directory.is_dir():
+                continue
             if not (HEX24.fullmatch(directory.name)
                     or (directory.name.startswith(".replaced-") and HEX32.fullmatch(directory.name[10:]))):
+                self._kept(directory, "Unrecognized or incomplete installation")
                 continue
             try:
                 self._check(directory)
@@ -217,13 +300,20 @@ class StorageCleanup:
                 if directory != current_directory and directory not in running:
                     candidates.append(directory)
             except (OSError, ValueError):
+                if directory in running or directory == current_directory or not self._remove_if_empty(directory):
+                    self._kept(directory, "Installation ownership could not be verified")
+                    unidentified.add(directory)
                 continue
         retained = {current_directory, *running, *self._newest(candidates)[:PREVIOUS_RUNTIME_LIMIT]}
         if any(directory not in metadata for directory in retained):
             return records
+        for directory in running - {current_directory}:
+            self._kept(directory, "Older installation still running", skipped=False)
         for directory in candidates:
             if directory not in retained and not self._remove(directory):
                 retained.add(directory)
+        if any(directory.name.startswith(".replaced-") for directory in unidentified):
+            return records  # The original deployment path of a renamed copy is unknown.
         # A rebuild keeps the same executable path but changes deployment
         # generation. Retain backups for each surviving copy's generation.
         keys = set()
@@ -251,7 +341,7 @@ class StorageCleanup:
             app = Path(manifest.get("installation_root") or "").absolute()
             owned = (app.name == "app" and app.parent.parent == runtime.root / "installations"
                      and HEX24.fullmatch(app.parent.name) and HEX64.fullmatch(path.parent.name))
-            if not owned or path.parent.name in keys:
+            if not owned or app.parent in unidentified or path.parent.name in keys:
                 remaining.append((path, manifest))
                 continue
             backup = self.store.backups / "lossless-scaling/installations" / path.parent.name
@@ -339,6 +429,7 @@ class StorageCleanup:
         config = self.manager.config
         pins = {("ls-addon-manager", config.addon_manager.version),
                 (amd_nr.PROVIDER, amd_nr.VERSION), (sm86_sr.PROVIDER, sm86_sr.VERSION)}
+        bundled = {(p.PROVIDER, p.VERSION, p.ARCHIVE_SHA256) for p in (amd_nr, sm86_sr)}
         # Manual DLLs, presets and add-on model paths may point into any version.
         source_paths = self._package_paths | self._backup_references
         values = [config.model_dump(mode="json")]
@@ -362,13 +453,18 @@ class StorageCleanup:
             if not provider.is_dir():
                 continue
             versions = {}
-            for receipt in provider.glob("*/*/package.json"):
-                directory = receipt.parent
+            for directory in list(provider.glob("*/*")):
+                if not directory.is_dir() or not HEX64.fullmatch(directory.name):
+                    continue
+                receipt = directory / "package.json"
                 version = directory.parent.name
                 try:
                     record = self._json(receipt)
                 except (ValueError, OSError):
-                    self.skipped += 1
+                    if self._remove_if_empty(directory):
+                        self._remove_if_empty(directory.parent)
+                    else:
+                        self._kept(directory, "Missing or unreadable package receipt")
                     continue
                 if (record.get("schema_version") != 1 or record.get("provider") != provider.name
                         or record.get("version") != version or not HEX64.fullmatch(directory.name)
@@ -376,41 +472,57 @@ class StorageCleanup:
                         or Path(record.get("payload_path") or "").resolve() != directory / "payload"
                         or not isinstance(record.get("files"), list) or not record["files"]
                         or not (directory / "payload").is_dir()):
+                    self._kept(directory, "Package receipt does not match its folder")
                     continue
                 entries = record["files"]
                 if any(not isinstance(f, dict) or not isinstance(f.get("relative_path"), str)
+                       or (f.get("architecture") is not None and not isinstance(f["architecture"], str))
                        or not HEX64.fullmatch(str(f.get("sha256"))) for f in entries):
-                    self.skipped += 1
+                    self._kept(directory, "Unrecognized package inventory")
                     continue
                 payload = directory / "payload"
                 inventory = {p.relative_to(payload).as_posix(): p.stat().st_size
                              for p in payload.rglob("*") if p.is_file()}
                 if ({p.name for p in directory.iterdir()} != {"package.json", "payload"}
                         or inventory != {f["relative_path"]: f.get("size") for f in entries}):
-                    self.skipped += 1
+                    self._kept(directory, "Package files differ from their receipt")
                     continue
-                versions.setdefault(version, []).append((directory, entries))
-            if len(versions) <= CURRENT_AND_PREVIOUS:
+                source = record.get("source")
+                verification = source.get("verification") if isinstance(source, dict) else None
+                trusted = isinstance(verification, dict) and verification.get("publisher_digest_verified") is True
+                versions.setdefault(version, []).append((directory, entries, trusted))
+            if sum(map(len, versions.values())) <= CURRENT_AND_PREVIOUS:
                 continue
-            valid_versions = 0
-            for version in sorted(versions, key=lambda v: (addon_version_key(v), v), reverse=True):
-                intact = []
-                for directory, entries in versions[version]:
+            intact = {}
+            for version, builds in versions.items():
+                for directory, entries, trusted in builds:
                     if all(AssetStore.sha256(directory / "payload" / f["relative_path"]) == f["sha256"]
                            for f in entries):
-                        intact.append((directory, entries))
+                        intact.setdefault(version, []).append((directory, entries, trusted))
                     else:
-                        self.skipped += 1
-                if not intact:
-                    continue
-                valid_versions += 1
-                if valid_versions <= CURRENT_AND_PREVIOUS or (provider.name, version) in pins:
-                    continue
-                for directory, entries in intact:
-                    if (directory.relative_to(self.store.packages).as_posix() in self._package_sources
-                            or any(p.is_relative_to(directory) for p in source_paths)):
+                        self._kept(directory, "Package content hash changed")
+            newest = sorted(intact, key=lambda v: (addon_version_key(v), v), reverse=True)[:CURRENT_AND_PREVIOUS]
+            for version, builds in intact.items():
+                pinned = (provider.name, version) in pins
+                keep_builds = CURRENT_AND_PREVIOUS if len(intact) == 1 else 1
+                if version not in newest and not pinned:
+                    keep_builds = 0
+                # A release may contain distinct tool architectures or deployment recipes.
+                # Rank builds within the same payload layout, preferring verified publishers.
+                by_layout = Counter()
+                for directory, entries, trusted in sorted(builds, key=lambda b: (
+                        b[2], (b[0] / "package.json").stat().st_mtime_ns, b[0].name), reverse=True):
+                    layout = frozenset((f["relative_path"], f.get("architecture")) for f in entries)
+                    by_layout[layout] += 1
+                    if by_layout[layout] <= keep_builds:
+                        if pinned and version not in newest:
+                            self._kept(directory, "Older version selected by configuration", skipped=False)
                         continue
-                    if any(f["sha256"] in self._legacy_hashes for f in entries):
+                    if ((provider.name, version, directory.name) in bundled
+                            or directory.relative_to(self.store.packages).as_posix() in self._package_sources
+                            or any(p.is_relative_to(directory) for p in source_paths)
+                            or any(f["sha256"] in self._legacy_hashes for f in entries)):
+                        self._kept(directory, "Package required by a profile, deployment or bundled component", skipped=False)
                         continue
                     self._retire_cache(directory, self.store.staging)
                 version_dir = provider / version
@@ -433,7 +545,7 @@ class StorageCleanup:
             try:
                 data = self._json(receipt)
             except (ValueError, OSError):
-                self.skipped += 1
+                self._kept(directory, "Missing or unreadable installer receipt")
                 continue
             installer = directory / INSTALLER_NAME
             if (data.get("version") == directory.name and data.get("filename") == INSTALLER_NAME
@@ -447,7 +559,7 @@ class StorageCleanup:
             if key == current:
                 continue
             if AssetStore.sha256(directory / INSTALLER_NAME) != digest:
-                self.skipped += 1
+                self._kept(directory, "Installer content hash changed")
                 continue
             if key < current and not retained_rollback:
                 retained_rollback = True
@@ -470,7 +582,7 @@ class StorageCleanup:
             self._check(directory)
             directory.rename(pending / "payload")
         except OSError:
-            self.skipped += 1
+            self._kept(directory, "Locked or inaccessible files")
         self._finish_cache_removal(pending)
 
     def _finish_cache_removal(self, pending):
@@ -487,7 +599,10 @@ class StorageCleanup:
         if self.manager.repair_session or (self.config_root / JOURNAL).exists():
             raise RuntimeError("Finish settings recovery before trimming profile backups.")
         self.run(manual=True)
-        return {"removed": len(self.removed), "skipped": self.skipped}
+        result = {"removed": len(self.removed), "skipped": self.skipped}
+        if self.reasons:
+            result["retentionReasons"] = dict(self.reasons)
+        return result
 
     def run(self, *, manual=False):
         if self.manager.repair_session or (self.config_root / JOURNAL).exists():
@@ -504,6 +619,8 @@ class StorageCleanup:
         records = self._retire_runtimes(records)
         protected, deployed_profiles = self._references(records)
         recoveries = self._recoveries()
+        for journal in recoveries:
+            self._kept(journal, "Deployment recovery pending; installation and package cleanup deferred")
         if not recoveries:
             for staging in (self.store.staging, self.config_root / "updates"):
                 for pending in staging.glob("trim-pending-*"):
