@@ -8,13 +8,12 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
 import uuid
 from collections import Counter
 
 import psutil
 
-from .asset_store import AssetStore
+from .asset_store import AssetStore, retry_readonly_unlink
 from .clean_install import JOURNAL, _check_path
 from .managed_runtime import MARKER
 
@@ -44,26 +43,11 @@ class StorageCleanup:
         self.reasons[reason] += 1
         logger.info("Trim kept %s (%s)", path, reason)
 
-    @staticmethod
-    def _retry_readonly(operation, path, error):
-        if isinstance(error, tuple):  # shutil.rmtree's onerror callback
-            error = error[1]
-        if os.name == "nt" and isinstance(error, PermissionError):
-            info = os.lstat(path)
-            if (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                    and info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
-                    and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                    and operation in (os.remove, os.unlink)):
-                os.chmod(path, info.st_mode | stat.S_IWRITE)
-                operation(path)
-                return
-        raise error
-
     def _unlink(self, path):
         try:
             path.unlink(missing_ok=True)
         except PermissionError as error:
-            self._retry_readonly(os.unlink, path, error)
+            retry_readonly_unlink(os.unlink, path, error)
 
     def _check(self, path):
         path = Path(path).absolute()
@@ -109,7 +93,7 @@ class StorageCleanup:
                     payload.extend(child for child in app.iterdir() if child not in {marker, config})
                     for child in payload:
                         if child.is_dir():
-                            shutil.rmtree(child, onerror=self._retry_readonly)
+                            shutil.rmtree(child, onerror=retry_readonly_unlink)
                         else:
                             self._unlink(child)
                     self._unlink(config)
@@ -117,7 +101,7 @@ class StorageCleanup:
                     app.rmdir()
                     path.rmdir()
                 else:
-                    shutil.rmtree(path, onerror=self._retry_readonly)
+                    shutil.rmtree(path, onerror=retry_readonly_unlink)
             else:
                 self._unlink(path)
             self.removed.append(str(path))
@@ -151,7 +135,7 @@ class StorageCleanup:
             records.append((path, data))
         return records
 
-    def _references(self, records):
+    def _references(self, records, recoveries):
         hashes, profiles = set(), set()
         self._backup_references = set()
         self._package_sources = set()
@@ -164,7 +148,7 @@ class StorageCleanup:
             if path.is_file():
                 documents.append(self._json(path))
         # Recovery must retain its baseline as well as its original DLLs.
-        for path in self._recoveries():
+        for path in recoveries:
             previous = self._json(path).get("previous_manifest")
             if not isinstance(previous, dict):
                 raise ValueError("Unrecognized recovery references; storage was preserved")
@@ -196,9 +180,59 @@ class StorageCleanup:
                     self._package_paths.add(source_path)
         return hashes, profiles
 
-    def _recoveries(self):
-        return [*self.store.backups.rglob("pending-recovery.json"),
-                *self.store.staging.glob("deployment-rollback-*/recovery.json")]
+    def _finished_deployment_receipts(self):
+        audit = self._check(self.store.logs / "security-audit.jsonl")
+        try:
+            with audit.open(encoding="utf-8") as stream:
+                for line in stream:
+                    try:
+                        receipt = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(receipt, dict):
+                        continue
+                    event = receipt.get("event")
+                    applied = event in ("deployment_applied", "deployment_recovered") and receipt.get("outcome") == "success"
+                    rolled_back = (event == "deployment_rolled_back" and receipt.get("rollback_failures") == []
+                                   and receipt.get("recovery_directory") is None)
+                    transaction, root = receipt.get("transaction_id"), receipt.get("target")
+                    if (applied or rolled_back) and isinstance(transaction, str) and isinstance(root, str):
+                        yield transaction, root
+        except (OSError, UnicodeError):
+            return  # Without a receipt, an unmatched journal still protects its snapshots.
+
+    def _recoveries(self, records):
+        pending = list(self.store.backups.rglob("pending-recovery.json"))
+        journals = list(self.store.staging.glob("deployment-rollback-*/recovery.json"))
+        if pending or not journals:
+            return pending + journals, []
+
+        # Older releases could leave a journal after the manifest was committed.
+        # A later profile activation replaces the manifest, so also check the
+        # durable receipts for the exact transaction and installation.
+        staged = {}
+        for path in journals:
+            data = self._json(path)
+            transaction = path.parent.name.removeprefix("deployment-rollback-")
+            root = data.get("installation_root")
+            if (HEX32.fullmatch(transaction) and data.get("transaction_id") == transaction
+                    and isinstance(root, str) and root):
+                staged[(transaction, root)] = path
+            else:
+                pending.append(path)
+        finished = []
+        for _, manifest in records:
+            key = (manifest.get("transaction_id"), manifest.get("installation_root"))
+            if key in staged:
+                finished.append(staged.pop(key).parent)
+
+        if staged:
+            for key in self._finished_deployment_receipts():
+                if key in staged:
+                    finished.append(staged.pop(key).parent)
+                    if not staged:
+                        break
+        return pending + list(staged.values()), finished
 
     @staticmethod
     def _windows_ls_pids():
@@ -274,8 +308,6 @@ class StorageCleanup:
             installs = self.config_root / "runtime/lossless-scaling/installations"
             if installs.is_dir() and any(installs.iterdir()):
                 self._kept(installs, "Current private installation could not be identified")
-            return records
-        if self._recoveries():
             return records
         running = self._running_runtimes()
         if running is None:
@@ -615,13 +647,18 @@ class StorageCleanup:
                      self.config_root / "reshade-profiles", self.config_root / "runtime/lossless-scaling/installations"):
             self._check(path)
         records = self._manifests()
-        self._references(records)  # Fail closed before any deletion on bad receipts.
-        records = self._retire_runtimes(records)
-        protected, deployed_profiles = self._references(records)
-        recoveries = self._recoveries()
+        recoveries, finished = self._recoveries(records)
+        protected, deployed_profiles = self._references(records, recoveries)
         for journal in recoveries:
             self._kept(journal, "Deployment recovery pending; installation and package cleanup deferred")
         if not recoveries:
+            for directory in finished:
+                self._retire_cache(directory, self.store.staging)
+            for directory in self.store.staging.glob("deployment-finished-*"):
+                if HEX32.fullmatch(directory.name.removeprefix("deployment-finished-")) and directory.is_dir():
+                    self._remove(directory)
+            records = self._retire_runtimes(records)
+            protected, deployed_profiles = self._references(records, recoveries)
             for staging in (self.store.staging, self.config_root / "updates"):
                 for pending in staging.glob("trim-pending-*"):
                     if pending.is_dir() and HEX32.fullmatch(pending.name.removeprefix("trim-pending-")):

@@ -86,6 +86,12 @@
     .general-settings-section + .general-settings-section { margin-top:20px; padding-top:20px; border-top:1px solid var(--card-border); }
     .general-settings-section > h3 { margin:0 0 14px; color:var(--text-muted); font-size:12px; font-weight:600; }
     .general-settings-section > .form-group:last-child { margin-bottom:0; }
+    .general-settings-section > .form-group:has(+ .item-sub) { margin-bottom:0; }
+    .general-settings-section > p.item-sub { margin-block:10px; white-space:normal; }
+    .general-settings-section > p.item-sub:last-child { margin-bottom:0; }
+    .settings-maintenance { display:grid; justify-items:start; gap:10px; }
+    .settings-maintenance .item-sub { margin:0; white-space:normal; }
+    .settings-maintenance .item-sub:empty, #gpuCalibrationStatus:empty { display:none; }
     .settings-columns { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 12px; }
     .settings-column { display: flex; min-width: 0; flex-direction: column; gap: 10px; }
     .settings-column > .form-group { margin: 0; }
@@ -729,17 +735,26 @@
           <div class="settings-group-content">
             <section class="general-settings-section" aria-label="GPU selection">
               <h3>GPU selection</h3>
-              <div class="form-group section-primary-field"><label for="preferredScalingGpu">Default Scaling GPU</label><div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap"><select id="preferredScalingGpu" style="flex:1; min-width:200px"><option value="__auto__">Match Application Monitor GPU</option></select><button id="calibrateGpusBtn" class="btn btn-secondary" type="button" title="Scale the benchmark on every connected display to identify its GPU and output indices, including displays sharing one GPU">Calibrate GPUs &amp; Displays</button></div><div id="gpuCalibrationStatus" class="item-sub" style="white-space:normal"></div></div>
-              <p class="item-sub" style="white-space:normal;margin-top:8px">Auto uses the GPU connected to the app’s monitor. Choose a GPU to use it by default.</p>
+              <div class="form-group section-primary-field">
+                <label for="preferredScalingGpu">Default Scaling GPU</label>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+                  <select id="preferredScalingGpu" style="flex:1; min-width:200px"><option value="__auto__">Match Application Monitor GPU</option></select>
+                  <button id="calibrateGpusBtn" class="btn btn-secondary" type="button" title="Scale the benchmark on every connected display to identify its GPU and output indices, including displays sharing one GPU">Calibrate GPUs &amp; Displays</button>
+                </div>
+              </div>
+              <p class="item-sub">Auto uses the GPU connected to the app’s monitor. Choose a GPU to use it by default.</p>
+              <div class="form-group checkbox-group"><input id="automaticDisplayCalibration" type="checkbox" checked aria-describedby="automaticDisplayCalibrationHelp"><label for="automaticDisplayCalibration">Automatically calibrate GPUs and displays</label></div>
+              <p id="automaticDisplayCalibrationHelp" class="item-sub">When idle, run the calibration benchmark if display routes need verification or the GPU and display setup changes.</p>
+              <div id="gpuCalibrationStatus" class="item-sub" role="status" style="white-space:normal"></div>
             </section>
             <section class="general-settings-section" aria-label="Window behavior">
               <h3>Window behavior</h3>
               <div class="form-group checkbox-group"><input id="snapNearFullscreenWindowsToMonitor" type="checkbox" checked><label for="snapNearFullscreenWindowsToMonitor">Fit Near-Fullscreen Games Exactly to Monitor Bounds</label></div>
 
               <div class="form-group checkbox-group"><input id="minimizeOtherWindowsOnScale" type="checkbox"><label for="minimizeOtherWindowsOnScale">Minimize other windows on the scaled monitor</label></div>
-              <p class="item-sub" style="white-space:normal;margin-top:8px">Minimizing other windows can save bandwidth on dual GPU setups. Those windows stay minimized until you restore them.</p>
+              <p class="item-sub">Minimizing other windows can save bandwidth on dual GPU setups. Those windows stay minimized until you restore them.</p>
               <div class="form-group checkbox-group"><input id="restoreGameCursorOnFocus" type="checkbox" checked><label for="restoreGameCursorOnFocus">Restore custom game cursors after Alt+Tab</label></div>
-              <p class="item-sub" style="white-space:normal;margin-top:8px">Refreshes the game's cursor when you return to it, including with Multi-display mode enabled.</p>
+              <p class="item-sub">Refreshes the game's cursor when you return to it, including with Multi-display mode enabled.</p>
             </section>
           </div>
         </section>
@@ -776,15 +791,11 @@
           </div>
         </section>
 
-        <div style="margin-bottom:14px">
-          <button id="trimProfileBackupsBtn" class="btn btn-trim-backups" type="button" title="Trim older profile files, plugin packages, installers and private Lossless Scaling copies. Keep a rollback version and files still in use.">Trim backups and old versions</button>
-          <p id="trimProfileBackupsStatus" class="item-sub" role="status" style="white-space:normal;margin-top:8px"></p>
-        </div>
-        <div style="margin-bottom:14px">
+        <div class="settings-maintenance">
+          <button id="trimProfileBackupsBtn" class="btn btn-trim-backups" type="button" title="Trim older profile files, plugin packages, installers and private Lossless Scaling copies. Keep a rollback version and files still in use."><span aria-hidden="true">&#129529;</span> Trim backups and old versions</button>
+          <p id="trimProfileBackupsStatus" class="item-sub" role="status"></p>
           <button id="cleanInstallBtn" class="btn btn-clean-install" type="button"><span aria-hidden="true">&#9851;</span> Remove all profiles and reset settings to default (Clean install)</button>
-          <p id="cleanInstallStatus" class="item-sub" role="status" style="white-space:normal;margin-top:8px"></p>
-        </div>
-        <div style="display:flex; gap:10px; flex-wrap:wrap">
+          <p id="cleanInstallStatus" class="item-sub" role="status"></p>
           <button id="revertAllChangesBtn" class="btn btn-danger-outline" type="button" title="Restore Lossless Scaling settings and remove helper-managed add-on files">
             <span aria-hidden="true">&#128465;</span> Revert All Lossless Scaling Settings and Remove Addon Files (Uninstall Companion)
           </button>
@@ -1522,7 +1533,7 @@
           }
         });
       }
-      for (const id of ['scaleNowBtn', 'addProfileBtn', 'calibrateGpusBtn']) { const node = document.getElementById(id); if (node) node.disabled = !!state.repairSession; }
+      for (const id of ['scaleNowBtn', 'addProfileBtn', 'calibrateGpusBtn']) { const node = document.getElementById(id); if (node) node.disabled = !!state.repairSession || node.dataset.running === 'true'; }
       renderNotificationBell(); renderProfileIssues();
     }
 
@@ -1798,6 +1809,7 @@
             document.getElementById('simulationBadge').hidden = !msg.simulationMode;
           }
           if (msg.notifications) receiveNotifications(msg.notifications);
+          if (msg.gpuCalibrationStatus) renderGpuCalibrationStatus(msg.gpuCalibrationStatus);
           if (msg.type === 'CONFIG_UPDATE') {
             profiles = msg.profiles || [];
             activeProfileId = msg.activeProfileId;
@@ -1914,6 +1926,7 @@
             }
           } else if (msg.type === 'ERROR') {
             const errorText = msg.message || 'Error';
+            if (msg.action === 'CALIBRATE_GPUS' && document.getElementById('calibrateGpusBtn').dataset.running !== 'true') renderGpuCalibrationStatus({error: errorText});
             if (msg.action === 'TRIM_PROFILE_BACKUPS') showProfileBackupTrim(false, errorText);
             if (msg.action === 'CLEAN_INSTALL') renderCleanInstallStatus({busy: false, success: false, message: errorText});
             if (msg.action === 'REBUILD_CLONED_INSTALLATION') renderCloneRebuildStatus({busy: false, success: false, message: errorText});
@@ -2263,6 +2276,7 @@
       renderProxyMenuAction();
       renderOverrideHotkeySettings();
       document.getElementById('snapNearFullscreenWindowsToMonitor').checked = controlSettings.snapNearFullscreenWindowsToMonitor !== false;
+      document.getElementById('automaticDisplayCalibration').checked = controlSettings.automaticDisplayCalibration !== false;
       document.getElementById('minimizeOtherWindowsOnScale').checked = !!controlSettings.minimizeOtherWindowsOnScale;
       document.getElementById('restoreGameCursorOnFocus').checked = controlSettings.restoreGameCursorOnFocus !== false;
       document.getElementById('overlayIndicatorEnabled').checked = controlSettings.overlayIndicatorEnabled !== false;
@@ -2551,7 +2565,8 @@
       const status = document.getElementById('gpuCalibrationStatus');
       const button = document.getElementById('calibrateGpusBtn');
       if (!status || !button) return;
-      button.disabled = !!msg.running;
+      button.dataset.running = String(!!msg.running);
+      button.disabled = !!msg.running || !!notificationState.repairSession;
       if (msg.running) {
         status.textContent = msg.stage === 'starting'
         ? 'Starting GPU calibration...'
@@ -4927,6 +4942,7 @@
           preferredScalingGpuDeviceId: gpuSelection === '__auto__' ? '' : gpuDeviceHint,
           preferredScalingGpuName: gpuSelection === '__auto__' ? '' : gpuSelection,
           autoRouteGpuToDisplay: gpuSelection === '__auto__',
+          automaticDisplayCalibration: document.getElementById('automaticDisplayCalibration').checked,
           nvidiaRtxHdrEnabled: false,
           reshadeHdrPeakNits: document.getElementById('reshadeHdrPeakNits').value === ''
             ? null
@@ -5080,6 +5096,7 @@
       'overlayToggleHotkey', 'overlayProfileEditorHotkey', 'overlayAddonManagerHotkey', 'overlayPerformanceGraphHotkey', 'overlaySpecialKPanelHotkey',
       'overrideLosslessHotkey',
       'preferredScalingGpu',
+      'automaticDisplayCalibration',
       'snapNearFullscreenWindowsToMonitor',
       'minimizeOtherWindowsOnScale', 'restoreGameCursorOnFocus', 'processLassoPerformanceModeScaling',
       'rtssFrameLimitingEnabled', 'rtssDefaultLimitMode'

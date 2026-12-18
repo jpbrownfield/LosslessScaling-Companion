@@ -224,6 +224,7 @@ class OverlayIndicator:
         self._line_anchor_hwnd: Optional[int] = None
         self._reshade_context: Optional[Dict] = None
         self._performance_graph: Optional[Dict] = None
+        self._calibration_since: Optional[float] = None
         self._scaling_ended = False
         self._lock = threading.RLock()
         # NOTE: the Win32 presenter is created lazily on first real show so
@@ -272,6 +273,13 @@ class OverlayIndicator:
             return self._presenter
 
     # -- public API ------------------------------------------------------
+    def set_display_calibration(self, active: bool) -> None:
+        with self._lock:
+            self._calibration_since = _time.monotonic() if active else None
+        if active:
+            self._ensure_pump()
+        self.tick()
+
     def begin_scaling(self) -> None:
         with self._lock:
             self._scaling_ended = False
@@ -370,6 +378,7 @@ class OverlayIndicator:
         try:
             with self._lock:
                 self._pump_running = False
+                self._calibration_since = None
                 pump_thread = self._pump_thread
                 self._pump_thread = None
             self.hide()
@@ -404,6 +413,7 @@ class OverlayIndicator:
                     if not self._pump_running:
                         return
                     active = (bool(self._state.current)
+                              or self._calibration_since is not None
                               or self._state.border.state is not None
                               or self._reshade_context is not None)
                 if not active:
@@ -496,7 +506,11 @@ class OverlayIndicator:
                 rendered_lines = [{"id": "reshade-status", "text": "Overlay active",
                                    "accent": (235, 183, 42), "persistent": True,
                                    "created_at": context["since"]}, *rendered_lines[-(MAX_LINES - 1):]]
-            if not lines and border_state is None:
+            if self._calibration_since is not None and self._enabled():
+                rendered_lines = [{"id": "display-calibration", "text": "Display calibration in progress",
+                                   "accent": _ACCENTS["armed"], "persistent": True,
+                                   "created_at": self._calibration_since}, *rendered_lines[:MAX_LINES - 1]]
+            if not rendered_lines and border_state is None:
                 payload = None
             else:
                 payload = {
@@ -509,7 +523,7 @@ class OverlayIndicator:
                     "hotkey_hints": context["hints"] if context and border_state == "reshade" else [],
                     "performance_graph": self._performance_graph if context and border_state == "reshade" else None,
                 }
-            signature = (tuple(line.id for line in lines),
+            signature = (tuple(line["id"] for line in rendered_lines),
                          border_state, border_anchor, fallback_anchor, pulse,
                          tuple((hint["key"], hint["label"]) for hint in (payload or {}).get("hotkey_hints", [])),
                          repr((payload or {}).get("performance_graph")))

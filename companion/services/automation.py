@@ -938,6 +938,9 @@ class AutomationController:
                         if expected_display and actual_display.casefold() != expected_display.casefold():
                             message = "Lossless Scaling is presenting on the wrong monitor; recalibrate GPU/display routing"
                             self._output_route_error = message
+                            if self.profile_manager.config.ls_display_calibration_fingerprint:
+                                self.profile_manager.config.ls_display_calibration_fingerprint = None
+                                self.profile_manager.save_config()
                             self._set_control_status("error", message)
                             self.overlay_indicator.log(message, kind="error", anchor_hwnd=target_hwnd)
                             self.overlay_indicator.set_border(None)
@@ -2755,9 +2758,14 @@ class AutomationController:
                 self.refresh_gpu_selections()
             complete = len(mapped) == len(gpus) and len(mapped_displays) == len(displays)
             state = "ok" if complete else "partial" if mapped else "failed"
+            from .gpu_router import inventory_fingerprint
+            # Idle GPU-index discovery also updates ls_gpu_map_fingerprint,
+            # but only this workload verifies the output on every monitor.
+            self.profile_manager.config.ls_display_calibration_fingerprint = (
+                inventory_fingerprint(inventory) if complete else None)
             if state != "ok":
                 self.profile_manager.config.ls_gpu_map_fingerprint = None
-                self.profile_manager.save_config()
+            self.profile_manager.save_config()
             notify("done",
                    f"{len(mapped)}/{len(gpus)} GPUs and {len(mapped_displays)}/{len(displays)} displays identified after "
                    f"{tried} attempt(s)")

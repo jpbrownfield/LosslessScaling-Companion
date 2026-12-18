@@ -25,6 +25,7 @@ import psutil
 
 from .adapter_report import configured_process
 from .addon_host import runtime_status
+from .asset_store import AssetStore
 from .hdr_display import HdrDisplayDetector
 
 log = logging.getLogger("LSCompanion.Gloam")
@@ -133,9 +134,13 @@ def provision(root, settings_path, monitors, source, running):
         return {"state": "missing_helper", "message": "The HDR session helper is missing from this build."}
     root.mkdir(parents=True, exist_ok=True)
     receipt_path = root / "helpers.json"
-    receipt = json.loads(receipt_path.read_text()) if receipt_path.is_file() else {}
-    if not isinstance(receipt, dict):
-        raise ValueError("HDR helper ownership receipt is malformed")
+    try:
+        recorded = json.loads(receipt_path.read_bytes())
+    except (FileNotFoundError, UnicodeError, json.JSONDecodeError):
+        recorded = None
+    # A truncated legacy receipt cannot authorize replacing any executable.
+    # Matching the bundled bytes is sufficient to re-register an intact helper.
+    receipt = dict(recorded) if isinstance(recorded, dict) else {}
     desired = []
     digest = hashlib.sha256(Path(source).read_bytes()).hexdigest()
     for monitor in monitors:
@@ -143,22 +148,27 @@ def provision(root, settings_path, monitors, source, running):
         executable = root / f"LSHdrSession_{key}.exe"
         if not executable.is_file():
             shutil.copy2(source, executable)
-        elif hashlib.sha256(executable.read_bytes()).hexdigest() != digest:
+        else:
             actual = hashlib.sha256(executable.read_bytes()).hexdigest()
-            if receipt.get(executable.name) != actual:
-                raise ValueError("An HDR session executable was changed outside Companion; it was preserved")
-            # Windows refuses replacement while the old executable is running.
-            # The caller releases its owned marker on error and retries later.
-            shutil.copyfile(source, executable)
+            if actual != digest:
+                if receipt.get(executable.name) != actual:
+                    raise ValueError(f"Cannot verify {executable.name} against helpers.json; the executable was preserved")
+                # The caller releases its owned marker on a sharing violation.
+                shutil.copyfile(source, executable)
         receipt[executable.name] = digest
         desired.append(profile_for(monitor, executable))
-    receipt_path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+    if receipt != recorded:
+        AssetStore._atomic_json(receipt_path, receipt)
     if not settings_path.is_file():
         return {"state": "missing_gloam", "message": "Install and start Gloam once to initialize its settings."}
     if settings_path.stat().st_size > 4 * 1024 * 1024:
         raise ValueError("Gloam settings exceed the supported size")
     original = settings_path.read_bytes()
-    data = json.loads(original.decode("utf-8-sig"))
+    try:
+        data = json.loads(original)
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Gloam settings at {settings_path} could not be read as JSON. "
+                         "Save settings in Gloam or restore a valid backup. Companion will retry.") from error
     if not isinstance(data, dict) or type(data.get("SchemaVersion")) is not int or data["SchemaVersion"] != 4:
         raise ValueError("Unsupported Gloam settings schema; profiles were preserved")
     profiles = data.get("GamerProfiles")
@@ -272,12 +282,14 @@ class GloamIntegration:
                 self.next_setup = 0
                 self.status = {"state": "disabled", "message": "Gloam HDR integration is off; no HDR scans run."}
                 return
+            previous_status = self.status
             try:
                 self._poll()
             except (OSError, ValueError, psutil.Error, subprocess.SubprocessError) as error:
                 self.close()
                 self.status = {"state": "error", "message": str(error)}
-                log.warning("Gloam HDR integration: %s", error)
+                if self.status != previous_status:
+                    log.warning("Gloam HDR integration: %s", error)
 
     def _poll(self):
         now = self.clock()

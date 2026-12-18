@@ -10,7 +10,7 @@ import math
 import time
 from pathlib import Path
 
-from .benchmark_metrics import (read_presentmon_csv, summarize_presentmon_rows,
+from .benchmark_metrics import (primary_presentmon_stream, read_presentmon_csv, summarize_presentmon_rows,
                                 presentmon_time_seconds, source_frame_interval_ms)
 from .performance_benchmark import PresentMonCapture
 
@@ -36,6 +36,9 @@ def capture_metrics(paths, pid, chain=None, warmup=2.):
             observed[row_pid] = observed.get(row_pid, 0)+1
             if row_pid == str(pid) and (chain is None or _chain(row.get("SwapChainAddress")) == chain):
                 rows.append(row)
+    raw_count = len(rows)
+    if chain is None:
+        rows = primary_presentmon_stream(rows)
     timestamps = [presentmon_time_seconds(row) for row in rows]
     times = [timestamp for timestamp in timestamps if timestamp is not None]
     selected = rows
@@ -46,7 +49,7 @@ def capture_metrics(paths, pid, chain=None, warmup=2.):
     summary = summarize_presentmon_rows(selected)
     summary["span_seconds"] = max(times)-min(times) if times else 0
     summary["swapchain_verified"] = chain is not None and bool(rows)
-    summary["raw_rows"] = len(rows)
+    summary["raw_rows"] = raw_count
     summary["observed_process_rows"] = observed
     cutoff = min(times) + warmup if times else 0
     intervals = [(timestamp, interval) for row, timestamp in zip(rows, timestamps)
@@ -352,11 +355,9 @@ def presentmon_trial_evidence(paths, source_pid, ls_pid, decisions):
     def selected(pid, chain, spans):
         chosen = []
         stamps = [[] for _ in spans]
-        for row in rows:
-            if str(row.get("ProcessID", "")).strip() != str(pid):
-                continue
-            if chain is not None and _chain(row.get("SwapChainAddress")) != chain:
-                continue
+        matching = (row for row in rows if str(row.get("ProcessID", "")).strip() == str(pid)
+                    and (chain is None or _chain(row.get("SwapChainAddress")) == chain))
+        for row in primary_presentmon_stream(matching):
             try:
                 stamp = float(row.get("CPUStartQPCTime", row.get("CPUStartQPCTimeInMs", "nan")))
             except (ValueError, TypeError):

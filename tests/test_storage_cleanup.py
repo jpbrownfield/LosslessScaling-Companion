@@ -353,14 +353,51 @@ class StorageCleanupTests(unittest.TestCase):
     def test_interrupted_transaction_keeps_recovery_baseline_and_old_clones(self):
         _, copies, records = self.runtimes(4)
         files = self.generated("game", "config.json", 8)
-        journal = self.store.staging / ("deployment-rollback-" + "1" * 32) / "recovery.json"
-        AssetStore._atomic_json(journal, {"previous_manifest": {"files": [
-            {"deployed_sha256": files[0].parent.name}]}})
+        transaction = "1" * 32
+        target = str(copies[0].parent)
+        journal = self.store.staging / ("deployment-rollback-" + transaction) / "recovery.json"
+        AssetStore._atomic_json(journal, {"transaction_id": transaction, "installation_root": target,
+                                          "previous_manifest": {"files": [
+                                              {"deployed_sha256": files[0].parent.name}]}})
+        self.store.audit("deployment_applied", transaction_id=transaction, target=str(copies[-1].parent))
+        self.store.audit("deployment_rolled_back", outcome="failed", transaction_id=transaction,
+                         target=target, rollback_failures=[{"error": "locked"}])
         self.cleanup()
         self.assertTrue(all(p.is_file() for p in copies))
         self.assertTrue(all(m.is_file() and b.is_dir() for m, b in records))
         self.assertTrue(files[0].is_file())
         self.assertTrue(journal.is_file())
+
+    def test_trim_after_profile_switches_reclaims_completed_rollback_directories(self):
+        exe = self.root / "LosslessScaling.exe"
+        exe.touch()
+        destination = self.root / "addon.ini"
+        destination.write_text("original")
+        source = self.root / "profile.ini"
+        deployment = DeploymentManager(self.store)
+        files = [dict(relative_path=destination.name, source_path=str(source))]
+        # Simulate journals left by an older release. Only the latest
+        # transaction still has an active manifest after switching profiles.
+        with patch.object(deployment, "_discard_finished_rollback"):
+            for name in ("first", "second"):
+                source.write_text(name)
+                deployment.apply(profile_id=name, lossless_scaling_exe=str(exe), files=files)
+        self.assertEqual(len(list(self.store.staging.glob("deployment-rollback-*"))), 2)
+
+        result = StorageCleanup(self.manager, self.store).trim_profile_backups()
+        self.assertEqual(result, {"removed": 2, "skipped": 0})
+        self.assertEqual(list(self.store.staging.iterdir()), [])
+        self.assertEqual(destination.read_text(), "second")
+        self.assertEqual((deployment.originals / destination.name).read_text(), "original")
+
+        source.write_text("third")
+        with patch("companion.services.deployment_manager.shutil.rmtree", side_effect=PermissionError):
+            deployment.apply(profile_id="third", lossless_scaling_exe=str(exe), files=files)
+        finished, = self.store.staging.iterdir()
+        self.assertTrue(finished.name.startswith("deployment-finished-"))
+        self.assertEqual(StorageCleanup(self.manager, self.store).trim_profile_backups(),
+                         {"removed": 1, "skipped": 0})
+        self.assertFalse(finished.exists())
 
     def test_locked_retired_copy_keeps_its_deployment_backups(self):
         _, copies, records = self.runtimes(4)

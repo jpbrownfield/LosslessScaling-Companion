@@ -61,6 +61,21 @@ def make_automation(**config_overrides):
 
 
 class OverlayStateTests(unittest.TestCase):
+    def test_display_calibration_toast_survives_scaling_sessions_until_dismissed(self):
+        script = Script()
+        indicator = OverlayIndicator(presenter=script.present)
+        indicator.set_display_calibration(True)
+        line, = script.seen[-1]["lines"]
+        self.assertEqual(line["text"], "Display calibration in progress")
+        self.assertTrue(line["persistent"])
+        indicator.begin_scaling()
+        indicator.end_scaling()
+        indicator.set_visibility_check(lambda: False)
+        indicator.tick(now=line["created_at"] + 60)
+        self.assertEqual(script.seen[-1]["lines"], [line])
+        indicator.set_display_calibration(False)
+        self.assertIsNone(script.seen[-1])
+
     def test_lines_expire_oldest_first(self):
         state = OverlayState()
         state.log("first", now=100.0)

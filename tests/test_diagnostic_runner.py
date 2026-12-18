@@ -12,6 +12,23 @@ from companion.services.diagnostic_runner import DiagnosticRunner
 
 
 class CaptureTraceCommandTests(unittest.TestCase):
+    def test_diagnostic_archive_scrubs_windows_paths_in_json_and_runtime_logs(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(Path, "home", return_value=Path(r"C:\Users\FixtureUser")):
+            root = Path(temp)
+            path = r"C:\Users\FixtureUser\benchmark.csv"
+            report = root / "result.json"
+            report.write_text(json.dumps({"csv": path}), encoding="utf-8")
+            log = root / "runtime.log"
+            log.write_text(repr({"path": path}), encoding="utf-16")
+            runner = DiagnosticRunner.__new__(DiagnosticRunner)
+            with zipfile.ZipFile(root / "export.zip", "w") as archive:
+                for item in (report, log):
+                    runner._archive_file(archive, item, item.name)
+            with zipfile.ZipFile(root / "export.zip") as archive:
+                self.assertEqual(json.loads(archive.read(report.name))["csv"], r"<USER_HOME>\benchmark.csv")
+                self.assertNotIn(b"FixtureUser", archive.read(log.name))
+            self.assertEqual(json.loads(report.read_text())["csv"], path)
+
     def payload(self, **changes):
         return {"schema": 1, "pid": 123, "createdAt": 900.0, "sampledAt": 1000.0,
                 "headless": True, "hostVersion": "build-7-lsc.9", "addons": [],

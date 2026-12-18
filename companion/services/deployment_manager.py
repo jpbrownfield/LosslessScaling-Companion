@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from .asset_store import AssetStore, UnsafeAssetError
+from .asset_store import AssetStore, UnsafeAssetError, retry_readonly_unlink
 
 
 class DeploymentConflictError(RuntimeError):
@@ -257,7 +257,19 @@ class DeploymentManager:
                 raise DeploymentConflictError(f"Recovery could not finish; snapshots remain at {rollback_root}: {error}") from error
             marker.unlink()
             self.store.audit("deployment_recovered", target=str(root), transaction_id=data["transaction_id"])
-            shutil.rmtree(rollback_root, ignore_errors=True)
+            self._discard_finished_rollback(rollback_root)
+
+    @staticmethod
+    def _discard_finished_rollback(rollback_root: Path) -> None:
+        # Record completion before deleting snapshots. Trim can retry locked
+        # files after restart without treating this directory as a recovery.
+        transaction = rollback_root.name.removeprefix("deployment-rollback-")
+        finished = rollback_root.with_name("deployment-finished-" + transaction)
+        try:
+            rollback_root.rename(finished)
+            shutil.rmtree(finished, onerror=retry_readonly_unlink)
+        except OSError:
+            pass  # Storage cleanup retries using the directory or the deployment receipt.
 
     def _load_manifest(self, lossless_scaling_exe: Optional[str] = None) -> Dict:
         if lossless_scaling_exe:
@@ -799,7 +811,6 @@ class DeploymentManager:
                     transaction_id=transaction_id,
                     file_count=len(new_entries),
                 )
-                return manifest
             except Exception as error:
                 for destination, backup in reversed(migrated_legacy):
                     try:
@@ -843,10 +854,10 @@ class DeploymentManager:
                         f"Deployment failed and rollback is incomplete; recovery files retained at {rollback_root}. "
                         f"Affected files: {', '.join(item['path'] for item in rollback_failures)}"
                     ) from error
+                self._discard_finished_rollback(rollback_root)
                 raise
-            finally:
-                if not rollback_failures:
-                    shutil.rmtree(rollback_root, ignore_errors=True)
+            self._discard_finished_rollback(rollback_root)
+            return manifest
 
     @staticmethod
     def _replace_with_retry(source, destination):

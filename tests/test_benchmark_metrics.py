@@ -207,6 +207,16 @@ class BenchmarkMetricTests(unittest.TestCase):
             self.assertEqual(result["metrics"]["frame_time_ms"]["median"], 16.5)
             self.assertEqual(result["metrics"]["display_latency_ms"]["count"], 0)
 
+    def test_concurrent_display_streams_are_not_combined_and_ms_warmup_is_applied(self):
+        rows = [{"SwapChainAddress": address, "TimeInMs": str(t), "MsBetweenDisplayChange": str(ms)}
+                for address, t, ms in [("0x0", 0, 500), ("0x0", 2500, 500),
+                                       ("0xa", 0, 100), ("0xA", 2000, 5), ("0xa", 2005, 5),
+                                       ("0xb", 2000, 50)]]
+        report = summarize_presentmon_rows(rows, warmup_seconds=2)
+        self.assertEqual(report["rows"], 2)
+        self.assertEqual(report["swapchain_address"], "0xa")
+        self.assertEqual(report["metrics"]["displayed_fps"]["average"], 200)
+
     def test_presentmon_command_targets_both_processes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

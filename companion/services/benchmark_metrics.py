@@ -143,13 +143,37 @@ def presentmon_time_seconds(row: Dict[str, str]) -> Optional[float]:
     return None
 
 
+def primary_presentmon_stream(rows: Iterable[Dict[str, str]]) -> List[Dict[str, str]]:
+    """Use one process and swap chain so concurrent intervals never add together."""
+    streams = {}
+    for row in rows:
+        try:
+            address = int(row.get("SwapChainAddress", ""), 16)
+        except (TypeError, ValueError):
+            address = None
+        key = (row.get("ProcessID") or row.get("Application"), address)
+        streams.setdefault(key, []).append(row)
+    # An unaddressed stream can span the same wall time as the actual output.
+    # Older captures may have only unaddressed rows.
+    addressed = [stream for (_, address), stream in streams.items() if address]
+    candidates = addressed or list(streams.values())
+    if len(candidates) <= 1:
+        return candidates[0] if candidates else []
+
+    def activity(stream):
+        displayed = sum((_first(row, _ALIASES["displayed_time_ms"]) or 0) > 0 for row in stream)
+        return displayed, len(stream)
+
+    return max(candidates, key=activity)
+
+
 def summarize_presentmon_rows(
     rows: Iterable[Dict[str, str]], *, warmup_seconds: float = 0.0
 ) -> Dict:
-    selected = list(rows)
+    selected = primary_presentmon_stream(rows)
+    swapchain = selected[0].get("SwapChainAddress") if selected else None
     if warmup_seconds > 0 and selected:
-        time_names = ("TimeInSeconds", "CPUStartTime", "CPUStartTimeInSeconds")
-        times = [_first(row, time_names) for row in selected]
+        times = [presentmon_time_seconds(row) for row in selected]
         available = [value for value in times if value is not None]
         if available:
             cutoff = min(available) + warmup_seconds
@@ -184,6 +208,7 @@ def summarize_presentmon_rows(
     return {
         "application": application,
         "process_id": process_id,
+        "swapchain_address": swapchain,
         "rows": len(selected),
         "metrics": metrics,
         "latency_scope": {

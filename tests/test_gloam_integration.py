@@ -66,6 +66,38 @@ class GloamIntegrationTests(unittest.TestCase):
             self.setup_profiles()
         self.assertEqual(executable.read_bytes(), b"external-change")
 
+    def test_truncated_receipt_recovers_from_bundled_bytes_without_rewriting_on_poll(self):
+        profiles = self.setup_profiles()["profiles"]
+        receipt = self.root / "sessions/helpers.json"
+        receipt.write_bytes(b"")
+        self.assertEqual(self.setup_profiles()["state"], "ready")
+        self.assertEqual(len(json.loads(receipt.read_bytes())), 2)
+        with patch("companion.services.gloam_integration.AssetStore._atomic_json") as write:
+            self.setup_profiles()
+            write.assert_not_called()
+        receipt.write_bytes(b"{")
+        helper = Path(profiles[0]["ExecutablePath"])
+        helper.write_bytes(b"unknown")
+        with self.assertRaisesRegex(ValueError, "Cannot verify"):
+            self.setup_profiles()
+        self.assertEqual(helper.read_bytes(), b"unknown")
+
+    def test_unreadable_gloam_settings_warn_once_and_resume_after_valid_save(self):
+        integration, _, _, _, clock, _ = self.controller()
+        saved = self.settings.read_text(encoding="utf-8")
+        self.settings.write_bytes(b"")
+        with self.assertLogs("LSCompanion.Gloam", level="WARNING") as logs:
+            for _ in range(3):
+                clock[0] += 6
+                integration.poll()
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn(str(self.settings), integration.snapshot()["message"])
+        self.assertEqual(self.settings.read_bytes(), b"")
+        self.settings.write_bytes(saved.encode("utf-16"))
+        clock[0] += 6
+        integration.poll()
+        self.assertNotEqual(integration.snapshot()["state"], "error")
+
     def test_edited_managed_profile_and_manual_pause_are_preserved(self):
         self.setup_profiles()
         data = json.loads(self.settings.read_text())

@@ -406,6 +406,8 @@ class AppConfig(BaseModel):
     # Topology hash captured when the map was calibrated; a mismatch means the
     # map may no longer describe this machine. Previous maps kept for rollback.
     ls_gpu_map_fingerprint: Optional[str] = None
+    automatic_display_calibration: bool = True
+    ls_display_calibration_fingerprint: Optional[str] = None
     ls_gpu_id_map_previous: Dict[str, int] = Field(default_factory=dict)
     ls_display_id_map_previous: Dict[str, int] = Field(default_factory=dict)
     gpu_inventory_snapshot: Dict[str, Any] = Field(default_factory=dict)

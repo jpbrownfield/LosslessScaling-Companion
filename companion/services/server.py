@@ -144,6 +144,8 @@ class CompanionWebSocketServer:
         self.benchmark_task: Optional[asyncio.Task] = None
         self._benchmark_previous_profile: Optional[Profile] = None
         self._gpu_calibration_task: Optional[asyncio.Task] = None
+        self._gpu_calibration_status = None
+        self._last_auto_calibration = None
         self._last_benchmark_result: Optional[Dict] = None
         self._last_benchmark_report_path: Optional[Path] = None
         self._detected_presentmon_path: Optional[Path] = None
@@ -250,6 +252,9 @@ class CompanionWebSocketServer:
         logger.info(f"WebSocket server listening on ws://{self.config.host}:{self.config.port}/ws")
 
     async def stop(self) -> None:
+        self.gpu_index_refresh.stop()
+        if self._gpu_calibration_task:
+            await asyncio.shield(self._gpu_calibration_task)
         if self.clean_install_task:
             await asyncio.shield(self.clean_install_task)
         await self._run_background_thread(self.automation.capture_reshade_settings)
@@ -270,7 +275,6 @@ class CompanionWebSocketServer:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._publication_task
             self._publication_task = None
-        self.gpu_index_refresh.stop()
         if self.gpu_index_task:
             self.gpu_index_task.cancel()
         if self.addon_update_task:
@@ -769,7 +773,7 @@ class CompanionWebSocketServer:
             if msg_type == "CALIBRATE_GPUS":
                 if self.benchmark_task and not self.benchmark_task.done():
                     raise RuntimeError("A performance benchmark is already running")
-                if self._gpu_calibration_task and not self._gpu_calibration_task.done():
+                if self.state.benchmark_mode_active or (self._gpu_calibration_task and not self._gpu_calibration_task.done()):
                     raise RuntimeError("GPU calibration is already running")
                 workload = self._embedded_benchmark_executable()
                 presentmon = self._presentmon_executable()
@@ -793,9 +797,7 @@ class CompanionWebSocketServer:
                 except Exception:
                     self.state.benchmark_mode_active = False
                     raise
-                self._gpu_calibration_task = asyncio.create_task(
-                    self._run_gpu_calibration(workload)
-                )
+                self._start_gpu_calibration(workload)
                 await websocket.send(json.dumps({
                     "type": "GPU_CALIBRATION_STATUS",
                     "running": True,
@@ -1423,6 +1425,8 @@ class CompanionWebSocketServer:
                 self.config.preferred_scaling_gpu_device_id = requested_gpu_id
                 self.config.preferred_scaling_gpu_name = requested_gpu_name
                 self.config.auto_route_gpu_to_display = requested_auto_route
+                self.config.automatic_display_calibration = msg.get(
+                    "automaticDisplayCalibration", self.config.automatic_display_calibration) is True
                 self.config.nvidia_rtx_hdr_enabled = requested_rtx_hdr
                 self.config.reshade_hdr_peak_nits = requested_reshade_peak
                 self.config.reshade_sdr_white = requested_sdr_white
@@ -2616,7 +2620,57 @@ class CompanionWebSocketServer:
         await asyncio.sleep(5)
         while True:
             await self._run_background_thread(self.gpu_index_refresh.check)
+            if self.config.automatic_display_calibration:
+                try:
+                    await self._maybe_calibrate_displays()
+                except Exception:
+                    logger.exception("Could not check automatic display calibration")
             await asyncio.sleep(30)
+
+    async def _maybe_calibrate_displays(self) -> None:
+        def candidate():
+            if (not self.process_watcher or self.state.simulation_mode or self.gpu_index_refresh.stopping.is_set()
+                    or not Path(self.config.lossless_scaling_exe_path or "").is_file()
+                    or not self.gpu_index_refresh.idle()):
+                return None
+            status = self.automation.gpu_map_status()
+            fingerprint = status["liveFingerprint"]
+            if (status["state"] == "unnecessary" or (status["state"] == "ok"
+                    and fingerprint == self.config.ls_display_calibration_fingerprint)):
+                return None
+            if self._last_auto_calibration:
+                previous, retry_at = self._last_auto_calibration
+                if previous == fingerprint and time.monotonic() < retry_at:
+                    return None
+            workload = self._embedded_benchmark_executable()
+            if workload and self._presentmon_executable():
+                return workload, fingerprint
+            return None
+
+        if not self.config.automatic_display_calibration:
+            return
+        selected = await self._run_background_thread(candidate)
+        if not selected or not self.automation._lock.acquire(blocking=False):
+            return
+        try:
+            # A game, editor or maintenance job may have started while the
+            # worker checked hardware. Claim the idle slot before yielding.
+            maintenance = (self.clean_install_task, self.clone_rebuild_task, self.profile_backup_trim_task,
+                           self.diagnostics_task, self.benchmark_task, self._gpu_calibration_task)
+            if (not self.config.automatic_display_calibration or self.gpu_index_refresh.stopping.is_set()
+                    or self.automation._storage_busy() or self._editing_clients or self._active_requests
+                    or self.component_install_lock.locked() or any(task and not task.done() for task in maintenance)):
+                return
+            workload, fingerprint = selected
+            self._last_auto_calibration = (fingerprint, time.monotonic() + 3600)
+            self.state.benchmark_mode_active = True
+            self._start_gpu_calibration(workload)
+        finally:
+            self.automation._lock.release()
+
+    def _start_gpu_calibration(self, workload: Path) -> None:
+        self._gpu_calibration_status = {"running": True, "stage": "starting", "detail": ""}
+        self._gpu_calibration_task = asyncio.create_task(self._run_gpu_calibration(workload))
 
     async def _addon_update_loop(self) -> None:
         await asyncio.sleep(30)
@@ -2982,6 +3036,7 @@ class CompanionWebSocketServer:
         loop = asyncio.get_running_loop()
 
         def _broadcast(payload: Dict) -> None:
+            self._gpu_calibration_status = payload
             encoded = json.dumps(payload)
             asyncio.ensure_future(asyncio.gather(
                 *(client.send(encoded) for client in self.clients),
@@ -2999,13 +3054,17 @@ class CompanionWebSocketServer:
         result = None
         error_message = None
         try:
+            self.automation.overlay_indicator.set_display_calibration(True)
             result = await asyncio.to_thread(
                 self.automation.calibrate_gpu_map, workload, progress=progress
             )
+            if result.get("state") in ("ok", "unnecessary"):
+                self._last_auto_calibration = None
         except Exception as error:
             error_message = str(error)
             logger.exception("GPU calibration failed")
         finally:
+            self.automation.overlay_indicator.set_display_calibration(False)
             self.state.benchmark_mode_active = False
             self._gpu_calibration_task = None
         if self.process_watcher:
@@ -3198,6 +3257,7 @@ class CompanionWebSocketServer:
             )
         return {
             "smartAutoScaleEnabled": self.config.disable_native_auto_scale,
+            "automaticDisplayCalibration": self.config.automatic_display_calibration,
             "notifyOnUpdates": self.config.notify_on_updates,
             "automaticallyInstallUpdates": self.config.automatically_install_updates,
             "includeBetaVersions": self.config.include_beta_versions,
@@ -3294,6 +3354,7 @@ class CompanionWebSocketServer:
         # this path. Those belong to their explicit status/configuration APIs.
         return {
             **self.state.runtime_snapshot(),
+            "gpuCalibrationStatus": self._gpu_calibration_status,
             "losslessScalingFound": self._lossless_scaling_found(),
             "gloamHdrStatus": self.automation.gloam_integration.snapshot(),
         }

@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import stat
+import stat
 import struct
 import tempfile
 import threading
@@ -24,6 +25,21 @@ _AUDIT_LOCK = threading.RLock()
 
 class UnsafeAssetError(ValueError):
     pass
+
+
+def retry_readonly_unlink(operation, path, error):
+    if isinstance(error, tuple):  # shutil.rmtree's onerror callback
+        error = error[1]
+    if os.name == "nt" and isinstance(error, PermissionError):
+        info = os.lstat(path)
+        if (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+                and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                and operation in (os.remove, os.unlink)):
+            os.chmod(path, info.st_mode | stat.S_IWRITE)
+            operation(path)
+            return
+    raise error
 
 
 class AssetStore:

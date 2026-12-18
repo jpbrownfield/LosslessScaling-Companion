@@ -96,8 +96,23 @@ class DiagnosticRunner:
         }
         for source, replacement in replacements.items():
             if source:
-                text = text.replace(source, replacement)
+                for prefix in {source, source.replace("\\", "/"), json.dumps(source)[1:-1],
+                               source.replace("\\", "\\\\")}:
+                    text = re.sub(re.escape(prefix), lambda _: replacement, text, flags=re.IGNORECASE)
         return text
+
+    def _archive_file(self, bundle, path, name):
+        if not path.is_file() or path.suffix.lower() not in {".json", ".log", ".csv", ".txt", ".md"}:
+            bundle.write(path, arcname=name)
+            return
+        # Sanitize the exported copies, including paths embedded in JSON strings.
+        # Whole lines keep paths intact across chunks of a long PresentMon capture.
+        with path.open("rb") as raw:
+            bom = raw.read(2)
+        encoding = "utf-16" if bom in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
+        with path.open(encoding=encoding, errors="surrogateescape", newline="") as source, bundle.open(name, "w") as target:
+            for lines in iter(lambda: source.readlines(1024 * 1024), []):
+                target.write(self._path("".join(lines)).encode("utf-8", errors="surrogateescape"))
 
     def _tests(self) -> Iterable[tuple[str, str, Callable[[], Dict]]]:
         return (
@@ -473,7 +488,7 @@ class DiagnosticRunner:
         archive = self.root / f"ls-companion-diagnostics-{session.name}.zip"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
             for path in sorted(session.iterdir()):
-                bundle.write(path, arcname=f"ls-companion-diagnostics/{path.name}")
+                self._archive_file(bundle, path, f"ls-companion-diagnostics/{path.name}")
         return {
             "type": "DIAGNOSTICS_RESULT",
             "running": False,
@@ -2197,7 +2212,11 @@ class DiagnosticRunner:
             # Copy evidence to the diagnostic session root; the zip exporter only
             # includes root files. Bundle CSVs too, before sandbox cleanup.
             if paths:
-                archive = shutil.make_archive(str(self._behavior_root.parent / "adaptive-rtss-evidence"), "zip", report_root)
+                archive = self._behavior_root.parent / "adaptive-rtss-evidence.zip"
+                with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                    for path in sorted(report_root.rglob("*")):
+                        if path.is_file():
+                            self._archive_file(bundle, path, path.relative_to(report_root).as_posix())
             else:
                 archive = None
             return self._result(status, "Adaptive RTSS acceptance: "+verdict.get("status", "failed before verdict")+
