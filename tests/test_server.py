@@ -186,6 +186,44 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(websocket.messages[-1])["type"], "ERROR")
             self.assertNotIn("entries", json.loads(websocket.messages[-1]))
 
+    async def test_uninstall_requires_dashboard_confirmation_and_hands_off_without_relaunch(self):
+        websocket = self.FakeWebSocket()
+        self.server.on_installer_launched = Mock()
+        self.server.startup_manager = FakeStartupManager()
+        self.server.process_watcher = Mock()
+        self.server.process_watcher.check_is_lossless_scaling_running.return_value = True
+        self.automation.nvidia_profile_manager = Mock()
+        self.automation.gloam_integration = Mock()
+        with patch("companion.services.maintenance.registered_uninstaller") as locate, \
+                patch("companion.services.maintenance.start_uninstall") as launch:
+            for authority, confirmation in (("extension", True), ("readonly", True), ("dashboard", "true"),
+                                             ("dashboard", False)):
+                self.server.client_authority[websocket] = authority
+                await self.server.process_message(websocket, json.dumps(
+                    {"type": "UNINSTALL_COMPANION", "confirmUninstall": confirmation}))
+            locate.assert_not_called()
+            await self.server.process_message(websocket, json.dumps(
+                {"type": "UNINSTALL_COMPANION", "confirmUninstall": True}))
+            await asyncio.sleep(0)
+            launch.assert_called_once_with(locate.return_value, self.manager.config_dir)
+            self.server.on_installer_launched.assert_called_once()
+            self.server.process_watcher.stop_lossless_scaling.assert_called_once()
+            self.server.process_watcher.launch_lossless_scaling.assert_not_called()
+            self.automation.nvidia_profile_manager.restore_managed_changes.assert_called_once()
+
+    async def test_locked_trim_hands_off_one_restart(self):
+        websocket = self.FakeWebSocket()
+        self.server.client_authority[websocket] = "dashboard"
+        self.server.on_installer_launched = Mock()
+        with patch.object(self.automation, "trim_profile_backups", return_value={"retryLocked": True}), \
+                patch("sys.frozen", True, create=True), patch("companion.services.maintenance.restart_for_trim") as restart:
+            for _ in range(2):
+                await self.server.process_message(websocket, '{"type":"TRIM_PROFILE_BACKUPS"}')
+            await asyncio.sleep(0)
+        restart.assert_called_once()
+        self.server.on_installer_launched.assert_called_once()
+        self.assertTrue(self.server.last_trim_result["restarting"])
+
     async def test_only_dashboard_can_request_profile_backup_trim(self):
         ws = self.FakeWebSocket()
         with patch.object(self.server.automation, "trim_profile_backups", return_value={"removed": 2, "skipped": 0}) as trim:
@@ -846,15 +884,29 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("--maximum-fps", command)
 
     def test_dynamic_benchmark_launch_uses_monitor_resolution_and_requested_target(self):
+        default = next(profile for profile in self.manager.config.profiles if profile.is_default)
+        default.rtss.limit_method = "nvidia_reflex"
         command = self.server._benchmark_launch_command(
             Path('C:/tools/LSBenchmark.exe'), Path('C:/tools/PresentMon.exe'),
             dynamic_limiter=True, target_percent=25,
         )
         self.assertIn('--dynamic-limiter', command)
+        self.assertIn('--rtss-load-cycle', command)
         self.assertIn('--monitor-resolution', command)
+        self.assertEqual(command[command.index('--rtss-method') + 1], 'nvidia_reflex')
         self.assertNotIn('--use-default-profile', command)
         self.assertEqual(command[command.index('--duration') + 1], '300')
         self.assertEqual(command[command.index('--gpu-headroom') + 1], '25')
+
+    def test_comparison_uses_same_static_cap_for_all_methods(self):
+        default = next(profile for profile in self.manager.config.profiles if profile.is_default)
+        default.rtss.framerate_limit = 73
+        command = self.server._benchmark_launch_command(Path('LSBenchmark.exe'), Path('PresentMon.exe'), comparison=True)
+        self.assertIn('--rtss-matrix', command)
+        self.assertNotIn('--dynamic-limiter', command)
+        self.assertEqual(command[command.index('--maximum-fps') + 1], '73')
+        matrix = {'status': 'pass', 'rows': []}
+        self.assertEqual(self.server._benchmark_result_summary({'rtss_comparison': matrix})['comparison'], matrix)
 
     def test_only_current_headroom_calibration_is_reused_for_dynamic_limits(self):
         from companion.core.models import Profile
@@ -1405,7 +1457,8 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('id="smartAutoScaleEnabled"', body)
             self.assertIn("integration-status detected", body)
             self.assertIn("integration-status missing", body)
-            self.assertIn("Revert All Lossless Scaling Settings and Remove Addon Files", body)
+            self.assertIn("Uninstall LS Companion and delete its data", body)
+            self.assertIn("type: 'UNINSTALL_COMPANION', confirmUninstall: true", body)
             self.assertIn("Lossless Scaling Add-ons", body)
             self.assertIn('data-addon-install="ls-addon-manager"', body)
             self.assertIn("? 'Up to date'", body)

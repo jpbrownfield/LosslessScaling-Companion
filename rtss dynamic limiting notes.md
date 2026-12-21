@@ -61,10 +61,13 @@ queue delay, VRAM residency, LS execution time, or available frame-deadline budg
   adapter headroom.
 - Normally waits for three decision windows before qualifying gameplay. Manual
   calibration bypasses this qualification.
-- Reduces the source cap by one FPS per qualified window while the reserve is
-  insufficient. It does not currently perform upward cap recovery.
-- Saves/latches the cap when the reserve is met, while continuing to evaluate
-  later windows.
+- With the default 15% reserve, reduces the source cap by 3 FPS below 5%,
+  2 FPS from 5% to below 10%, and 1 FPS from 10% to below 13%.
+- Holds from 13% through 20%. Above 20%, six consecutive gameplay windows
+  allow a 1 FPS increase within the configured bounds. Thresholds move with
+  the reserve. The minimum headroom floor is 1%.
+- Saves a cap after six stable gameplay windows. Temporary changes are
+  rolled back when the game exits and the managed cap still matches.
 - Pauses reductions if three adjustments fail to improve headroom by at least
   0.5 percentage points relative to the response anchor.
 - Reports minimum-FPS exhaustion rather than declaring success.

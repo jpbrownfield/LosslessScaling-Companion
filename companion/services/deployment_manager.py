@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -56,14 +57,18 @@ class DeploymentManager:
         self.originals = self.backup_root / "originals"
         self.preinsert = self.backup_root / "preinsert"
         self.installation_root = None
+        self._installation_binary_set = None
 
     def _select_installation(self, root: Path) -> None:
         """Scope ownership and backups to one resolved installation directory."""
         root = root.resolve()
         runtime = getattr(self.store, "managed_runtime", None)
         generation = None
+        self._installation_binary_set = None
         if runtime is not None:
-            generation = runtime.validate(root / "LosslessScaling.exe").get("deploymentGeneration")
+            marker = runtime.validate(root / "LosslessScaling.exe")
+            generation = marker.get("deploymentGeneration")
+            self._installation_binary_set = marker.get("binarySet")
         else:
             from .managed_runtime import MARKER
             marker = root / MARKER
@@ -378,6 +383,30 @@ class DeploymentManager:
             )
         return sorted(desired, key=lambda entry: entry["relative_path"].casefold())
 
+    @classmethod
+    def binary_set(cls, files, *, normalized=False):
+        """Identify the preinstalled files independently of mutable profile inputs."""
+        layout = set()
+        for item in files:
+            role = item.get("role")
+            if role in cls.MUTABLE_CONFIG_ROLES or role == "component_load_manifest":
+                continue
+            package = str(item.get("source_package") or "")
+            provider = package.partition("/")[0]
+            # These two providers are upgraded in place for every profile.
+            if provider in {"reshade", "ls-addon-manager"}:
+                layout.add((provider, "shared"))
+                continue
+            name = cls._safe_relative(str(item["relative_path"])).as_posix().casefold()
+            if role == "shader_bundle":
+                # The same shader bundle may be used by different preset IDs.
+                name = name.split("/packages/", 1)[-1]
+            # Special K isolates its own settings cache by a settings-dependent path.
+            name = re.sub(r"^\.companion/components/special-k/[0-9a-f]{16}/", "special-k/", name)
+            digest = item["sha256"] if normalized else AssetStore.sha256(Path(item["source_path"]))
+            layout.add((name, digest))
+        return hashlib.sha256(json.dumps(sorted(layout)).encode()).hexdigest()
+
     @staticmethod
     def _fingerprint(profile_id: Optional[str], desired: List[Dict]) -> str:
         # Profile identity is deliberately excluded: switching between two profiles
@@ -576,6 +605,11 @@ class DeploymentManager:
             active = self._read_manifest(lossless_scaling_exe)
             if active.get("fingerprint") != self._fingerprint(profile_id, desired):
                 return True
+            # A manual revert may have emptied an installation reserved for add-ons.
+            # Switching to the vanilla folder still requires stopping that process.
+            if (lossless_scaling_exe and self._installation_binary_set
+                    and self._installation_binary_set != self.binary_set(desired, normalized=True)):
+                return True
             if not active.get("files"):
                 return False
             if lossless_scaling_exe:
@@ -635,22 +669,31 @@ class DeploymentManager:
 
             active_by_path = {item["relative_path"].casefold(): item for item in active.get("files", [])}
             desired_by_path = {item["relative_path"].casefold(): item for item in desired}
-            affected = sorted(set(active_by_path) | set(desired_by_path))
+            unchanged = set()
 
             for folded in active_by_path:
                 entry = active_by_path[folded]
                 destination = self._destination(root, entry["relative_path"])
                 mutable_config = entry.get("role") in self.MUTABLE_CONFIG_ROLES
+                digest = self._hash(destination) if destination.is_file() else None
                 if (
                     not mutable_config
                     and folded not in self.REPLACEABLE_COMPONENT_PATHS
-                    and destination.is_file()
-                    and self._hash(destination) != entry.get("deployed_sha256")
+                    and digest is not None
+                    and digest != entry.get("deployed_sha256")
                 ):
                     raise DeploymentConflictError(
                         f"Managed file was modified outside the helper: {entry['relative_path']}"
                     )
 
+                desired_entry = desired_by_path.get(folded)
+                if (desired_entry and not legacy_pending and digest == desired_entry["sha256"]
+                        and desired_entry["role"] == entry.get("role")
+                        and (not mutable_config or destination.stat().st_mode & stat.S_IWUSR)):
+                    unchanged.add(folded)
+
+            # A configuration edit must not snapshot or replace verified binaries.
+            affected = sorted((set(active_by_path) | set(desired_by_path)) - unchanged)
             transaction_id = uuid.uuid4().hex
             rollback_root = self.store.staging / f"deployment-rollback-{transaction_id}"
             rollback_state = []
@@ -755,6 +798,10 @@ class DeploymentManager:
                     folded = item["relative_path"].casefold()
                     destination = self._destination(root, item["relative_path"])
                     previous = active_by_path.get(folded)
+                    if folded in unchanged:
+                        new_entries.append({**previous, "source_package": item.get("source_package"),
+                                            "deployed_sha256": item["sha256"]})
+                        continue
                     component_takeover = folded in self.REPLACEABLE_COMPONENT_PATHS
                     original_existed = bool(
                         not component_takeover
@@ -809,7 +856,7 @@ class DeploymentManager:
                     target=str(root),
                     profile_id=profile_id,
                     transaction_id=transaction_id,
-                    file_count=len(new_entries),
+                    file_count=len(new_entries), changed_count=len(affected),
                 )
             except Exception as error:
                 for destination, backup in reversed(migrated_legacy):

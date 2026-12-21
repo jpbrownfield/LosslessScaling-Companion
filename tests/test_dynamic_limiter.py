@@ -61,6 +61,9 @@ class FakeTelemetry:
 
 
 class FakeRtss:
+    def read_limit(self, profile):
+        return self.limits[-1]
+
     def __init__(self):
         self.limits = []
 
@@ -145,15 +148,85 @@ class DynamicLimiterTests(unittest.TestCase):
         self.assertEqual(self.rtss.limits, [100])
         third = self.poll_windows(1)
         self.assertEqual(third["state"], "calibrating")
-        self.assertEqual(third["current_limit"], 99)
-        self.assertEqual(self.rtss.limits, [100, 99])
+        self.assertEqual(third["current_limit"], 98)
+        self.assertEqual(self.rtss.limits, [100, 98])
+
+    def test_pressure_steps_tolerance_and_bounds(self):
+        for headroom, expected in [(14.9, 100), (13, 100), (10, 99), (5, 97), (4, 94)]:
+            self.telemetry.headroom = headroom
+            result = self.poll_windows(3 if headroom == 14.9 else 1)
+            self.assertEqual(result["current_limit"], expected)
+        self.profile.rtss.minimum_framerate_limit = 93
+        self.controller.reset(self.profile.id)
+        self.assertEqual(self.poll_windows(5)["current_limit"], 93)
+        self.assertEqual(self.poll_windows(1)["state"], "minimum_reached")
+        self.assertIsNone(self.profile.rtss.learned_framerate_limit)
+
+    def test_temporary_pressure_recovery_spikes_and_delayed_learning(self):
+        self.telemetry.headroom = 27
+        self.poll_windows(8)
+        self.assertEqual(self.profile.rtss.learned_framerate_limit, 100)
+        self.telemetry.headroom = 8
+        self.assertEqual(self.poll_windows(1)["current_limit"], 98)
+        self.telemetry.headroom = 16
+        self.poll_windows(5)
+        self.assertEqual(self.profile.rtss.learned_framerate_limit, 100)
+        self.telemetry.headroom = 21
+        self.poll_windows(5)
+        self.telemetry.headroom = None
+        self.controller.poll()
+        self.telemetry.headroom = 21
+        self.assertEqual(self.poll_windows(5)["current_limit"], 98)
+        self.assertEqual(self.poll_windows(1)["current_limit"], 99)
+        self.telemetry.headroom = 14.9
+        self.poll_windows(5)
+        self.assertEqual(self.profile.rtss.learned_framerate_limit, 100)
+        self.poll_windows(1)
+        self.assertEqual(self.profile.rtss.learned_framerate_limit, 99)
+        for _ in range(6):
+            for headroom in (2, 2, 25, 25, 25):
+                self.telemetry.headroom = headroom
+                self.controller.poll()
+        self.assertEqual(self.rtss.limits, [100, 98, 99, 100])
+        self.poll_windows(6)
+        self.assertEqual(self.profile.rtss.learned_framerate_limit, 100)
+
+    def test_menu_or_inactive_session_interrupts_recovery(self):
+        self.poll_windows(3)
+        self.telemetry.headroom = 25
+        self.poll_windows(5)
+        self.state.is_scaling_active = False
+        self.controller.poll()
+        self.state.is_scaling_active = True
+        self.poll_windows(5)
+        self.telemetry.value[100] = 10
+        self.assertEqual(self.poll_windows(7)["state"], "loading")
+        self.assertEqual(self.rtss.limits, [100, 98])
+        self.assertIsNone(self.profile.rtss.learned_framerate_limit)
+
+    def test_game_exit_restores_saved_cap_after_transient_adjustment(self):
+        self.telemetry.headroom = 15
+        self.poll_windows(8)
+        self.telemetry.headroom = 2
+        self.poll_windows(1)
+        self.game_running = False
+        self.controller.poll()
+        self.assertEqual(self.rtss.limits, [100, 97, 100])
+        self.assertEqual(self.profile.rtss.learned_framerate_limit, 100)
+
+    def test_game_exit_respects_a_cap_changed_outside_the_session(self):
+        self.poll_windows(3)
+        self.rtss.limits.append(85)
+        self.game_running = False
+        self.controller.poll()
+        self.assertEqual(self.rtss.limits, [100, 98, 85])
 
     def test_game_gpu_drop_freezes_limit_without_rebaselining(self):
         self.poll_windows(3)
         self.telemetry.value = {100: 20.0, 200: 5.0}
         result = self.poll_windows(3)
         self.assertEqual(result["state"], "loading")
-        self.assertEqual(self.rtss.limits, [100, 99])
+        self.assertEqual(self.rtss.limits, [100, 98])
         self.assertIsNone(self.profile.rtss.game_gpu_high_water_percent)
 
     def test_low_ls_utilization_is_healthy_when_headroom_is_available(self):
@@ -161,7 +234,7 @@ class DynamicLimiterTests(unittest.TestCase):
         self.telemetry.headroom = 30.0
         result = self.poll_windows(3)
         self.assertEqual(result["state"], "calibrated")
-        self.assertEqual(self.profile.rtss.learned_framerate_limit, 100)
+        self.assertIsNone(self.profile.rtss.learned_framerate_limit)
         self.assertEqual(self.rtss.limits, [100])
 
     def test_high_ls_utilization_does_not_mask_a_saturated_adapter(self):
@@ -171,7 +244,7 @@ class DynamicLimiterTests(unittest.TestCase):
         self.telemetry.headroom = 20.0
         result = self.poll_windows(1)
         self.assertEqual(result['state'], 'calibrated')
-        self.assertEqual(result['current_limit'], 99)
+        self.assertEqual(result['current_limit'], 97)
 
     def test_missing_adapter_telemetry_never_infers_free_capacity(self):
         self.telemetry.headroom = None

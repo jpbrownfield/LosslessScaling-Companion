@@ -59,11 +59,8 @@ class ProfileManager:
         if config_dir is None:
             legacy_dir = Path(os.path.dirname(os.path.dirname(__file__))) / "config"
             local_root = os.environ.get("LOCALAPPDATA")
-            self.config_dir = (
-                Path(local_root) / "LosslessScalingHelper"
-                if local_root
-                else legacy_dir
-            )
+            from ..services.app_data import migrate_app_data
+            self.config_dir = migrate_app_data(Path(local_root)) if local_root else legacy_dir
             self.config_dir.mkdir(parents=True, exist_ok=True)
             legacy_settings = legacy_dir / "settings.json"
             new_settings = self.config_dir / "settings.json"

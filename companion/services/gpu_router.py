@@ -209,6 +209,8 @@ class GpuRouter:
     def _enumerate_windows_displays() -> List[Dict]:
         if os.name != "nt":
             return []
+        import win32api
+
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         enum_devices = user32.EnumDisplayDevicesW
         enum_devices.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(_DisplayDeviceW), ctypes.c_uint32]
@@ -225,8 +227,16 @@ class GpuRouter:
                 flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP
                 and not flags & (DISPLAY_DEVICE_MIRRORING_DRIVER | DISPLAY_DEVICE_REMOTE)
             ):
+                refresh_hz = None
+                try:
+                    mode = win32api.EnumDisplaySettings(device.DeviceName, -1)
+                    if mode.DisplayFrequency > 1:
+                        refresh_hz = mode.DisplayFrequency
+                except (win32api.error, OSError):
+                    pass
                 results.append({
                     "deviceName": device.DeviceName,
+                    "refreshHz": refresh_hz,
                     "name": device.DeviceString or device.DeviceName,
                     "deviceId": device.DeviceID or device.DeviceName,
                     "primary": bool(flags & DISPLAY_DEVICE_PRIMARY_DEVICE),
@@ -448,6 +458,7 @@ class GpuRouter:
             display = {
                 "deviceId": monitor_id,
                 "deviceName": adapter_name,
+                "refreshHz": raw.get("refreshHz"),
                 "name": display_name,
                 "gpuName": gpu["name"],
                 "gpuDeviceId": gpu["deviceId"],

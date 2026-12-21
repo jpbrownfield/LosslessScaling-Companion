@@ -22,7 +22,12 @@ MUTEX_NAME = "Global\\LosslessScalingCompanionSingleInstance"
 
 def _lock_file_path(instance_name: str = "companion") -> Path:
     local_root = os.environ.get("LOCALAPPDATA") or str(Path.home())
-    return Path(local_root) / "LosslessScalingHelper" / f"{instance_name}.lock"
+    root = Path(local_root) / "LSCompanion"
+    # The guard is acquired before ProfileManager moves the legacy tree.
+    legacy = root.with_name("LosslessScalingHelper")
+    if not root.exists() and legacy.is_dir():
+        root = legacy
+    return root / f"{instance_name}.lock"
 
 
 class SingleInstanceGuard:

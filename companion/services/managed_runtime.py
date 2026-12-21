@@ -10,6 +10,7 @@ from pathlib import Path
 import secrets
 import shutil
 import sys
+import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -46,9 +47,91 @@ class ManagedRuntime:
         self.roaming = self.root / "data/RoamingAppData"
         self.settings = self.local / "Lossless Scaling/Settings.xml"
 
+        self._pending_bootstrap = None
+
+    def _installation(self, source_hashes, fingerprint, preferred, binary_set):
+        """Reuse existing paths so installation-scoped deployment keys stay valid."""
+        installs = self.root / "installations"
+        key = hashlib.sha256((fingerprint + binary_set).encode()).hexdigest()[:24] if binary_set else fingerprint
+        default = installs / key
+        if not installs.is_dir():
+            return default
+        candidates = [Path(preferred).absolute().parent.parent] if preferred else []
+        candidates.append(default)
+        candidates.extend(sorted(installs.iterdir(), key=lambda p: p.stat().st_mtime_ns, reverse=True))
+        for folder in dict.fromkeys(candidates):
+            if folder.parent != installs or not re.fullmatch(r"[a-f0-9]{24}", folder.name):
+                continue
+            app = folder / "app"
+            if app.resolve() != app or not (app / "LosslessScaling.exe").is_file():
+                continue
+            try:
+                record = json.loads((app / MARKER).read_text(encoding="utf-8"))
+                # Earlier versions included the two shipped DLLs in this hash.
+                old = source_hashes + "".join(record["bootstrapHashes"][name] for name in BOOTSTRAP_FILES)
+                legacy = hashlib.sha256(old.encode()).hexdigest()[:24]
+                if binary_set and record.get("binarySet") != binary_set:
+                    continue
+                if record["fingerprint"] in (fingerprint, legacy):
+                    return folder
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        # A manual rebuild may have reused this path for a different LS build.
+        return default if not default.exists() else installs / uuid.uuid4().hex[:24]
+
+    @staticmethod
+    def _recover_bootstrap(app, record):
+        """The marker commits both DLLs. Undo interrupted replacements before validation."""
+        private = app / ".companion/bootstrap"
+        if private.resolve() != private:
+            raise RuntimeError("Linked isolation directory is not supported")
+        for name in BOOTSTRAP_FILES:
+            target = private / name
+            backup = private / (name + ".previous")
+            if not backup.exists():
+                continue
+            expected = record["bootstrapHashes"][name]
+            if target.is_file() and AssetStore.sha256(target) == expected:
+                backup.unlink()
+            elif backup.resolve() == backup and AssetStore.sha256(backup) == expected:
+                os.replace(backup, target)
+            else:
+                raise RuntimeError(f"Cannot recover isolation component {name}")
+
+    def refresh_bootstrap(self, executable):
+        if self._pending_bootstrap is None:
+            return
+        bootstrap, fingerprint, hashes = self._pending_bootstrap
+        record = self.validate(executable)
+        app = executable.parent
+        private = app / ".companion/bootstrap"
+        updated = {**record, "bootstrapHashes": hashes, "fingerprint": fingerprint}
+        with tempfile.TemporaryDirectory(dir=private.parent) as temp:
+            staging = Path(temp)
+            changed = [name for name in BOOTSTRAP_FILES if hashes[name] != record["bootstrapHashes"][name]]
+            for name in changed:
+                shutil.copy2(bootstrap / name, staging / name)
+                if AssetStore.sha256(staging / name) != hashes[name]:
+                    raise RuntimeError(f"Isolation component changed during update: {name}")
+            AssetStore._atomic_json(staging / MARKER, updated)
+            try:
+                for name in changed:
+                    target = private / name
+                    backup = private / (name + ".previous")
+                    target.rename(backup)
+                    os.replace(staging / name, target)
+                os.replace(staging / MARKER, app / MARKER)
+            except Exception:
+                self._recover_bootstrap(app, record)
+                raise
+        self._recover_bootstrap(app, updated)
+        self._pending_bootstrap = None
+        logger.info("Updated isolation components in place: %s", app)
+
     def prepare(self, source_exe: Path, store: AssetStore, *, seed_settings: Path | None = None,
                 bootstrap: Path | None = None, rebuild_executable: Path | None = None,
-                fresh_settings: bool = False) -> Path:
+                fresh_settings: bool = False, preferred_executable: str | None = None,
+                binary_set: str | None = None) -> Path:
         source_exe = Path(source_exe).resolve(strict=True)
         started = time.monotonic()
         logger.info("Managed LS initialization: source=%s; private settings=%s; rebuild=%s",
@@ -84,10 +167,12 @@ class ManagedRuntime:
             engine = source / "Lossless.dll"
         if not engine.is_file() or not (source / "LosslessScaling.dll").is_file():
             raise RuntimeError("The source LS installation is incomplete")
-        identities = [source_exe, source / "LosslessScaling.dll", engine, runtime_config,
-                      *(bootstrap / name for name in BOOTSTRAP_FILES)]
-        fingerprint = hashlib.sha256("".join(AssetStore.sha256(path) for path in identities).encode()).hexdigest()[:24]
-        directory = self.root / "installations" / fingerprint
+        identities = [source_exe, source / "LosslessScaling.dll", engine, runtime_config]
+        source_hashes = "".join(AssetStore.sha256(path) for path in identities)
+        fingerprint = hashlib.sha256(source_hashes.encode()).hexdigest()[:24]
+        directory = self._installation(source_hashes, fingerprint, preferred_executable, binary_set)
+        self._bootstrap = bootstrap
+        self._pending_bootstrap = None
         replaced = None
         generation = uuid.uuid4().hex if fresh_settings else None
         if rebuild_executable is not None:
@@ -154,6 +239,7 @@ class ManagedRuntime:
                 "schema": 1, "root": str(self.root), "source": str(source_exe),
                 "localAppData": str(self.local), "roamingAppData": str(self.roaming),
                 "settings": str(self.settings), "fingerprint": fingerprint,
+                **({"binarySet": binary_set} if binary_set else {}),
                 "bootstrapHashes": {name: AssetStore.sha256(private / name) for name in BOOTSTRAP_FILES},
                 **({"deploymentGeneration": generation} if generation else {}),
             })
@@ -176,6 +262,22 @@ class ManagedRuntime:
                 if replaced is not None:
                     replaced.rename(directory)
                 raise
+        else:
+            from .adapter_report import configured_process
+            record = json.loads((app / MARKER).read_text(encoding="utf-8"))
+            self._recover_bootstrap(app, record)
+            if record["fingerprint"] != fingerprint:
+                # Upgrades from hook-dependent keys must group with new sibling installations.
+                self.validate(executable)
+                record["fingerprint"] = fingerprint
+                AssetStore._atomic_json(app / MARKER, record)
+            hashes = {name: AssetStore.sha256(bootstrap / name) for name in BOOTSTRAP_FILES}
+            if hashes != record["bootstrapHashes"]:
+                self._pending_bootstrap = (bootstrap, fingerprint, hashes)
+                if not configured_process(executable):
+                    self.refresh_bootstrap(executable)
+                else:
+                    logger.info("Private LS is running. Updating isolation components before its next launch.")
         self.local.mkdir(parents=True, exist_ok=True)
         self.roaming.mkdir(parents=True, exist_ok=True)
         if not self.settings.exists():
@@ -194,6 +296,27 @@ class ManagedRuntime:
         logger.info("Managed LS initialization complete in %.2fs: clone=%s; settings=%s",
                     time.monotonic() - started, executable, self.settings)
         return executable
+
+    def for_deployment(self, current: Path, store: AssetStore, files, source=None) -> Path:
+        """Called after LS stops. Adopt the initial clone, then cache by binary set."""
+        from .deployment_manager import DeploymentManager
+        current = Path(current).resolve()
+        record = self.validate(current)
+        key = DeploymentManager.binary_set(files)
+        if not record.get("binarySet"):
+            # Existing installations already own deployment backups. Keep their path.
+            AssetStore._atomic_json(current.parent / MARKER, {**record, "binarySet": key})
+            return current
+        if record["binarySet"] == key:
+            return current
+        from .adapter_report import configured_process
+        if configured_process(current):
+            raise RuntimeError("Stop private Lossless Scaling before switching installations")
+        target = self.prepare(Path(source or record["source"]), store, binary_set=key,
+                              bootstrap=getattr(self, "_bootstrap", None))
+        if configured_process(target):
+            raise RuntimeError("Another private Lossless Scaling instance is using this installation")
+        return target
 
     def rebuild(self, executable: Path, source_exe: Path, store: AssetStore) -> Path:
         """Replace a stopped clone's files, retaining settings and the old clone."""

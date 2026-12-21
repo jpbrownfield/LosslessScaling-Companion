@@ -6,9 +6,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from companion.core.profile_manager import ProfileManager
-from companion.services.adaptive_benchmark import cap_enforcement_preflight, capture_metrics, headroom_recovery, presentmon_trial_evidence
+from companion.services.adaptive_benchmark import cap_enforcement_preflight, capture_metrics, headroom_recovery, presentmon_trial_evidence, source_cap_check
 from companion.services.rtss_manager import RtssProfileManager
-from scripts.benchmark_lossless_scaling import main, select_shader_load
+from scripts.benchmark_lossless_scaling import diagnostic_load_cycle, main, select_shader_load
 
 
 class CapPreflightTests(unittest.TestCase):
@@ -25,6 +25,15 @@ class CapPreflightTests(unittest.TestCase):
         self.assertEqual(result["status"], "inconclusive")
         self.assertEqual(result["initial"]["timed_intervals"], 1)
         rtss.apply_profile.assert_not_called()
+
+    def test_static_cap_check_requires_timed_source_coverage(self):
+        timing = dict(timed_intervals=1500, rows=1500, covered_seconds=25, frame_time_seconds=25,
+                      span_seconds=29.99, source_fps=59.99)
+        for fps, status in [(59.99, "within tolerance"), (52, "below cap"), (80, "above cap")]:
+            timing["source_fps"] = fps
+            self.assertEqual(source_cap_check(timing, 60, 30, 5)["status"], status)
+        timing["covered_seconds"] = 3
+        self.assertEqual(source_cap_check(timing, 60, 30, 5)["status"], "inconclusive")
 
     def test_ls_rows_cannot_substitute_for_missing_source_frames(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -173,6 +182,16 @@ class CapPreflightTests(unittest.TestCase):
 
 
 class HeadroomPressureTests(unittest.TestCase):
+    def test_cycle_releases_pressure_before_spikes_and_restores_selected_load(self):
+        for selected in (16, 128, 4096):
+            phases = diagnostic_load_cycle(selected)
+            self.assertTrue(all(16 <= load <= 4096 for _, _, load in phases))
+            self.assertLess(phases[0][2], phases[1][2])
+            self.assertEqual(phases[0][2], phases[2][2])
+            self.assertGreaterEqual(phases[3][0] - phases[2][0], 60)
+            self.assertEqual(sum(label == "spike" for _, label, _ in phases), 3)
+            self.assertEqual(phases[-1][1:], ("fixed", selected))
+
     @patch("scripts.benchmark_lossless_scaling.time.sleep")
     def test_pressure_search_holds_selected_load(self, _sleep):
         loads = []

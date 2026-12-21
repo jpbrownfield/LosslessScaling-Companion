@@ -125,7 +125,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!Check(event && request, "runtime request endpoint unavailable")) return 1;
         wchar_t local[32768]{};
         GetEnvironmentVariableW(L"LOCALAPPDATA", local, ARRAYSIZE(local));
-        const auto file = std::wstring(local) + L"\\LosslessScalingHelper\\diagnostics\\ls-adapter-report-" + suffix + L".json";
+        const auto file = std::wstring(local) + L"\\LSCompanion\\diagnostics\\ls-adapter-report-" + suffix + L".json";
         bool matched = true;
         for (char token : {'a', 'b'}) {
             HANDLE reader = INVALID_HANDLE_VALUE;

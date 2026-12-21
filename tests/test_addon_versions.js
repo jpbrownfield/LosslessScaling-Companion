@@ -7,9 +7,10 @@ const providers = ['ls-addon-manager', 'sm86-sr', 'amd-neural-render-runtime', '
 const versions = {'ls-addon-manager': 'build-7-lsc.4', 'sm86-sr': '0.4.1', 'amd-neural-render-runtime': '1.3.2',
   reshade: '6.8.0', 'special-k': 'SK_26_6_13_7'};
 
-test('retired Display Commander and Reflex controls and save handlers are absent', () => {
+test('Reflex is available only as an RTSS game limiter', () => {
+  assert.match(html, /id="rtssLimitMethod">[^]*?value="nvidia_reflex"/);
   for (const identifier of ['displayCommanderEnabled', 'displayCommanderReflex', 'specialKReflex',
-      'display_commander', 'experimental_reflex', 'nvidia_reflex', 'data-addon-install="display-commander"']) {
+      'display_commander', 'experimental_reflex', 'data-addon-install="display-commander"']) {
     assert.equal(html.includes(identifier), false, identifier);
   }
 });

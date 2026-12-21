@@ -545,7 +545,7 @@ class LosslessSettingsXml:
             return result
         legacy = str(result.get("LSFG3Mode") or "").strip().upper()
         legacy_multiplier = legacy[1:] if legacy.startswith("X") and legacy[1:].isdigit() else None
-        if (str(result.get("FrameGeneration") or "").upper() == "LSFG3"
+        if (str(result.get("FrameGeneration") or "").upper() in {"LSFG3", "LSFG4"}
                 or "LSFG3Multiplier" in result or legacy_multiplier
                 or legacy in {"ADAPTIVE", "DYNAMIC", "FIXED"}):
             result.setdefault("LSFG3Mode1", "ADAPTIVE" if legacy in {"ADAPTIVE", "DYNAMIC"} else "FIXED")

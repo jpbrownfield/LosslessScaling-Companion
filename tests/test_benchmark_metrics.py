@@ -207,6 +207,15 @@ class BenchmarkMetricTests(unittest.TestCase):
             self.assertEqual(result["metrics"]["frame_time_ms"]["median"], 16.5)
             self.assertEqual(result["metrics"]["display_latency_ms"]["count"], 0)
 
+    def test_drop_count_requires_display_tracking_and_excludes_warmup(self):
+        self.assertIsNone(summarize_presentmon_rows([{"FrameTime": "5"}])["dropped_frames"])
+        for rows in [
+            [{"DisplayedTime": "5"}, {"DisplayedTime": "NA"}],
+            [{"Dropped": "0"}, {"Dropped": "1"}],
+            [{"MsBetweenDisplayChange": "5"}, {"MsBetweenDisplayChange": "NA", "MsUntilDisplayed": "NA"}],
+        ]:
+            self.assertEqual(summarize_presentmon_rows(rows)["dropped_frames"], 1)
+
     def test_concurrent_display_streams_are_not_combined_and_ms_warmup_is_applied(self):
         rows = [{"SwapChainAddress": address, "TimeInMs": str(t), "MsBetweenDisplayChange": str(ms)}
                 for address, t, ms in [("0x0", 0, 500), ("0x0", 2500, 500),

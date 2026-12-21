@@ -6,6 +6,34 @@ const vm = require('node:vm');
 const html = fs.readFileSync('companion/ui/dashboard.html', 'utf8');
 const healthCode = html.slice(html.indexOf('    let wsHeartbeatTimer ='), html.indexOf('    let dashboardSessionToken ='));
 
+test('RTSS suggestions follow fixed multipliers and never overwrite the manual cap', () => {
+  const nodes = {
+    nativeOutputDisplay: {value: '2'}, rtssFramerateLimit: {value: '61'},
+    nativeLsfgMultiplierRow: {hidden: false, querySelector: () => ({value: '3'})},
+    nativeLsfg2MultiplierRow: {hidden: true, querySelector: () => ({value: 'X2'})},
+    rtssTargetHelper: {}, rtssSuggestion: {}, applyRtssSuggestion: {dataset: {}},
+  };
+  const displays = [{lsDisplayId: 1, refreshHz: 165}, {lsDisplayId: 2, refreshHz: 240}];
+  const context = vm.createContext({document: {getElementById: id => nodes[id]},
+    controlSettings: {gpuInventory: {displays}}});
+  vm.runInContext(html.slice(html.indexOf('    function updateRtssTargetHelper()'),
+    html.indexOf('    function effectiveRtssMode()')), context);
+  context.updateRtssTargetHelper();
+  assert.equal(nodes.applyRtssSuggestion.dataset.limit, '80');
+  assert.equal(nodes.rtssFramerateLimit.value, '61');
+  nodes.nativeLsfgMultiplierRow.hidden = true;
+  context.updateRtssTargetHelper();
+  assert.equal(nodes.rtssSuggestion.hidden, true);
+  nodes.nativeLsfg2MultiplierRow.hidden = false;
+  nodes.nativeOutputDisplay.value = '0';
+  context.updateRtssTargetHelper();
+  assert.equal(nodes.rtssSuggestion.hidden, true);
+  displays.pop();
+  context.updateRtssTargetHelper();
+  assert.equal(nodes.rtssSuggestion.hidden, false);
+  assert.equal(nodes.applyRtssSuggestion.dataset.limit, '82');
+});
+
 test('host settings omit runtime details while keeping the enabled toggle and advanced panel action', () => {
   const host = html.slice(html.indexOf('<section class="addon-card addon-card-wide addon-host-card">'),
     html.indexOf('<section class="addon-package-section"'));
@@ -147,10 +175,12 @@ test('dynamic benchmark results render the target verdict and timestamped RTSS t
   const code = html.slice(html.indexOf('    function renderDynamicLimiterBenchmark(result)'), html.indexOf('    function renderBenchmarkStatus(msg)'));
   vm.runInContext(code, context);
   context.renderDynamicLimiterBenchmark({dynamicLimiter: {status: 'pass', policy_version: 1, target_percent: 25, final_limit: 91, adjustment_count: 29,
-    settling_headroom_percent: {median: 26}, settling_target_fraction: 0.95},
+    settling_headroom_percent: {median: 26}, settling_target_fraction: 0.95,
+    simulation: {checks: {restart: 'pass'}}, load_cycle: {checks: {upward_recovery: 'inconclusive'}}},
     workloadResolution: {width: 3840, height: 2160},
     limiterTrace: [{elapsed_seconds: 31, current_limit: 91, rtss_readback_limit: 91, game_gpu_percent: 60, lossless_gpu_percent: 5, gpu_headroom_percent: 26, state: 'calibrated'}]});
   assert.match(nodes.get('dynamicLimiterBenchmarkSummary').textContent, /Reserve sustained: 25%.*3840 x 2160/);
+  assert.match(nodes.get('dynamicLimiterBenchmarkSummary').textContent, /upward recovery — inconclusive.*restart — pass/);
   assert.equal(nodes.get('dynamicLimiterBenchmarkTrace').children.length, 1);
   assert.equal(nodes.get('dynamicLimiterBenchmarkTrace').children[0].children[2].textContent, 91);
   assert.equal(nodes.get('dynamicLimiterBenchmarkTrace').children[0].children[5].textContent, 26);
@@ -159,6 +189,26 @@ test('dynamic benchmark results render the target verdict and timestamped RTSS t
   context.renderDynamicLimiterBenchmark(null);
   assert.equal(nodes.get('dynamicLimiterBenchmarkResults').hidden, true);
   assert.equal(nodes.get('dynamicLimiterBenchmarkTrace').children.length, 0);
+});
+
+test('RTSS comparison presents measured metrics and explicit fallback coverage', () => {
+  const nodes = new Map();
+  const element = () => ({children: [], replaceChildren() {this.children = [];}, appendChild(child) {this.children.push(child);}});
+  const context = vm.createContext({document: {
+    getElementById(id) {if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id);},
+    createElement: element,
+  }});
+  vm.runInContext(html.slice(html.indexOf('    function renderRtssComparison('),
+    html.indexOf('    function renderBenchmarkStatus(msg)')), context);
+  context.renderRtssComparison({status: 'pass', fallback_control: {status: 'skipped', reason: 'No control GPU'},
+    rows: [{route: 'dual', api: 'WGC', method: 'nvidia_reflex', cap: 60, source_fps: 59.97,
+      output_fps: 119.8, p95_ms: 8.7, p99_ms: 10.1, drops: 0, latency_ms: 17.4, fallback: 'unobserved', status: 'pass'}]});
+  assert.match(nodes.get('rtssComparisonSummary').textContent, /60 FPS.*skipped.*No control GPU/);
+  const row = nodes.get('rtssComparisonRows').children[0];
+  assert.deepEqual(row.children.map(cell => cell.textContent),
+    ['dual', 'WGC', 'Reflex', '59.97', '119.80', '8.70', '10.10', 0, '17.40', 'unobserved', 'pass']);
+  context.renderRtssComparison(null);
+  assert.equal(nodes.get('rtssComparisonResults').hidden, true);
 });
 
 test('live limiter progress is routed to the renderer and accumulates adjustment samples', () => {

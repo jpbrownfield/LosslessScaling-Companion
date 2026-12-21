@@ -9,6 +9,7 @@ class GpuRouterTests(unittest.TestCase):
             {
                 "deviceName": r"\\.\DISPLAY1",
                 "name": "NVIDIA GeForce RTX 5080",
+                "refreshHz": 240,
                 "deviceId": r"PCI\VEN_10DE&DEV_2C02",
                 "primary": True,
             },
@@ -28,6 +29,7 @@ class GpuRouterTests(unittest.TestCase):
         self.assertEqual([gpu["vendor"] for gpu in inventory["gpus"]], ["NVIDIA", "AMD"])
         self.assertEqual([gpu["lsGpuId"] for gpu in inventory["gpus"]], [1, 2])
         self.assertEqual([display["lsDisplayId"] for display in inventory["displays"]], [1, 2])
+        self.assertEqual([display["refreshHz"] for display in inventory["displays"]], [240, None])
 
     def test_routes_a_window_to_its_connected_adapter(self):
         router = GpuRouter(lambda: self.displays, lambda hwnd: r"\\.\DISPLAY2")

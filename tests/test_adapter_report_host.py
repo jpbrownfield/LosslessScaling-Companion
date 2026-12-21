@@ -32,10 +32,14 @@ class AdapterReportHostTests(unittest.TestCase):
         host = find_host()
         if host is None:
             self.skipTest("reporter not built; run cmake build first")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        env = {**os.environ, "LOCALAPPDATA": temp.name}
+        env.pop("LSC_ADAPTER_REPORT_DIR", None)
         for index in (0, 1):
             completed = subprocess.run(
                 [str(host), str(index)], capture_output=True, text=True,
-                timeout=60)
+                timeout=60, env=env)
             match = re.search(r"OK (.+\.json)", completed.stdout or "")
             if completed.returncode != 0 or not match:
                 if "no adapter" in (completed.stdout or ""):

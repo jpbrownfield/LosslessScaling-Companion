@@ -157,6 +157,7 @@ class CompanionWebSocketServer:
         self.clone_rebuild_task: Optional[asyncio.Task] = None
         self.clean_install_task: Optional[asyncio.Task] = None
         self.profile_backup_trim_task: Optional[asyncio.Task] = None
+        self.last_trim_result = None
         self.clean_install_status = {"busy": False}
         self.clone_rebuild_status = {"busy": False, "message": "Rebuild the managed program files while preserving settings."}
         self._diagnostics_selected_test: Optional[str] = None
@@ -390,6 +391,9 @@ class CompanionWebSocketServer:
         await websocket.send(json.dumps({"type": "INITIAL_STATE", **self._runtime_payload(),
                                          "componentOperation": self.component_operation_status}))
 
+        if authority == "dashboard" and self.last_trim_result:
+            await websocket.send(json.dumps({"type": "PROFILE_BACKUPS_TRIMMED", **self.last_trim_result}))
+
         requests = asyncio.Queue(maxsize=64)
 
         async def consume_requests():
@@ -560,6 +564,7 @@ class CompanionWebSocketServer:
         if self._component_progress_callback:
             kwargs["progress_callback"] = self._component_progress_callback
         result = self.release_manager.stage_release(*args, **kwargs)
+        self.automation.request_storage_cleanup()
         if self._component_progress_callback:
             self._component_progress_callback({"phase": "installing", "receivedBytes": 0, "totalBytes": 0})
         return result
@@ -593,7 +598,7 @@ class CompanionWebSocketServer:
                 "SCALE_NOW",
                 "RESET_RTSS_CALIBRATION",
                 "START_RTSS_MANUAL_CALIBRATION",
-                "REVERT_ALL_CHANGES",
+                "REVERT_ALL_CHANGES", "UNINSTALL_COMPANION",
                 "OPEN_CONFIG_FOLDER",
                 "OPEN_PROXY_MENU",
                 "EMBED_ADDON_MENU",
@@ -665,6 +670,15 @@ class CompanionWebSocketServer:
                     task = asyncio.create_task(self._run_background_thread(self.automation.trim_profile_backups))
                     self.profile_backup_trim_task = task
                 result = await asyncio.shield(task)
+                if (result.get("retryLocked") and self.on_installer_launched and not self._update_handoff
+                        and (getattr(sys, "frozen", False) or Path(sys.argv[0]).name == "run_companion.py")
+                        and not self.state.simulation_mode):
+                    from .maintenance import restart_for_trim
+                    restart_for_trim()
+                    self._update_handoff = self.state.update_in_progress = True
+                    result = {**result, "restarting": True}
+                    asyncio.get_running_loop().call_soon(self.on_installer_launched)
+                self.last_trim_result = result
                 await websocket.send(json.dumps({"type": "PROFILE_BACKUPS_TRIMMED", **result}))
                 return
             if msg_type == "REBUILD_CLONED_INSTALLATION":
@@ -1007,6 +1021,7 @@ class CompanionWebSocketServer:
                     str(msg.get("provider") or ""),
                     str(msg.get("operationId") or ""),
                 )
+                self.automation.request_storage_cleanup()
                 if msg.get("provider") == "reshade":
                     await asyncio.to_thread(self.reshade_profiles.prepare_builtin_profiles)
                 await websocket.send(json.dumps({
@@ -1144,6 +1159,36 @@ class CompanionWebSocketServer:
                 )
                 await websocket.send(json.dumps({"type": "RTSS_CALIBRATION_STATUS", "status": result}))
                 await self.broadcast_state()
+                return
+
+            if msg_type == "UNINSTALL_COMPANION":
+                if msg.get("confirmUninstall") is not True:
+                    raise ValueError("Confirm full uninstall of LS Companion")
+                if (not self.on_installer_launched or self.state.simulation_mode
+                        or self.component_install_lock.locked() or self._editing_clients
+                        or self.state.benchmark_mode_active or self.state.update_in_progress
+                        or self._active_mutations > 1
+                        or (self.diagnostics_task and not self.diagnostics_task.done())
+                        or (self.benchmark_task and not self.benchmark_task.done())):
+                    raise RuntimeError("Finish active operations before uninstalling Companion")
+                from .maintenance import registered_uninstaller, start_uninstall
+                self.state.update_in_progress = True
+                try:
+                    root = Path(self.profile_manager.config_dir)
+                    source = self.config.lossless_source_exe_path
+                    if source and Path(source).resolve().is_relative_to(root.resolve()):
+                        raise RuntimeError("Move the source Lossless Scaling installation outside Companion data first.")
+                    uninstaller = await asyncio.to_thread(registered_uninstaller, root)
+                    result = await self._revert_all_changes(uninstall=True)
+                    if not result["ok"] or not result["startupTaskRemoved"]:
+                        raise RuntimeError("Uninstall stopped. " + ". ".join(result["failures"] or
+                                           ["Could not remove the startup task"]))
+                    start_uninstall(uninstaller, root)
+                    self._update_handoff = True
+                    asyncio.get_running_loop().call_soon(self.on_installer_launched)
+                finally:
+                    if not self._update_handoff:
+                        self.state.update_in_progress = False
                 return
 
             if msg_type == "REVERT_ALL_CHANGES":
@@ -1623,17 +1668,18 @@ class CompanionWebSocketServer:
                 for profile in self.config.profiles:
                     component = getattr(profile.graphics, provider.replace("-", "_"))
                     if component.enabled or (provider == "reshade" and profile.reshade and profile.reshade.enabled):
-                        current = component.version or staged_version
+                        current = staged_version if provider == "reshade" else component.version or staged_version
                         if automatic and current and not newer_addon_version(current, release_version):
                             continue
-                        component.version = str(result.get("version") or "") or None
+                        component.version = None if provider == "reshade" else str(result.get("version") or "") or None
                         updated_profiles.add(profile.id)
                 await asyncio.to_thread(self.profile_manager.save_config)
                 active = self.state.current_active_profile
                 if active and active.id in updated_profiles:
                     # Do not interrupt a running game just to refresh an injector.
                     # Activation after scaling stops will apply the new files.
-                    getattr(active.graphics, provider.replace("-", "_")).version = str(result.get("version") or "") or None
+                    getattr(active.graphics, provider.replace("-", "_")).version = (
+                        None if provider == "reshade" else str(result.get("version") or "") or None)
                     self.automation.addon_configs.mark_edited(active)
                 await websocket.send(json.dumps({"type": "GRAPHICS_RELEASE_STAGED", "package": result}))
                 return
@@ -1718,8 +1764,11 @@ class CompanionWebSocketServer:
                 workload = self._embedded_benchmark_executable()
                 presentmon = self._presentmon_executable()
                 dynamic_benchmark = msg.get("dynamicLimiterBenchmark") is True
+                comparison = msg.get("rtssComparison") is True
+                if comparison and not self.config.addon_manager_enabled:
+                    raise RuntimeError("Enable the Companion add-on host to verify GPU and capture paths")
                 target_percent = msg.get("targetPercent", self.config.rtss_default_gpu_target_percent)
-                if dynamic_benchmark:
+                if dynamic_benchmark or comparison:
                     if type(target_percent) not in (int, float) or not 1 <= target_percent <= 100:
                         raise ValueError("GPU utilization target must be between 1 and 100 percent")
                     rtss_status = self.rtss_manager.status(self.config.rtss_install_path)
@@ -1727,6 +1776,7 @@ class CompanionWebSocketServer:
                         raise RuntimeError("Start RTSS before running the dynamic limiter benchmark")
                 command = self._benchmark_launch_command(
                     workload, presentmon, dynamic_limiter=dynamic_benchmark, target_percent=target_percent,
+                    comparison=comparison,
                 )
                 self._benchmark_previous_profile = self.state.current_active_profile
                 self.state.benchmark_mode_active = True
@@ -2108,7 +2158,7 @@ class CompanionWebSocketServer:
                 pass
             return e
 
-    async def _revert_all_changes(self) -> Dict:
+    async def _revert_all_changes(self, *, uninstall=False) -> Dict:
         """Return LS, RTSS, and deployed add-ons to their pre-helper state."""
         was_running = bool(
             self.process_watcher
@@ -2128,15 +2178,22 @@ class CompanionWebSocketServer:
         startup_task_removed = False
         try:
             try:
-                await asyncio.to_thread(self.automation.revert_managed_addons)
+                if uninstall:
+                    # Private deployments and XML go away with the data tree.
+                    # A broken clone must not prevent restoring external integrations.
+                    if self.dynamic_limiter is not None:
+                        await asyncio.to_thread(self.dynamic_limiter.clear_sessions)
+                    await asyncio.to_thread(self.automation.gloam_integration.close)
+                    await asyncio.to_thread(self.automation.nvidia_profile_manager.restore_managed_changes)
+                else:
+                    await asyncio.to_thread(self.automation.revert_managed_addons)
                 addons_reverted = True
             except Exception as error:
                 failures.append(f"Lossless Scaling add-ons: {error}")
 
             try:
-                xml_restored = await asyncio.to_thread(
-                    self.ls_settings.restore_initial_backup
-                )
+                if not uninstall:
+                    xml_restored = await asyncio.to_thread(self.ls_settings.restore_initial_backup)
             except Exception as error:
                 failures.append(f"Settings.xml: {error}")
 
@@ -2188,7 +2245,7 @@ class CompanionWebSocketServer:
                     "message": "RTSS integration was disabled by revert all",
                 }
         finally:
-            if was_running:
+            if was_running and not uninstall:
                 restarted = await asyncio.to_thread(
                     self.process_watcher.launch_lossless_scaling, force=True
                 )
@@ -2546,19 +2603,16 @@ class CompanionWebSocketServer:
             )
             latest = {provider: release for provider, release in checked if release}
             installed = self._latest_staged_versions(packages)
-            # Staged packages and external installers are fallbacks for an
-            # unselected integration, never evidence that a pinned profile was updated.
+            # ReShade follows the shared installation. Only Special K has profile pins.
             selected = {provider: [] for provider in providers}
             if self.config.addon_manager.version:
                 selected["ls-addon-manager"].append(self.config.addon_manager.version)
             for profile in self.config.profiles:
-                for provider in ("reshade", "special-k"):
-                    component = getattr(profile.graphics, provider.replace("-", "_"))
-                    if component.enabled or (provider == "reshade" and profile.reshade and profile.reshade.enabled):
-                        # Match the resolver's selection for an unpinned profile.
-                        version = component.version or installed.get(provider)
-                        if version:
-                            selected[provider].append(version)
+                component = profile.graphics.special_k
+                if component.enabled:
+                    version = component.version or installed.get("special-k")
+                    if version:
+                        selected["special-k"].append(version)
             source_versions = {
                 "reshade": str(sources.get("reshade", {}).get("version") or ""),
                 "special-k": str(sources.get("special-k", {}).get("version") or ""),
@@ -2972,7 +3026,7 @@ class CompanionWebSocketServer:
             loop.call_soon_threadsafe(lambda: asyncio.create_task(send_progress(payload)))
 
         try:
-            if "--dynamic-limiter" in arguments:
+            if "--dynamic-limiter" in arguments or "--rtss-matrix" in arguments:
                 return_code = await asyncio.to_thread(run_performance_benchmark, arguments, progress_callback=progress)
             else:
                 return_code = await asyncio.to_thread(run_performance_benchmark, arguments)
@@ -3005,7 +3059,10 @@ class CompanionWebSocketServer:
             )
 
     def _benchmark_launch_command(self, workload: Path, presentmon: Path, *,
-                                  dynamic_limiter: bool = False, target_percent: Optional[float] = None) -> list[str]:
+                                  dynamic_limiter: bool = False, target_percent: Optional[float] = None,
+                                  comparison: bool = False) -> list[str]:
+        if comparison and dynamic_limiter:
+            raise ValueError("Choose a fixed-cap comparison or adaptive benchmark")
         command = [
             "--benchmark-exe", str(workload),
             "--presentmon-exe", str(presentmon),
@@ -3014,10 +3071,15 @@ class CompanionWebSocketServer:
             "--report-dir", str(self._benchmark_report_root()),
             "--yes",
         ]
-        if dynamic_limiter:
-            default = next((profile for profile in self.config.profiles if profile.is_default), None)
+        default = next((profile for profile in self.config.profiles if profile.is_default), None)
+        if comparison:
+            cap = default.rtss.framerate_limit if default else self.config.rtss_default_static_framerate_limit
+            command.extend(["--rtss-matrix", "--maximum-fps", str(cap), "--minimum-fps", "1",
+                            "--shader-load", "16"])
+        elif dynamic_limiter:
             command.extend([
-                "--dynamic-limiter", "--monitor-resolution", "--input-probes", "0",
+                "--dynamic-limiter", "--monitor-resolution", "--rtss-load-cycle", "--input-probes", "0",
+                "--rtss-method", default.rtss.limit_method if default else "async",
                 "--gpu-headroom", str(target_percent if target_percent is not None else self.config.rtss_default_gpu_target_percent),
                 "--minimum-fps", str(default.rtss.minimum_framerate_limit if default else 30),
                 "--maximum-fps", str(default.rtss.maximum_framerate_limit if default else 120),
@@ -3098,6 +3160,9 @@ class CompanionWebSocketServer:
     def _benchmark_result_summary(self, report: Optional[Dict]) -> Optional[Dict]:
         if not report:
             return None
+        if report.get("rtss_comparison"):
+            return {"comparison": report["rtss_comparison"],
+                    "reportPath": str(self._last_benchmark_report_path or "")}
         captures = report.get("presentmon_captures") or []
         output_pid = report.get("lossless_scaling_pid")
         source_pid = report.get("benchmark_pid")
@@ -3127,6 +3192,10 @@ class CompanionWebSocketServer:
             latency_scope = "presentmon-display"
         return {
             "averageFps": fps,
+            "sourceCapCheck": report.get("source_cap_check"),
+            "rtssMethod": (report.get("dynamic_limiter_result") or report.get("default_profile_rtss") or {}).get("limit_method"),
+            "outputP99Ms": ((output or {}).get("metrics", {}).get("displayed_time_ms") or {}).get("p99"),
+            "outputDrops": (output or {}).get("dropped_frames"),
             "averageLatencyMs": latency,
             "latencyLabel": latency_label,
             "latencyScope": latency_scope if latency is not None else None,

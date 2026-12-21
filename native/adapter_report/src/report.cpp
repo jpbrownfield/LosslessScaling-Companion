@@ -365,8 +365,14 @@ static bool WriteAdapterReportImpl(void* d3d11Device, std::uint32_t hostVersion,
     if (!length || length >= ARRAYSIZE(localAppData)) return false;
     wchar_t configured[32768]{};
     const auto configuredSize = GetEnvironmentVariableW(L"LSC_ADAPTER_REPORT_DIR", configured, ARRAYSIZE(configured));
-    std::wstring directory = configuredSize && configuredSize < ARRAYSIZE(configured) ? std::wstring(configured, configuredSize) :
-        std::wstring(localAppData) + L"\\LosslessScalingHelper\\diagnostics";
+    std::wstring directory;
+    if (configuredSize && configuredSize < ARRAYSIZE(configured)) {
+        directory.assign(configured, configuredSize);
+    } else {
+        const auto root = std::wstring(localAppData) + L"\\LSCompanion";
+        CreateDirectoryW(root.c_str(), nullptr);
+        directory = root + L"\\diagnostics";
+    }
     CreateDirectoryW(directory.c_str(), nullptr);
     wchar_t name[64]{};
     swprintf_s(name, L"ls-adapter-report-%u.json", report.pid);

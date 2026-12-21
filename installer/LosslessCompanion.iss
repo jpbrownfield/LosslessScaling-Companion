@@ -101,13 +101,13 @@ begin
     Exec(PreviousApplication, '', ExtractFileDir(PreviousApplication), SW_SHOWNORMAL, ewNoWait, ResultCode);
 end;
 
-function InitializeSetup: Boolean;
+function WaitForCompanion: Boolean;
 var
   ProcessId: Integer;
   ProcessHandle: THandle;
 begin
   Result := True;
-  if not IsAutomaticUpdate then exit;
+  { Shared by update and the confirmed in-app uninstall. }
   ProcessId := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
   if ProcessId <= 0 then begin Result := False; exit; end;
   ProcessHandle := OpenProcess($00100000, False, ProcessId);
@@ -118,8 +118,39 @@ begin
   end;
   try
     Result := WaitForSingleObject(ProcessHandle, 60000) = 0;
-    if not Result then Log('Companion did not exit; automatic update aborted before replacing files.');
+    if not Result then Log('Companion did not exit; operation aborted.');
   finally
     CloseHandle(ProcessHandle);
   end;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  if IsAutomaticUpdate then Result := WaitForCompanion;
+end;
+
+function InitializeUninstall: Boolean;
+var
+  DataDir, Request: String;
+  Owner: AnsiString;
+  Attempt: Integer;
+begin
+  Result := True;
+  if ExpandConstant('{param:PURGECOMPANION|0}') <> '1' then exit;
+  Result := False;
+  DataDir := ExpandConstant('{localappdata}\LSCompanion');
+  Request := DataDir + '\.uninstall-request';
+  if not LoadStringFromFile(Request, Owner) then exit;
+  if String(Owner) <> ExpandConstant('{param:WAITPID|0}') then exit;
+  if not WaitForCompanion then exit;
+  { WebView2 and the runtime logger may be releasing file handles. }
+  for Attempt := 1 to 10 do begin
+    if not DirExists(DataDir) or DelTree(DataDir, True, True, True) then begin
+      Result := True;
+      exit;
+    end;
+    Sleep(500);
+  end;
+  MsgBox('Close any programs using ' + DataDir + ' and retry uninstalling LS Companion.', mbError, MB_OK);
 end;

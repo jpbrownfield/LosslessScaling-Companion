@@ -319,6 +319,109 @@ class StorageCleanupTests(unittest.TestCase):
         self.assertFalse(records[0][0].exists())
         self.assertFalse(records[0][1].exists())
 
+    def test_shared_providers_keep_one_version_even_with_legacy_profile_pins(self):
+        from companion.services.graphics_resolver import GraphicsResolver
+        dll = self.root / "test.dll"
+        self.profile.graphics.reshade.enabled = True
+        self.profile.graphics.reshade.version = "6.7.0"
+        for provider in ("reshade", "ls-addon-manager"):
+            for version in ("6.7.0", "6.10.0"):
+                dll.write_text(version)
+                self.store.import_release_file(str(dll), provider=provider, version=version, source_metadata={})
+        selected = GraphicsResolver(self.store)._package("reshade", self.profile.graphics.reshade)
+        self.assertEqual(selected["version"], "6.10.0")
+        self.cleanup()
+        self.assertEqual(sorted((p["provider"], p["version"]) for p in self.store.list_packages()),
+                         [("ls-addon-manager", "6.10.0"), ("reshade", "6.10.0")])
+
+    def test_manual_trim_scopes_pending_recovery_to_its_own_installation(self):
+        runtime, copies, records = self.runtimes(5)
+        pending = records[-1][1] / "pending-recovery.json"
+        AssetStore._atomic_json(pending, {"installation_root": str(copies[-1].parent),
+                                        "previous_manifest": {"files": []}})
+        original = pending.read_bytes()
+        incomplete = runtime.root / "installations" / (".preparing-" + "3" * 32)
+        incomplete.mkdir()
+        (incomplete / "app").mkdir()
+        for version in ("1", "2", "9", "10"):
+            dll = self.root / "tool.dll"
+            dll.write_text(version)
+            self.store.import_release_file(str(dll), provider="test", version=version, source_metadata={})
+        service = StorageCleanup(self.manager, self.store)
+        with patch.object(service, "_running_runtimes", return_value=set()):
+            service.trim_profile_backups()
+        self.assertEqual(pending.read_bytes(), original)
+        self.assertEqual([p for p in copies if p.exists()], copies[-2:])
+        self.assertFalse(incomplete.exists())
+        self.assertEqual({p["version"] for p in self.store.list_packages()}, {"9", "10"})
+
+    def test_manual_trim_retires_obsolete_clone_with_abandoned_recovery(self):
+        _, copies, records = self.runtimes(4)
+        transaction = "a" * 32
+        journal = self.store.staging / ("deployment-rollback-" + transaction) / "recovery.json"
+        data = {"transaction_id": transaction, "installation_root": str(copies[0].parent),
+                "previous_manifest": {"files": []}}
+        AssetStore._atomic_json(journal, data)
+        AssetStore._atomic_json(records[0][1] / "pending-recovery.json", data)
+        service = StorageCleanup(self.manager, self.store)
+        with patch.object(service, "_running_runtimes", return_value=set()):
+            service.trim_profile_backups()
+        self.assertFalse(journal.exists())
+        self.assertEqual([p for p in copies if p.exists()], copies[-2:])
+        self.assertEqual([r for r in records if r[1].exists()], records[-2:])
+
+    def test_manual_trim_recognizes_superseded_journal_after_audit_rotation(self):
+        _, copies, records = self.runtimes(2)
+        journal = self.store.staging / ("deployment-rollback-" + "f" * 32) / "recovery.json"
+        AssetStore._atomic_json(journal, {"installation_root": str(copies[-1].parent),
+                                        "transaction_id": "f" * 32, "previous_manifest": {"files": []}})
+        os.utime(journal, (10, 10))
+        service = StorageCleanup(self.manager, self.store)
+        with patch.object(service, "_running_runtimes", return_value=set()):
+            service.trim_profile_backups()
+        self.assertFalse(journal.parent.exists())
+        self.assertTrue(records[-1][0].exists())
+
+    def test_locked_manual_trim_retries_after_stopping_private_ls(self):
+        self.runtimes(1)
+        watcher = Mock()
+        owner = AutomationController(self.manager, AppState(), process_watcher=watcher, asset_store=self.store)
+        self.addCleanup(owner.profile_preparation.stop)
+        owner._scaling_confirmation_failed = True
+        with patch("companion.services.storage_cleanup.StorageCleanup") as factory:
+            factory.return_value.locked = True
+            factory.return_value.trim_profile_backups.side_effect = [
+                {"removed": 1, "skipped": 1, "retryLocked": True}, {"removed": 2, "skipped": 0}]
+            self.assertEqual(owner.trim_profile_backups(), {"removed": 3, "skipped": 0})
+        watcher.stop_lossless_scaling.assert_called_once()
+        watcher.launch_lossless_scaling.assert_called_once_with(force=True)
+
+    def test_migration_rebases_private_runtime_and_ownership(self):
+        from companion.services.app_data import migrate_app_data
+        old = self.root / "LosslessScalingHelper"
+        self.manager = ProfileManager(old)
+        self.store = AssetStore(str(old))
+        runtime, copies, records = self.runtimes(2)
+        self.manager.save_config()
+        pkg = self.store.import_release_file(str(self.root / "payload.dll"), provider="test",
+                                             version="1", source_metadata={})
+        new = migrate_app_data(self.root)
+        self.assertEqual(new.name, "LSCompanion")
+        self.assertFalse(old.exists())
+        self.assertEqual(migrate_app_data(self.root), new)
+        manager, store = ProfileManager(new), AssetStore(str(new))
+        exe = Path(manager.config.lossless_scaling_exe_path)
+        self.assertEqual(exe, new / copies[-1].relative_to(old))
+        ManagedRuntime(new).bind(manager, exe, store)
+        deploy = DeploymentManager(store)
+        deploy._select_installation(exe.parent)
+        self.assertTrue(deploy.manifest_path.is_file())
+        self.assertTrue(deploy.backup_root.is_dir())
+        self.assertEqual(Path(store.list_packages()[0]["payload_path"]), new / Path(pkg["payload_path"]).relative_to(old))
+        manifest = json.loads(deploy.manifest_path.read_text())
+        self.assertTrue(Path(manifest["files"][0]["original_backup"]).is_file())
+        self.assertEqual(Path(manifest["installation_root"]), exe.parent)
+
     def test_pending_recovery_preserves_runtimes_backups_and_baseline(self):
         _, copies, records = self.runtimes(4)
         files = self.generated("game", "config.json", 8)

@@ -54,7 +54,7 @@ class RuntimeRequestTests(unittest.TestCase):
             self.skipTest("Build native adapter reporter and lifetime fixture first")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "LosslessScalingHelper").mkdir()
+            (root / "LSCompanion").mkdir()
             output = root / "host.log"
             with output.open("w", encoding="utf-8") as stream:
                 process = subprocess.Popen([str(host), "listen"], stdin=subprocess.PIPE, stdout=stream,
@@ -68,7 +68,7 @@ class RuntimeRequestTests(unittest.TestCase):
                         time.sleep(0.01)
                     instance = (process.pid, 0)
                     check = lambda: instance if process.poll() is None else None
-                    reports = [adapter_report.request_runtime_report(root / "LosslessScalingHelper/diagnostics",
+                    reports = [adapter_report.request_runtime_report(root / "LSCompanion/diagnostics",
                                instance, process_check=check, timeout=2) for _ in range(2)]
                     for report in reports:
                         self.assertIsNotNone(report)

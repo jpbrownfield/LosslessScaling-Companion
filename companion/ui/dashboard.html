@@ -792,12 +792,12 @@
         </section>
 
         <div class="settings-maintenance">
-          <button id="trimProfileBackupsBtn" class="btn btn-trim-backups" type="button" title="Trim older profile files, plugin packages, installers and private Lossless Scaling copies. Keep a rollback version and files still in use."><span aria-hidden="true">&#129529;</span> Trim backups and old versions</button>
+          <button id="trimProfileBackupsBtn" class="btn btn-trim-backups" type="button" title="Trim older profile files, plugin packages, installers and private Lossless Scaling copies. Keep one rollback version and files still in use. Locked files may require an automatic restart of private LS or Companion."><span aria-hidden="true">&#129529;</span> Trim backups and old versions</button>
           <p id="trimProfileBackupsStatus" class="item-sub" role="status"></p>
           <button id="cleanInstallBtn" class="btn btn-clean-install" type="button"><span aria-hidden="true">&#9851;</span> Remove all profiles and reset settings to default (Clean install)</button>
           <p id="cleanInstallStatus" class="item-sub" role="status"></p>
-          <button id="revertAllChangesBtn" class="btn btn-danger-outline" type="button" title="Restore Lossless Scaling settings and remove helper-managed add-on files">
-            <span aria-hidden="true">&#128465;</span> Revert All Lossless Scaling Settings and Remove Addon Files (Uninstall Companion)
+          <button id="revertAllChangesBtn" class="btn btn-danger-outline" type="button" title="Remove LS Companion and its local data">
+            <span aria-hidden="true">&#128465;</span> Uninstall LS Companion and delete its data
           </button>
         </div>
       </div>
@@ -949,7 +949,18 @@
         <div class="form-row" style="margin-top:16px;align-items:end">
           <div class="form-group" style="margin-bottom:0"><label for="benchmarkGpuTarget">GPU headroom reserve (%)</label><input id="benchmarkGpuTarget" type="number" min="1" max="100" step="1" value="15"></div>
           <button id="startDynamicLimiterBenchmarkBtn" class="btn btn-secondary" type="button" style="justify-self:start" disabled>Run limiter benchmark</button>
+          <button id="startRtssComparisonBtn" class="btn btn-secondary" type="button" disabled>Compare Async and Reflex</button>
         </div>
+        <section id="rtssComparisonResults" hidden>
+          <h3>RTSS comparison</h3>
+          <p class="item-sub" id="rtssComparisonSummary" role="status" style="white-space:normal"></p>
+          <div style="overflow:auto">
+            <table class="limiter-trace-table" style="width:100%;font-size:12px">
+              <thead><tr><th>GPUs</th><th>API</th><th>Requested</th><th>Source FPS</th><th>LS FPS</th><th>p95 ms</th><th>p99 ms</th><th>Drops</th><th>Latency ms</th><th>Fallback</th><th>Result</th></tr></thead>
+              <tbody id="rtssComparisonRows"></tbody>
+            </table>
+          </div>
+        </section>
         <section id="dynamicLimiterBenchmarkResults" hidden>
           <h3>Dynamic limiter</h3>
           <p id="dynamicLimiterBenchmarkSummary" class="item-sub" role="status" style="white-space:normal"></p>
@@ -961,6 +972,7 @@
           </div>
         </section>
         <div id="performanceBenchmarkResults" class="addon-grid" style="margin-top:12px" hidden>
+          <p id="benchmarkPacing" class="item-sub" style="grid-column:1/-1;white-space:normal" hidden></p>
           <section class="addon-card"><div class="addon-card-header"><div><h3>Average FPS</h3><p id="benchmarkAverageFps" class="addon-status">Unavailable</p></div></div></section>
           <section class="addon-card"><div class="addon-card-header"><div><h3 id="benchmarkLatencyLabel">Average latency</h3><p id="benchmarkAverageLatency" class="addon-status">Unavailable</p></div></div></section>
         </div>
@@ -1110,7 +1122,7 @@
             <div class="ls-settings-column">
               <section class="ls-settings-card">
                 <h5>Frame Generation</h5>
-                <div class="ls-setting-row"><label>Type</label><div class="ls-setting-control"><select id="nativeFrameGenerationType" data-native-key="FrameGeneration" data-native-default="OFF"><option value="OFF">Off</option><option value="LSFG1">LSFG 1</option><option value="LSFG2">LSFG 2</option><option value="LSFG3">LSFG 3</option></select></div></div>
+                <div class="ls-setting-row"><label>Type</label><div class="ls-setting-control"><select id="nativeFrameGenerationType" data-native-key="FrameGeneration" data-native-default="OFF"><option value="OFF">Off</option><option value="LSFG1">LSFG 1</option><option value="LSFG2">LSFG 2</option><option value="LSFG3">LSFG 3</option><option value="LSFG4">LSFG 4</option></select></div></div>
                 <div id="nativeLsfgModeRow" class="ls-setting-row"><label>Mode</label><div class="ls-setting-control"><select id="nativeLsfgMode" data-native-key="LSFG3Mode1" data-native-default="FIXED"><option value="FIXED">Fixed</option><option value="ADAPTIVE">Adaptive (dynamic)</option></select></div></div>
                 <div id="nativeLsfgMultiplierRow" class="ls-setting-row"><label>Multiplier</label><div class="ls-setting-control"><input data-native-key="LSFG3Multiplier" data-native-default="2" type="number" min="1" max="20" step="1" inputmode="numeric"></div></div>
                 <div id="nativeLsfg2MultiplierRow" class="ls-setting-row" hidden><label>Multiplier</label><div class="ls-setting-control"><select data-native-key="LSFG2Mode" data-native-default="X2"><option value="X2">X2</option><option value="X3">X3</option><option value="X4">X4</option></select></div></div>
@@ -1237,6 +1249,7 @@
             <div id="rtssStaticSettings" class="form-group">
               <label>RTSS Framerate Limit <span id="rtssTargetHelper" style="text-transform:none; color:var(--accent)">Target (2x: 120, 3x: 180)</span></label>
               <input type="number" id="rtssFramerateLimit" value="60" min="1" max="1000">
+              <div id="rtssSuggestion" hidden><button type="button" id="applyRtssSuggestion" class="btn btn-secondary"></button></div>
             </div>
             <div id="rtssDynamicSettings">
               <div class="form-row">
@@ -1257,6 +1270,7 @@
                 <label>RTSS Limit Method</label>
                 <select id="rtssLimitMethod">
                   <option value="async">Async</option>
+                  <option value="nvidia_reflex">NVIDIA Reflex (game, Async fallback)</option>
                   <option value="front_edge_sync">Front Edge Sync</option>
                   <option value="back_edge_sync">Back Edge Sync</option>
                 </select>
@@ -1979,12 +1993,16 @@
             renderBenchmarkStatus(msg);
           } else if (msg.type === 'DYNAMIC_LIMITER_PROGRESS') {
             receiveDynamicLimiterProgress(msg);
+          } else if (msg.type === 'RTSS_COMPARISON_PROGRESS') {
+            document.getElementById('performanceBenchmarkStatus').textContent = msg.index
+              ? `Comparing RTSS methods · ${msg.index}/8 · ${msg.case}` : msg.case;
           } else if (msg.type === 'BENCHMARK_TOOL_STAGED') {
             document.getElementById('performanceBenchmarkStatus').textContent = 'Download verified. Checking readiness...';
           } else if (msg.type === 'BENCHMARK_STARTED') {
             document.getElementById('performanceBenchmarkStatus').textContent = 'Performance test running.';
             document.getElementById('startPerformanceBenchmarkBtn').disabled = true;
             document.getElementById('startDynamicLimiterBenchmarkBtn').disabled = true;
+            document.getElementById('startRtssComparisonBtn').disabled = true;
           } else if (msg.type === 'GPU_CALIBRATION_STATUS') {
             renderGpuCalibrationStatus(msg);
           } else if (msg.type === 'DIAGNOSTICS_STATUS' || msg.type === 'DIAGNOSTICS_RESULT') {
@@ -2134,6 +2152,8 @@
           } else if (msg.type === 'RTSS_CALIBRATION_STATUS') {
             renderDynamicLimiterStatus(msg.status);
           } else if (msg.type === 'PROFILE_BACKUPS_TRIMMED') {
+            if (msg.error) return showProfileBackupTrim(false, msg.error);
+            if (msg.restarting) return showProfileBackupTrim(true, 'Restarting Companion to retry locked files\u2026');
             const removed = msg.removed === 1 ? 'Removed 1 old item.' : `Removed ${msg.removed} old items.`;
             const skipped = msg.skipped ? ` Skipped ${msg.skipped} protected or inaccessible.` : '';
             const reasons = Object.entries(msg.retentionReasons || {}).map(([reason, count]) => `${reason} (${count})`);
@@ -2406,7 +2426,23 @@
 
     function updateRtssTargetHelper() {
       const limit = Math.max(1, Number(document.getElementById('rtssFramerateLimit').value) || 0);
-      document.getElementById('rtssTargetHelper').textContent = `Target (2x: ${limit * 2}, 3x: ${limit * 3})`;
+      const displays = controlSettings?.gpuInventory?.displays || [];
+      const output = Number(document.getElementById('nativeOutputDisplay').value);
+      const display = output ? displays.find(item => item.lsDisplayId === output)
+        : displays.length === 1 ? displays[0] : null;
+      const row = ['nativeLsfgMultiplierRow', 'nativeLsfg2MultiplierRow']
+        .map(id => document.getElementById(id)).find(item => !item.hidden);
+      const multiplier = Number(row?.querySelector('[data-native-key]').value.replace(/^X/i, ''));
+      const fixed = Number.isInteger(multiplier) && multiplier >= 1 && multiplier <= 20;
+      document.getElementById('rtssTargetHelper').textContent = fixed
+        ? `(${multiplier}× output ${limit * multiplier} FPS)` : '(game FPS)';
+      const suggested = fixed ? Math.floor(display?.refreshHz / multiplier) : 0;
+      const button = document.getElementById('applyRtssSuggestion');
+      document.getElementById('rtssSuggestion').hidden = !(suggested >= 1 && suggested <= 1000 && suggested !== limit);
+      if (suggested >= 1 && suggested <= 1000) {
+        button.textContent = `Use ${suggested} FPS for ${display.refreshHz} Hz at ${multiplier}×`;
+        button.dataset.limit = String(suggested);
+      }
     }
 
     function effectiveRtssMode() {
@@ -2466,7 +2502,8 @@
       renderDynamicLimiterBenchmark({
         dynamicLimiter: {status: 'running', policy_version: 1, target_percent: msg.targetPercent,
           final_limit: msg.sample.current_limit,
-          adjustment_count: Math.max(0, (dynamicBenchmarkTrace[0].current_limit || 0) - (msg.sample.current_limit || 0)),
+          adjustment_count: dynamicBenchmarkTrace.filter((sample, i) =>
+            i > 0 && sample.current_limit !== dynamicBenchmarkTrace[i - 1].current_limit).length,
           settling_headroom_percent: {median: msg.sample.gpu_headroom_percent}},
         workloadResolution: msg.workloadResolution, limiterTrace: dynamicBenchmarkTrace,
       });
@@ -2496,12 +2533,42 @@
         ` | ${summary.status === 'running' ? 'Current headroom' : 'Settling headroom median'}: ${summary.settling_headroom_percent?.median ?? 'unavailable'}%` +
         `${summary.status === 'running' ? '' : ` | Reserve met: ${Math.round((summary.settling_target_fraction || 0) * 100)}% of samples`}` +
         `${summary.failure_reason ? ` | ${summary.failure_reason}` : ''}`;
+      for (const [label, checks] of [['Measured', summary.load_cycle?.checks], ['Simulated', summary.simulation?.checks]]) {
+        if (!checks) continue;
+        const line = Object.entries(checks).map(([name, value]) => `${name.replaceAll('_', ' ')} — ${value}`).join(' · ');
+        document.getElementById('dynamicLimiterBenchmarkSummary').textContent += ` | ${label} · ${line}`;
+      }
       for (const sample of (result.limiterTrace || []).slice(-600)) {
         const row = document.createElement('tr');
         for (const value of [sample.elapsed_seconds?.toFixed(1), sample.current_limit,
           sample.rtss_readback_limit, sample.game_gpu_percent, sample.lossless_gpu_percent, sample.gpu_headroom_percent, sample.state]) {
           const cell = document.createElement('td');
           cell.textContent = value ?? '-';
+          row.appendChild(cell);
+        }
+        body.appendChild(row);
+      }
+    }
+
+    function renderRtssComparison(comparison) {
+      document.getElementById('rtssComparisonResults').hidden = !comparison;
+      const body = document.getElementById('rtssComparisonRows');
+      body.replaceChildren();
+      if (!comparison) return;
+      const measured = comparison.rows.find(item => item.cap != null);
+      const number = value => Number.isFinite(value) ? value.toFixed(2) : '—';
+      const fallback = comparison.fallback_control;
+      document.getElementById('rtssComparisonSummary').textContent =
+        `${comparison.status} · ${measured ? measured.cap + ' FPS cap · ' : ''}LS displayed frame times and estimated drops · Median software input-to-visible latency` +
+        (fallback ? ` · Fallback cap response — ${[fallback.status, fallback.gpu, fallback.reason].filter(Boolean).join(' · ')}` : '');
+      for (const item of comparison.rows) {
+        const row = document.createElement('tr');
+        row.title = [item.source_gpu, item.scaling_gpu].filter(Boolean).join(' → ');
+        for (const value of [item.route, item.api, item.method === 'async' ? 'Async' : 'Reflex',
+          number(item.source_fps), number(item.output_fps), number(item.p95_ms), number(item.p99_ms),
+          item.drops ?? '—', number(item.latency_ms), item.fallback, [item.status, item.reason].filter(Boolean).join(' · ')]) {
+          const cell = document.createElement('td');
+          cell.textContent = value;
           row.appendChild(cell);
         }
         body.appendChild(row);
@@ -2528,17 +2595,31 @@
       document.getElementById('downloadPresentMonBtn').disabled = presentMonReady;
       document.getElementById('startPerformanceBenchmarkBtn').disabled = !msg.ready || !!msg.running;
       document.getElementById('startDynamicLimiterBenchmarkBtn').disabled = !msg.ready || !!msg.running;
+      document.getElementById('startRtssComparisonBtn').disabled = !msg.ready || !!msg.running;
       const targetField = document.getElementById('benchmarkGpuTarget');
       if (!targetField.dataset.initialized && controlSettings?.rtssDefaultGpuTargetPercent != null) {
         targetField.value = controlSettings.rtssDefaultGpuTargetPercent;
         targetField.dataset.initialized = 'true';
       }
       const result = msg.result || null;
+      renderRtssComparison(result?.comparison);
       renderDynamicLimiterBenchmark(result);
       const resultPanel = document.getElementById('performanceBenchmarkResults');
-      resultPanel.hidden = !result;
-      if (result) {
+      resultPanel.hidden = !result || !!result.comparison;
+      if (result && !result.comparison) {
         const fps = result.averageFps == null ? Number.NaN : Number(result.averageFps);
+        const pacing = document.getElementById('benchmarkPacing');
+        const details = [];
+        const check = result.sourceCapCheck;
+        if (check) {
+          const method = result.rtssMethod === 'nvidia_reflex' ? 'NVIDIA Reflex' : result.rtssMethod;
+          const measured = check.measured_fps == null ? 'unavailable' : `${check.measured_fps.toFixed(2)} FPS`;
+          details.push(`Requested ${method || 'RTSS'} cap ${check.requested_cap} FPS · Source ${measured} (${check.status})`);
+        }
+        if (result.outputP99Ms != null) details.push(`LS displayed frame time p99 ${result.outputP99Ms.toFixed(2)} ms`);
+        if (result.outputDrops != null) details.push(`Estimated LS drops ${result.outputDrops}`);
+        pacing.hidden = !details.length;
+        pacing.textContent = details.join(' · ');
         const latency = result.averageLatencyMs == null ? Number.NaN : Number(result.averageLatencyMs);
         document.getElementById('benchmarkAverageFps').textContent = Number.isFinite(fps)
           ? `${fps.toFixed(1)} FPS${result.captureProcess ? ` · ${result.captureProcess}` : ''}`
@@ -2552,7 +2633,7 @@
         ? 'A benchmark capture is running.'
         : msg.lastExitCode === 0
           ? 'Test completed. Results are shown below and the full JSON report was retained.'
-          : msg.lastExitCode === 4 && msg.result?.dynamicLimiter?.status === 'inconclusive'
+          : msg.lastExitCode === 4 && (msg.result?.dynamicLimiter?.status === 'inconclusive' || result?.comparison?.status === 'inconclusive')
             ? 'Test inconclusive. See the measured results below.'
           : msg.lastExitCode != null
             ? `Test failed with exit code ${msg.lastExitCode}${msg.lastError ? `: ${msg.lastError}` : '.'}`
@@ -3475,7 +3556,7 @@
     function configureNeuralCapture() {
       document.querySelector('[data-native-key="CaptureApi"]').value = 'WGC';
       const generation = document.getElementById('nativeFrameGenerationType');
-      if (!['OFF', 'LSFG3'].includes(generation.value)) generation.value = 'LSFG3';
+      if (!['OFF', 'LSFG3', 'LSFG4'].includes(generation.value)) generation.value = 'LSFG3';
       const scaling = document.getElementById('nativeScalingType');
       if (generation.value === 'OFF' && !['Off', 'NIS'].includes(serializedScalingType(scaling.value))) {
         scaling.value = 'NIS';
@@ -3638,15 +3719,18 @@
           output.textContent += `\nCapture: ${status.capture.error || status.capture.hookError || status.capture.support}`;
         }
         const capture = status.capture || {};
+        const ls330 = capture.runtimeVersion === '3.3.0.0';
         if (capture.configured === false) output.textContent += '\nNo applied LS capture settings observed. Restart scaling from Companion with the intended profile.';
         else if (Number.isFinite(capture.dispatches) && Number.isFinite(capture.captures)) {
           output.textContent += `\nCapture: ${capture.captures} frames / ${capture.dispatches} compute dispatches`;
           if (!capture.dispatches) output.textContent += '\nNo LS compute work observed. Check that scaling is active in this Lossless Scaling instance.';
-          else if (!capture.captures) output.textContent += '\nLS is rendering, but no supported capture matched. Use WGC with LSFG 3, or FG Off with Scaling Off/NIS. Collect Debug diagnostics if this persists.';
+          else if (!capture.captures) output.textContent += `\nLS is rendering, but no supported capture matched. Use WGC with ${ls330 ? 'LSFG 4 or LSFG 3' : 'LSFG 3'}, or FG Off with Scaling Off/NIS. Collect Debug diagnostics if this persists.`;
         }
         if (capture.configured === true) {
-          const api = {0: 'DXGI', 1: 'WGC'}[capture.captureApi] || `API ${capture.captureApi}`;
-          const fg = {0: 'Off', 1: 'LSFG 3'}[capture.frameGeneration] || `mode ${capture.frameGeneration}`;
+          const apis = ls330 ? ['WGC', 'DXGI'] : ['DXGI', 'WGC'];
+          const modes = ls330 ? ['Off', 'LSFG 4', 'LSFG 3'] : ['Off', 'LSFG 3'];
+          const api = apis[capture.captureApi] || `API ${capture.captureApi}`;
+          const fg = modes[capture.frameGeneration] || `mode ${capture.frameGeneration}`;
           const scaler = {0: 'Off', 3: 'NIS'}[capture.scaler] || `type ${capture.scaler}`;
           output.textContent += `\nApplied capture: ${api}; FG ${fg}; Scaling ${scaler}; LS ${capture.runtimeVersion || 'unknown'}`;
         }
@@ -3772,13 +3856,13 @@
       const lsfg2Mode = document.querySelector('#nativeLsfg2MultiplierRow [data-native-key]');
       const target = document.querySelector('#nativeLsfgTargetRow [data-native-key]');
       const typeValue = String(type && type.value || '').toUpperCase();
-      const usesLsfg3 = typeValue.startsWith('LSFG3');
+      const supportsAdaptive = typeValue.startsWith('LSFG3') || typeValue.startsWith('LSFG4');
       const usesLsfg2Multiplier = typeValue.startsWith('LSFG2');
       const modeAvailable = mode && mode.dataset.nativeAvailable === 'true';
-      const adaptive = usesLsfg3 && modeAvailable
+      const adaptive = supportsAdaptive && modeAvailable
         && ['ADAPTIVE', 'DYNAMIC'].includes(mode.value.toUpperCase());
-      document.getElementById('nativeLsfgModeRow').hidden = !usesLsfg3 || !modeAvailable;
-      document.getElementById('nativeLsfgMultiplierRow').hidden = !usesLsfg3
+      document.getElementById('nativeLsfgModeRow').hidden = !supportsAdaptive || !modeAvailable;
+      document.getElementById('nativeLsfgMultiplierRow').hidden = !supportsAdaptive
         || multiplier.dataset.nativeAvailable !== 'true'
         || adaptive;
       document.getElementById('nativeLsfg2MultiplierRow').hidden = !usesLsfg2Multiplier
@@ -4869,6 +4953,14 @@
     document.getElementById('reshadeShaderSearch').oninput = renderReshadeShaderCatalog;
     document.getElementById('reshadeSelectedOnly').onchange = renderReshadeShaderCatalog;
     document.getElementById('rtssFramerateLimit').oninput = updateRtssTargetHelper;
+    document.getElementById('applyRtssSuggestion').onclick = event => {
+      const input = document.getElementById('rtssFramerateLimit');
+      input.value = event.currentTarget.dataset.limit;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    document.addEventListener('input', event => {
+      if (event.target.matches('[data-native-key]')) updateRtssTargetHelper();
+    });
     document.getElementById('rtssLimitMode').onchange = renderRtssModeSettings;
     document.getElementById('rtssDefaultLimitMode').onchange = () => {
       renderRtssModeSettings();
@@ -5189,13 +5281,13 @@
       sessionStorage.removeItem('clean-install-result');
     }
     document.getElementById('revertAllChangesBtn').onclick = () => {
-      const warning = 'Revert All Lossless Scaling Settings and Remove Addon Files (Uninstall Companion)?\n\nThis restores the original Lossless Scaling Settings.xml, removes or restores all helper-managed RTSS profiles, and removes deployed add-on files from the Lossless Scaling directory. Downloaded assets and ordinary helper profiles are kept, but their add-on and RTSS selections are cleared. This cannot be undone from LS Companion.';
-      confirmDialog(warning, { title: 'Revert All Changes', okLabel: 'Revert', danger: true }).then(accepted => {
+      const warning = 'Uninstall LS Companion?\n\nThis stops private Lossless Scaling, restores managed RTSS and NVIDIA settings, removes the startup task, and uninstalls Companion. All profiles, backups, downloaded packages, private installations and other files in %LOCALAPPDATA%\\LSCompanion will be deleted. Your original Lossless Scaling installation and external asset folders are kept. This cannot be undone.';
+      confirmDialog(warning, { title: 'Uninstall LS Companion', okLabel: 'Uninstall', danger: true }).then(accepted => {
         if (!accepted) return;
         const button = document.getElementById('revertAllChangesBtn');
         button.disabled = true;
-        document.getElementById('controlSettingsStatus').textContent = 'Stopping Lossless Scaling and reverting helper-managed changes...';
-        ws.send(JSON.stringify({ type: 'REVERT_ALL_CHANGES', confirmRevertAll: true }));
+        document.getElementById('controlSettingsStatus').textContent = 'Restoring integrations and starting the uninstaller...';
+        ws.send(JSON.stringify({ type: 'UNINSTALL_COMPANION', confirmUninstall: true }));
       });
     };
     document.getElementById('refreshGraphicsBtn').onclick = () => {
@@ -5220,6 +5312,13 @@
     }
     document.getElementById('downloadPresentMonBtn').onclick = function () {
       downloadBenchmarkTool('presentmon', this);
+    };
+    document.getElementById('startRtssComparisonBtn').onclick = async function () {
+      const accepted = await confirmDialog(
+        "Run up to eight scaled trials and a non-NVIDIA fallback check at the Default profile's static FPS cap? This restarts Lossless Scaling between trials and temporarily changes GPU, capture and RTSS settings. Each trial includes a cap check and a 30-second capture.",
+        {title: 'Compare Async and Reflex'});
+      if (!accepted || !ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({type: 'START_PERFORMANCE_BENCHMARK', rtssComparison: true}));
     };
     document.getElementById('startDynamicLimiterBenchmarkBtn').onclick = function () {
       const field = document.getElementById('benchmarkGpuTarget');
@@ -5321,8 +5420,6 @@
       const existingNeuralPackage = existingNeural.package || {};
       const existingLosslessProxy = editingOriginalProfile && editingOriginalProfile.graphics && editingOriginalProfile.graphics.lossless_proxy || {};
       const existingSpecialK = editingOriginalProfile && editingOriginalProfile.graphics && editingOriginalProfile.graphics.special_k || {};
-      const installedReshadePackages = graphicsPackages.filter(item => item.provider === 'reshade');
-      const installedReshadePackage = installedReshadePackages[installedReshadePackages.length - 1];
       const managedReshadeProfile = document.getElementById('reshadeManagedProfile').value;
       const legacyReshadePresetPath = managedReshadeProfile
         ? ''
@@ -5400,8 +5497,7 @@
             reshade: {
               ...(editingOriginalProfile && editingOriginalProfile.graphics && editingOriginalProfile.graphics.reshade || {}),
               enabled: reshadeEnabled,
-              version: (editingOriginalProfile && editingOriginalProfile.graphics && editingOriginalProfile.graphics.reshade && editingOriginalProfile.graphics.reshade.version)
-                || (installedReshadePackage && installedReshadePackage.version) || null
+              version: null
             },
             special_k: {
               enabled: document.getElementById('specialKEnabled').checked,

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -82,6 +83,85 @@ class ManagedRuntimeTests(unittest.TestCase):
             self.assertEqual((self.source / path).read_bytes(), data)
         (executable.parent / "Lossless.dll").write_bytes(b"clone only")
         self.assertEqual((self.source / "Lossless.dll").read_bytes(), original[Path("Lossless.dll")])
+
+    def test_companion_update_reuses_legacy_clone_and_deployment(self):
+        from companion.services.deployment_manager import DeploymentManager
+        exe = self.prepare()
+        record = self.runtime.validate(exe)
+        # Reproduce the original directory and marker, including both isolation DLLs.
+        files = [self.source / name for name in ("LosslessScaling.exe", "LosslessScaling.dll",
+                                                 "Lossless.dll", "LosslessScaling.runtimeconfig.json")]
+        files.extend(self.bootstrap / name for name in BOOTSTRAP_FILES)
+        legacy = hashlib.sha256("".join(AssetStore.sha256(path) for path in files).encode()).hexdigest()[:24]
+        folder = exe.parent.parent.rename(exe.parent.parent.with_name(legacy))
+        exe = folder / "app/LosslessScaling.exe"
+        record["fingerprint"] = legacy
+        record["deploymentGeneration"] = "a" * 32
+        AssetStore._atomic_json(exe.parent / MARKER, record)
+        private = exe.parent / ".companion/bootstrap"
+        config = exe.parent / "LosslessScaling.runtimeconfig.json"
+        options = json.loads(config.read_text())
+        options["runtimeOptions"]["configProperties"]["STARTUP_HOOKS"] = str(private / BOOTSTRAP_FILES[0])
+        AssetStore._atomic_json(config, options)
+        manager = DeploymentManager(self.store)
+        addon = self.root / "test.dll"
+        addon.write_bytes(b"custom add-on")
+        manager.apply(profile_id="game", lossless_scaling_exe=str(exe),
+                      files=[dict(relative_path="Lossless.dll", source_path=str(addon))])
+        original_manifest = manager.manifest_path.read_bytes()
+        self.runtime.settings.write_text("<Settings><GameProfiles /></Settings>")
+        for name in BOOTSTRAP_FILES:
+            (self.bootstrap / name).write_bytes(b"updated " + name.encode())
+        with patch("companion.services.adapter_report.configured_process", return_value=None):
+            self.assertEqual(self.prepare(), exe)
+        self.assertEqual(self.prepare(), exe)
+        self.assertEqual(list(folder.parent.iterdir()), [folder])
+        self.assertEqual(self.runtime.validate(exe)["deploymentGeneration"], "a" * 32)
+        self.assertEqual(manager.manifest_path.read_bytes(), original_manifest)
+        self.assertEqual((exe.parent / "Lossless.dll").read_bytes(), addon.read_bytes())
+        self.assertEqual(self.runtime.settings.read_text(), "<Settings><GameProfiles /></Settings>")
+        for name in BOOTSTRAP_FILES:
+            self.assertEqual((private / name).read_bytes(), (self.bootstrap / name).read_bytes())
+
+    def test_running_clone_defers_helper_update_until_next_launch(self):
+        exe = self.prepare()
+        target = exe.parent / ".companion/bootstrap" / BOOTSTRAP_FILES[0]
+        old = target.read_bytes()
+        (self.bootstrap / target.name).write_bytes(b"new hook")
+        with patch("companion.services.adapter_report.configured_process", return_value=(42, 1.0)):
+            self.assertEqual(self.prepare(), exe)
+        self.assertEqual(target.read_bytes(), old)
+        self.runtime.refresh_bootstrap(exe)
+        self.assertEqual(target.read_bytes(), b"new hook")
+        self.runtime.validate(exe)
+
+    def test_helper_update_rolls_back_on_marker_commit_failure(self):
+        exe = self.prepare()
+        marker = exe.parent / MARKER
+        previous = marker.read_bytes()
+        for name in BOOTSTRAP_FILES:
+            (self.bootstrap / name).write_bytes(b"changed")
+        replace = os.replace
+
+        def fail_commit(src, dst):
+            if Path(dst) == marker:
+                raise PermissionError("locked receipt")
+            replace(src, dst)
+
+        with patch("companion.services.adapter_report.configured_process", return_value=None), \
+                patch("os.replace", side_effect=fail_commit), self.assertRaises(PermissionError):
+            self.prepare()
+        self.assertEqual(marker.read_bytes(), previous)
+        self.runtime.validate(exe)
+        self.assertEqual(len(list(exe.parent.parent.parent.iterdir())), 1)
+
+    def test_interrupted_helper_update_recovers_before_validation(self):
+        exe = self.prepare()
+        target = exe.parent / ".companion/bootstrap" / BOOTSTRAP_FILES[1]
+        target.rename(target.with_name(target.name + ".previous"))
+        target.write_bytes(b"partial upgrade")
+        self.assertEqual(self.prepare(), exe)
+        self.assertEqual(target.read_bytes(), target.name.encode())
 
     def test_private_settings_survive_new_generation(self):
         first = self.prepare()

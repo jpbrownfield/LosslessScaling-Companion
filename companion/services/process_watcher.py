@@ -617,6 +617,7 @@ class ProcessWatcher:
         logger.info("LS startup requested: clone=%s; force=%s; managed=%s", executable, force, runtime is not None)
         try:
             if runtime is not None:
+                runtime.refresh_bootstrap(executable)
                 runtime.validate(executable)
         except Exception:
             logger.exception("LS initialization failed at %s", stage)

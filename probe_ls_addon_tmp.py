@@ -63,7 +63,7 @@ print = log  # tee all output to the probe log for headless elevated runs
 
 LS = Path(r"J:\Steam\steamapps\common\Lossless Scaling")
 PROXY_DLL = next(
-    (Path.home() / "AppData/Local/LosslessScalingHelper/assets/packages"
+    (Path.home() / "AppData/Local/LSCompanion/assets/packages"
      / "lossless-proxy").rglob("Lossless.dll"))
 BUILT = Path("build/native/LSC-AdapterReport")
 PROFILE_ID = "adapter-report-probe"
@@ -238,7 +238,7 @@ def main() -> int:
         print("LAUNCH FAILED", flush=True)
         restore(deployment, watcher, original_hash)
         return 2
-    report_dir = (Path.home() / "AppData/Local/LosslessScalingHelper/diagnostics")
+    report_dir = (Path.home() / "AppData/Local/LSCompanion/diagnostics")
 
     def read_report(path):
         try:

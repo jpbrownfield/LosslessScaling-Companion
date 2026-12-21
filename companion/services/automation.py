@@ -162,9 +162,32 @@ class AutomationController:
     def trim_profile_backups(self) -> dict:
         from .storage_cleanup import StorageCleanup
         with self._lock, self.profile_manager._lock, self.reshade_profiles._capture_lock:
-            if self._storage_busy():
-                raise RuntimeError("Wait until scaling and maintenance are idle before trimming profile backups.")
-            return StorageCleanup(self.profile_manager, self.asset_store).trim_profile_backups()
+            if (self.state.update_in_progress or self.state.benchmark_mode_active
+                    or self.state.gpu_mapping_in_progress or self._verifying_route or self._targeted_gpu_test_active):
+                raise RuntimeError("Finish updates, calibration and benchmarks before trimming.")
+            cleanup = StorageCleanup(self.profile_manager, self.asset_store)
+            result = cleanup.trim_profile_backups()
+            if not cleanup.locked or not getattr(self.profile_manager, "managed_runtime", None):
+                return result
+            # Only the private LS process may be stopped. Retry in place before
+            # asking the server to release Companion's own handles by restarting.
+            watcher = self.process_watcher
+            if not watcher or not watcher.check_is_lossless_scaling_running():
+                return result
+            if not watcher.stop_lossless_scaling():
+                return result
+            self._reset_scaling_to_idle()
+            try:
+                retry = StorageCleanup(self.profile_manager, self.asset_store).trim_profile_backups()
+                retry["removed"] += result["removed"]
+                return retry
+            finally:
+                if not watcher.launch_lossless_scaling(force=True):
+                    logger.warning("Could not restart private Lossless Scaling after trimming")
+
+    def request_storage_cleanup(self) -> None:
+        """Retire superseded packages at the next idle opportunity."""
+        self._next_storage_cleanup = 0.0
 
     def maintain_storage(self) -> None:
         """Trim owned history once per day, only between runtime operations."""
@@ -4038,6 +4061,19 @@ class AutomationController:
 
         configured_exe = self.profile_manager.config.lossless_scaling_exe_path
         if configured_exe and not defer_live_files:
+            from .managed_runtime import ManagedRuntime
+            runtime = getattr(self.profile_manager, "managed_runtime", None)
+            original_exe = configured_exe
+            if isinstance(runtime, ManagedRuntime):
+                configured_exe = str(runtime.for_deployment(
+                    Path(original_exe), self.asset_store, deployment_files,
+                    self.profile_manager.config.lossless_source_exe_path))
+            # A locked DLL must leave the previous profile's shared XML intact.
+            manifest = self.deployment_manager.apply(
+                profile_id=profile.id if profile else None,
+                lossless_scaling_exe=configured_exe,
+                files=deployment_files,
+            )
             self._apply_native_profile(profile)
             if gpu_route is not None:
                 route_change = self.lossless_settings.gpu_route_changes_required(
@@ -4083,11 +4119,6 @@ class AutomationController:
                         setting="smooth_motion",
                         enabled=smooth_motion,
                     )
-            manifest = self.deployment_manager.apply(
-                profile_id=profile.id if profile else None,
-                lossless_scaling_exe=configured_exe,
-                files=deployment_files,
-            )
             if profile:
                 self.addon_configs.mark_applied(profile)
                 if notify_overlay and getattr(profile, "addon_config", None):
@@ -4101,6 +4132,18 @@ class AutomationController:
                         self._runtime_providers(profile),
                         active=False,
                     )
+
+            if configured_exe != original_exe:
+                # Publish the new path only once its files and rollback receipt are complete.
+                runtime.bind(self.profile_manager, Path(configured_exe), self.asset_store)
+                try:
+                    self.profile_manager.save_config()
+                except Exception:
+                    runtime.bind(self.profile_manager, Path(original_exe), self.asset_store)
+                    raise
+                if self.runtime_reset_callback:
+                    self.runtime_reset_callback()
+                logger.info("Selected cached LS installation: %s", configured_exe)
 
         self.state.current_active_profile = profile
         if not profile:

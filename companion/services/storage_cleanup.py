@@ -37,6 +37,11 @@ class StorageCleanup:
         self.removed = []
         self.skipped = 0
         self.reasons = Counter()
+        self.locked = False
+
+    def _locked(self, path):
+        self.locked = True
+        self._kept(path, "Locked or inaccessible files")
 
     def _kept(self, path, reason, *, skipped=True):
         self.skipped += int(skipped)
@@ -107,7 +112,7 @@ class StorageCleanup:
             self.removed.append(str(path))
             return True
         except OSError:
-            self._kept(path, "Locked or inaccessible files")
+            self._locked(path)
             return False
 
     @staticmethod
@@ -201,21 +206,24 @@ class StorageCleanup:
         except (OSError, UnicodeError):
             return  # Without a receipt, an unmatched journal still protects its snapshots.
 
-    def _recoveries(self, records):
+    def _recoveries(self, records, *, manual=False):
         pending = list(self.store.backups.rglob("pending-recovery.json"))
         journals = list(self.store.staging.glob("deployment-rollback-*/recovery.json"))
-        if pending or not journals:
+        if not journals:
             return pending + journals, []
 
         # Older releases could leave a journal after the manifest was committed.
         # A later profile activation replaces the manifest, so also check the
         # durable receipts for the exact transaction and installation.
+        outstanding = {self._json(path).get("transaction_id") for path in pending}
         staged = {}
         for path in journals:
             data = self._json(path)
             transaction = path.parent.name.removeprefix("deployment-rollback-")
             root = data.get("installation_root")
-            if (HEX32.fullmatch(transaction) and data.get("transaction_id") == transaction
+            if transaction in outstanding:
+                pending.append(path)
+            elif (HEX32.fullmatch(transaction) and data.get("transaction_id") == transaction
                     and isinstance(root, str) and root):
                 staged[(transaction, root)] = path
             else:
@@ -225,6 +233,20 @@ class StorageCleanup:
             key = (manifest.get("transaction_id"), manifest.get("installation_root"))
             if key in staged:
                 finished.append(staged.pop(key).parent)
+
+        if manual and staged:
+            # Logs rotate. A later completed deployment to the same private
+            # installation supersedes an orphan rollback even without its log.
+            # Explicit pending-recovery records were excluded from staged above.
+            installs = self.config_root / "runtime/lossless-scaling/installations"
+            for manifest_path, manifest in records:
+                app = Path(manifest.get("installation_root") or "")
+                if (app.name != "app" or app.parent.parent != installs or not HEX24.fullmatch(app.parent.name)
+                        or not HEX32.fullmatch(str(manifest.get("transaction_id")))):
+                    continue
+                for key, journal in list(staged.items()):
+                    if Path(key[1]) == app and manifest_path.stat().st_mtime_ns > journal.stat().st_mtime_ns:
+                        finished.append(staged.pop(key).parent)
 
         if staged:
             for key in self._finished_deployment_receipts():
@@ -302,7 +324,7 @@ class StorageCleanup:
             raise ValueError("Unrecognized runtime generation")
         return record
 
-    def _retire_runtimes(self, records):
+    def _retire_runtimes(self, records, *, manual=False):
         runtime = getattr(self.manager, "managed_runtime", None)
         if runtime is None or runtime.root != self.config_root / "runtime/lossless-scaling":
             installs = self.config_root / "runtime/lossless-scaling/installations"
@@ -322,6 +344,10 @@ class StorageCleanup:
         for directory in self._children(runtime.root / "installations"):
             if not directory.is_dir():
                 continue
+            # Under the automation lock no prepare operation can be in progress.
+            if manual and re.fullmatch(r"\.preparing-[a-f0-9]{32}", directory.name):
+                self._remove(directory)
+                continue
             if not (HEX24.fullmatch(directory.name)
                     or (directory.name.startswith(".replaced-") and HEX32.fullmatch(directory.name[10:]))):
                 self._kept(directory, "Unrecognized or incomplete installation")
@@ -336,7 +362,23 @@ class StorageCleanup:
                     self._kept(directory, "Installation ownership could not be verified")
                     unidentified.add(directory)
                 continue
-        retained = {current_directory, *running, *self._newest(candidates)[:PREVIOUS_RUNTIME_LIMIT]}
+        # The most recent successful deployment for each saved profile is a
+        # reference to a warm installation. Profiles may share one directory.
+        retained = {current_directory, *running}
+        current_build = metadata.get(current_directory, {}).get("fingerprint")
+        for profile_id in self.profile_ids:
+            path = self.store.profiles / profile_id / "manifest.json"
+            if not path.is_file():
+                continue
+            manifest = self._json(path)
+            app = Path(manifest.get("installation_root") or "")
+            info = metadata.get(app.parent, {})
+            if (app.name == "app" and info.get("binarySet") and info.get("fingerprint") == current_build
+                    and not app.parent.name.startswith(".replaced-")):
+                retained.add(app.parent)
+        history = [path for path in candidates if path.name.startswith(".replaced-")
+                   or metadata[path]["fingerprint"] != current_build or not metadata[path].get("binarySet")]
+        retained.update(self._newest(history)[:PREVIOUS_RUNTIME_LIMIT])
         if any(directory not in metadata for directory in retained):
             return records
         for directory in running - {current_directory}:
@@ -477,7 +519,7 @@ class StorageCleanup:
                     source_paths.add(path)
         for profile in config.profiles:
             graphics = profile.graphics
-            pins.update({("reshade", graphics.reshade.version), ("special-k", graphics.special_k.version),
+            pins.update({("special-k", graphics.special_k.version),
                          ("lossless-proxy", graphics.lossless_proxy.version),
                          ("dlss5-feeder", graphics.neural_render.package.version)})
 
@@ -523,7 +565,9 @@ class StorageCleanup:
                 verification = source.get("verification") if isinstance(source, dict) else None
                 trusted = isinstance(verification, dict) and verification.get("publisher_digest_verified") is True
                 versions.setdefault(version, []).append((directory, entries, trusted))
-            if sum(map(len, versions.values())) <= CURRENT_AND_PREVIOUS:
+            shared = provider.name in {"reshade", "ls-addon-manager"}
+            limit = 1 if shared else CURRENT_AND_PREVIOUS
+            if sum(map(len, versions.values())) <= limit:
                 continue
             intact = {}
             for version, builds in versions.items():
@@ -533,10 +577,20 @@ class StorageCleanup:
                         intact.setdefault(version, []).append((directory, entries, trusted))
                     else:
                         self._kept(directory, "Package content hash changed")
-            newest = sorted(intact, key=lambda v: (addon_version_key(v), v), reverse=True)[:CURRENT_AND_PREVIOUS]
+            def version_key(version):
+                key = addon_version_key(version)
+                if key[0]:
+                    return key, version
+                # Some providers use integer build numbers or dated releases.
+                return (0, tuple((1, int(part)) if part.isdigit() else (0, part.casefold())
+                                 for part in re.split(r"(\d+)", version))), version
+
+            newest = sorted(intact, key=version_key, reverse=True)[:limit]
+            if provider.name == "ls-addon-manager" and config.addon_manager.version in intact:
+                newest = [config.addon_manager.version]
             for version, builds in intact.items():
                 pinned = (provider.name, version) in pins
-                keep_builds = CURRENT_AND_PREVIOUS if len(intact) == 1 else 1
+                keep_builds = limit if len(intact) == 1 else 1
                 if version not in newest and not pinned:
                     keep_builds = 0
                 # A release may contain distinct tool architectures or deployment recipes.
@@ -551,9 +605,9 @@ class StorageCleanup:
                             self._kept(directory, "Older version selected by configuration", skipped=False)
                         continue
                     if ((provider.name, version, directory.name) in bundled
-                            or directory.relative_to(self.store.packages).as_posix() in self._package_sources
+                            or (not shared and directory.relative_to(self.store.packages).as_posix() in self._package_sources)
                             or any(p.is_relative_to(directory) for p in source_paths)
-                            or any(f["sha256"] in self._legacy_hashes for f in entries)):
+                            or (not shared and any(f["sha256"] in self._legacy_hashes for f in entries))):
                         self._kept(directory, "Package required by a profile, deployment or bundled component", skipped=False)
                         continue
                     self._retire_cache(directory, self.store.staging)
@@ -614,7 +668,7 @@ class StorageCleanup:
             self._check(directory)
             directory.rename(pending / "payload")
         except OSError:
-            self._kept(directory, "Locked or inaccessible files")
+            self._locked(directory)
         self._finish_cache_removal(pending)
 
     def _finish_cache_removal(self, pending):
@@ -629,9 +683,11 @@ class StorageCleanup:
 
     def trim_profile_backups(self):
         if self.manager.repair_session or (self.config_root / JOURNAL).exists():
-            raise RuntimeError("Finish settings recovery before trimming profile backups.")
+            raise RuntimeError("Finish the settings reset or repair before trimming.")
         self.run(manual=True)
         result = {"removed": len(self.removed), "skipped": self.skipped}
+        if self.locked:
+            result["retryLocked"] = True
         if self.reasons:
             result["retentionReasons"] = dict(self.reasons)
         return result
@@ -647,17 +703,37 @@ class StorageCleanup:
                      self.config_root / "reshade-profiles", self.config_root / "runtime/lossless-scaling/installations"):
             self._check(path)
         records = self._manifests()
-        recoveries, finished = self._recoveries(records)
+        recoveries, finished = self._recoveries(records, manual=manual)
         protected, deployed_profiles = self._references(records, recoveries)
-        for journal in recoveries:
-            self._kept(journal, "Deployment recovery pending; installation and package cleanup deferred")
-        if not recoveries:
+        if recoveries and not manual:
+            for journal in recoveries:
+                self._kept(journal, "Deployment recovery pending")
+        if manual or not recoveries:
             for directory in finished:
                 self._retire_cache(directory, self.store.staging)
             for directory in self.store.staging.glob("deployment-finished-*"):
                 if HEX32.fullmatch(directory.name.removeprefix("deployment-finished-")) and directory.is_dir():
                     self._remove(directory)
-            records = self._retire_runtimes(records)
+            records = self._retire_runtimes(records, manual=manual)
+            if manual:
+                # A recovery protects its own snapshots. Once its entire private
+                # clone is retired there is no destination left to restore.
+                installs = self.config_root / "runtime/lossless-scaling/installations"
+                remaining = []
+                for journal in recoveries:
+                    if not journal.exists():
+                        continue  # Its generation's backup was retired above.
+                    data = self._json(journal)
+                    app = Path(data.get("installation_root") or "")
+                    transaction = data.get("transaction_id")
+                    if (app.name == "app" and app.parent.parent == installs
+                            and HEX24.fullmatch(app.parent.name) and not app.parent.exists()
+                            and isinstance(transaction, str) and HEX32.fullmatch(transaction)
+                            and journal.parent == self.store.staging / ("deployment-rollback-" + transaction)):
+                        self._retire_cache(journal.parent, self.store.staging)
+                    else:
+                        remaining.append(journal)
+                recoveries = remaining
             protected, deployed_profiles = self._references(records, recoveries)
             for staging in (self.store.staging, self.config_root / "updates"):
                 for pending in staging.glob("trim-pending-*"):

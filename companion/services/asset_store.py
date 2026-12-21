@@ -60,7 +60,7 @@ class AssetStore:
             return Path(os.path.expandvars(configured))
         local_root = os.environ.get("LOCALAPPDATA")
         if local_root:
-            return Path(local_root) / "LosslessScalingHelper"
+            return Path(local_root) / "LSCompanion"
         return (
             Path(os.environ.get("PROGRAMDATA", "."))
             / "LosslessScalingHelper"

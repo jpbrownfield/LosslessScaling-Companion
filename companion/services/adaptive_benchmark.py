@@ -63,11 +63,26 @@ def capture_metrics(paths, pid, chain=None, warmup=2.):
     return summary
 
 
-def _sufficient_source_timing(summary, seconds):
+def _sufficient_source_timing(summary, seconds, warmup=2.):
     return (summary["timed_intervals"] >= max(30, .8 * summary["rows"])
-            and summary["covered_seconds"] >= math.ceil(seconds - 2)
-            and summary["frame_time_seconds"] >= .8 * (seconds - 2)
+            and summary["covered_seconds"] >= math.ceil(seconds - warmup)
+            and summary["frame_time_seconds"] >= .8 * (seconds - warmup)
             and summary["span_seconds"] >= seconds - 1)
+
+
+def source_cap_check(summary, cap, seconds, warmup=2.):
+    fps = summary["source_fps"]
+    enough = fps is not None and _sufficient_source_timing(summary, seconds, warmup)
+    tolerance = max(1., cap * .03)
+    status = "inconclusive"
+    if enough:
+        status = "within tolerance"
+        if fps < cap - tolerance:
+            status = "below cap"
+        elif fps > cap + tolerance:
+            status = "above cap"
+    return {"requested_cap": cap, "measured_fps": fps, "status": status,
+            "sufficient_evidence": enough, "runtime_enforced": status == "within tolerance"}
 
 
 def measure_source_cap(*, rtss, profile, presentmon, directory, process_names, source_pid,
@@ -81,12 +96,9 @@ def measure_source_cap(*, rtss, profile, presentmon, directory, process_names, s
         summary = capture_metrics(capture.csv_files(), source_pid)
     finally:
         capture.stop()
-    fps = summary["source_fps"]
-    enough = _sufficient_source_timing(summary, seconds)
-    return {"requested_cap": cap, "measured_fps": fps, "rows": summary["rows"],
-            "span_seconds": summary["span_seconds"], "sufficient_evidence": enough,
+    return {**source_cap_check(summary, cap, seconds), "rows": summary["rows"],
+            "span_seconds": summary["span_seconds"],
             "timed_intervals": summary["timed_intervals"], "covered_seconds": summary["covered_seconds"],
-            "runtime_enforced": bool(enough and abs(fps - cap) <= max(1., cap * .03)),
             "raw_rows": summary["raw_rows"], "observed_process_rows": summary["observed_process_rows"],
             "source_pid": source_pid, "update_profiles_called": rtss.last_update_notified}
 

@@ -112,7 +112,7 @@ def report_directory(config_dir: Optional[object] = None) -> Path:
     if config_dir is not None:
         return Path(str(config_dir)) / "diagnostics"
     local = os.environ.get("LOCALAPPDATA", "")
-    return Path(local) / "LosslessScalingHelper" / "diagnostics"
+    return Path(local) / "LSCompanion" / "diagnostics"
 
 
 def find_reports(directory: Path) -> List[Path]:

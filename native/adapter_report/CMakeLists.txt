@@ -71,7 +71,7 @@ set_target_properties(LSC_AdapterProbe PROPERTIES
 
 include(CTest)
 if(BUILD_TESTING)
-  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-localappdata/LosslessScalingHelper")
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-localappdata/LSCompanion")
   foreach(scenario cancel in-flight reinitialize refresh refresh-locked)
     add_test(NAME "adapter_report_${scenario}"
       COMMAND LSC_AdapterReportLifetimeHost "${scenario}")

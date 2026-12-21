@@ -39,12 +39,15 @@ class GraphicsResolver:
                     for file in item.get("files", [])
                 )
             ]
-        if config.version:
+        # ReShade is installed once for the application. Older saved profile
+        # pins must never select a second copy on a profile switch.
+        if config.version and provider != "reshade":
             candidates = [item for item in candidates if item.get("version") == config.version]
         if not candidates:
             requested = config.version or "an installed version"
             raise GraphicsResolutionError(f"{provider} requires {requested}; stage it before applying")
-        return max(candidates, key=lambda item: addon_version_key(item.get("version")))
+        return max(candidates, key=lambda item: (addon_version_key(item.get("version")),
+                                                str(item.get("archive_sha256", ""))))
 
     @staticmethod
     def _require_x64(path: Path, label: str) -> Path:

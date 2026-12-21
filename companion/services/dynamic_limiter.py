@@ -32,20 +32,34 @@ class _Session:
     gpu_adapters: list[str] = field(default_factory=list)
     windows_seen: int = 0
     recovery_windows: int = 0
+    stable_windows: int = 0
+    surplus_windows: int = 0
+    last_sample_at: Optional[float] = None
     loading: bool = False
     paused_no_response: bool = False
     response_anchor: Optional[float] = None
     adjustments_since_anchor: int = 0
     valid_windows: int = 0
     observed_high_water: float = 0.0
+    representative_gameplay: bool = False
     observed_baseline: float = 0.0
+
+    def interrupt_learning(self) -> None:
+        self.samples.clear()
+        self.stable_windows = 0
+        self.surplus_windows = 0
+        self.response_anchor = None
+        self.adjustments_since_anchor = 0
+        self.recovery_windows = 0
 
 
 class DynamicLimiterController:
     WINDOW_SAMPLES = 5
     CALIBRATION_POLICY_VERSION = 1
     MANUAL_SECONDS = 5 * 60
-    TARGET_DEADBAND = 0.0
+    TARGET_DEADBAND = 2.0
+    RECOVERY_MARGIN = 5.0
+    STABLE_WINDOWS = 6
     GAMEPLAY_MINIMUM_PERCENT = 20.0
     GAMEPLAY_RATIO = 0.75
     LOADING_RELATIVE_RATIO = 0.60
@@ -166,6 +180,12 @@ class DynamicLimiterController:
 
     def poll(self) -> dict:
         with self._lock:
+            if self._session:
+                last = self._session.last_sample_at
+                if last is None or self.time_fn() - last > 2.5:
+                    self._session.interrupt_learning()
+                # Only a successful sample below keeps a window continuous.
+                self._session.last_sample_at = None
             if self.state.update_in_progress or self.state.benchmark_mode_active:
                 return self._set_status("inactive", "Maintenance or dedicated benchmark in progress")
             self._finish_ended_session()
@@ -216,6 +236,7 @@ class DynamicLimiterController:
                     profile=profile,
                 )
             game_sample = utilization["game_gpu_percent"]
+            session.last_sample_at = self.time_fn()
             ls_sample = utilization["lossless_gpu_percent"]
             session.gpu_headroom_percent = utilization["gpu_headroom_percent"]
             session.gpu_adapters = utilization["gpu_adapters"]
@@ -254,6 +275,7 @@ class DynamicLimiterController:
         manual_remaining: int,
     ) -> dict:
         session.windows_seen += 1
+        session.representative_gameplay = False
         session.valid_windows += 1
         target = profile.rtss.gpu_target_percent or self.profile_manager.config.rtss_default_gpu_target_percent
         headroom = session.gpu_headroom_percent
@@ -280,37 +302,60 @@ class DynamicLimiterController:
             else:
                 session.recovery_windows = 0
         if session.loading:
+            session.stable_windows = session.surplus_windows = 0
             return self._status_with_samples(
                 "loading",
                 "Menu or loading activity detected; frame limit frozen",
                 profile, session, game_gpu, lossless_gpu, manual_remaining,
             )
 
-        qualified = is_manual or (
-            session.windows_seen >= 3
-            and (headroom >= target or (
-                high_water >= self.GAMEPLAY_MINIMUM_PERCENT
-                and game_gpu >= high_water * self.GAMEPLAY_RATIO
-            ))
+        gameplay = is_manual or (
+            high_water >= self.GAMEPLAY_MINIMUM_PERCENT
+            and game_gpu >= high_water * self.GAMEPLAY_RATIO
         )
-        if not qualified:
+        # Keep a positive reserve even for targets smaller than the deadband.
+        floor = max(1.0, target - self.TARGET_DEADBAND)
+        if not is_manual and (session.windows_seen < 3 or (not gameplay and headroom < floor)):
+            session.interrupt_learning()
             return self._status_with_samples(
                 "waiting_for_gameplay",
                 "Waiting for representative gameplay GPU activity",
                 profile, session, game_gpu, lossless_gpu, manual_remaining,
             )
 
-        session.observed_baseline = max(session.observed_baseline, game_gpu)
-        if is_manual:
-            self._copy_metrics_to_profile(profile, session, replace=True)
-        if headroom >= target - self.TARGET_DEADBAND:
-            self._persist_calibration(profile, session)
+        if gameplay:
+            session.representative_gameplay = True
+            session.observed_baseline = max(session.observed_baseline, game_gpu)
+        if headroom >= floor:
+            session.response_anchor = None
+            session.adjustments_since_anchor = 0
+            session.paused_no_response = False
+            surplus = (gameplay and headroom > target + self.RECOVERY_MARGIN
+                       and session.current_limit < profile.rtss.maximum_framerate_limit)
+            session.surplus_windows = session.surplus_windows + 1 if surplus else 0
+            if session.surplus_windows >= self.STABLE_WINDOWS:
+                self._apply_limit(profile, session, session.current_limit + 1)
+                session.interrupt_learning()
+                return self._status_with_samples(
+                    "manual_calibration" if is_manual else "recovering",
+                    "Sustained spare GPU capacity; raised the game limit by 1 FPS",
+                    profile, session, game_gpu, lossless_gpu, manual_remaining, target=target,
+                )
+            session.stable_windows = session.stable_windows + 1 if gameplay and not surplus else 0
+            if (
+                not is_manual
+                and session.stable_windows >= self.STABLE_WINDOWS
+                and profile.rtss.learned_framerate_limit != session.current_limit
+            ):
+                profile.rtss.learned_framerate_limit = session.current_limit
+                self.profile_manager.save_config()
             return self._status_with_samples(
                 "calibrated" if not is_manual else "manual_calibration",
-                "GPU headroom reserve met; frame limit latched",
+                "GPU headroom within tolerance; holding the game limit",
                 profile, session, game_gpu, lossless_gpu, manual_remaining,
                 target=target,
             )
+        session.stable_windows = session.surplus_windows = 0
         if session.paused_no_response:
             return self._status_with_samples(
                 "no_response",
@@ -320,7 +365,6 @@ class DynamicLimiterController:
             )
         if session.current_limit <= profile.rtss.minimum_framerate_limit:
             session.current_limit = profile.rtss.minimum_framerate_limit
-            self._persist_calibration(profile, session)
             return self._status_with_samples(
                 "minimum_reached",
                 "Minimum FPS reached before the GPU headroom reserve",
@@ -342,20 +386,22 @@ class DynamicLimiterController:
             session.response_anchor = headroom
             session.adjustments_since_anchor = 0
 
-        session.current_limit -= 1
+        deficit = target - headroom
+        step = 3 if deficit > 10 else 2 if deficit > 5 else 1
+        self._apply_limit(profile, session, max(profile.rtss.minimum_framerate_limit, session.current_limit - step))
         session.adjustments_since_anchor += 1
-        self.rtss_manager.apply_profile(
-            profile,
-            profile,
-            self.profile_manager.config.rtss_install_path,
-            framerate_limit=session.current_limit,
-        )
         return self._status_with_samples(
             "manual_calibration" if is_manual else "calibrating",
             "Reducing the game limit to make room for Lossless Scaling",
             profile, session, game_gpu, lossless_gpu, manual_remaining,
             target=target,
         )
+
+    def _apply_limit(self, profile: Profile, session: _Session, limit: int) -> None:
+        self.rtss_manager.apply_profile(
+            profile, profile, self.profile_manager.config.rtss_install_path, framerate_limit=limit,
+        )
+        session.current_limit = limit
 
     def _manual_remaining(self, profile_id: str) -> int:
         if self._manual_profile_id != profile_id:
@@ -366,7 +412,8 @@ class DynamicLimiterController:
                 profile = self.profile_manager.get_profile_by_id(profile_id)
                 if profile:
                     profile.rtss.learned_framerate_limit = self._session.current_limit
-                    self._copy_metrics_to_profile(profile, self._session, replace=True)
+                    profile.rtss.game_gpu_baseline_percent = self._session.observed_baseline or None
+                    profile.rtss.game_gpu_high_water_percent = self._session.observed_high_water or None
                     profile.rtss.automatic_calibration_disabled = True
                     self.profile_manager.save_config()
             self._manual_profile_id = None
@@ -374,7 +421,8 @@ class DynamicLimiterController:
         return remaining
 
     def _ensure_session(self, profile: Profile, target_pid: int) -> _Session:
-        if profile.rtss.calibration_policy_version != self.CALIBRATION_POLICY_VERSION:
+        reset_policy = profile.rtss.calibration_policy_version != self.CALIBRATION_POLICY_VERSION
+        if reset_policy:
             profile.rtss.learned_framerate_limit = None
             profile.rtss.game_gpu_baseline_percent = None
             profile.rtss.game_gpu_high_water_percent = None
@@ -385,15 +433,12 @@ class DynamicLimiterController:
             self._session is None
             or self._session.profile_id != profile.id
             or self._session.target_pid != target_pid
+            or reset_policy
+            or not profile.rtss.minimum_framerate_limit <= self._session.current_limit <= profile.rtss.maximum_framerate_limit
         ):
-            if self._session:
-                if self.process_running_fn(self._session.target_pid):
-                    self._pending_sessions.append(self._session)
-                else:
-                    self._finalize_session(self._session)
             current = profile.rtss.learned_framerate_limit or profile.rtss.maximum_framerate_limit
             current = max(profile.rtss.minimum_framerate_limit, min(profile.rtss.maximum_framerate_limit, current))
-            self._session = _Session(
+            session = _Session(
                 profile.id,
                 current,
                 target_pid=target_pid,
@@ -405,26 +450,12 @@ class DynamicLimiterController:
                 self.profile_manager.config.rtss_install_path,
                 framerate_limit=current,
             )
+            # poll() already finalized exited processes. Keep other live
+            # games for exit tracking only after the new RTSS write succeeds.
+            if self._session and self._session.target_pid != target_pid:
+                self._pending_sessions.append(self._session)
+            self._session = session
         return self._session
-
-    def _persist_calibration(
-        self, profile: Profile, session: _Session, *, force: bool = False
-    ) -> None:
-        before = (
-            profile.rtss.learned_framerate_limit,
-            profile.rtss.game_gpu_baseline_percent,
-            profile.rtss.game_gpu_high_water_percent,
-        )
-        profile.rtss.learned_framerate_limit = session.current_limit
-        if self._manual_profile_id == profile.id:
-            self._copy_metrics_to_profile(profile, session, replace=True)
-        after = (
-            profile.rtss.learned_framerate_limit,
-            profile.rtss.game_gpu_baseline_percent,
-            profile.rtss.game_gpu_high_water_percent,
-        )
-        if force or after != before:
-            self.profile_manager.save_config()
 
     def _finish_ended_session(self) -> None:
         still_running = []
@@ -442,6 +473,22 @@ class DynamicLimiterController:
         profile = self.profile_manager.get_profile_by_id(session.profile_id)
         if profile is None or profile.rtss.automatic_calibration_disabled:
             return
+        # A transient adjustment also changed the on-disk RTSS profile. Only
+        # restore it if we still own this target and the cap still matches.
+        configured = self.configured_limit(profile)
+        if (
+            configured != session.current_limit
+            and self.profile_manager.config.rtss_frame_limiting_enabled
+            and profile.rtss.enabled
+            and profile.rtss.managed_target_process
+            and self.effective_mode(profile, self.profile_manager.config.rtss_default_limit_mode) == "dynamic"
+            and (self._session is session or not self._session or self._session.profile_id != profile.id)
+            and self.rtss_manager.read_limit(profile) == session.current_limit
+        ):
+            try:
+                self._apply_limit(profile, session, configured)
+            except (OSError, RuntimeError, ValueError):
+                logger.exception("Could not restore the saved RTSS limit for %s on exit", profile.name)
         duration = self.time_fn() - session.started_at
         candidate = session.observed_baseline
         if (
@@ -462,21 +509,6 @@ class DynamicLimiterController:
             profile.name,
             duration / 60.0,
         )
-
-    @staticmethod
-    def _copy_metrics_to_profile(profile: Profile, session: _Session, *, replace: bool) -> None:
-        if session.observed_baseline:
-            profile.rtss.game_gpu_baseline_percent = (
-                session.observed_baseline
-                if replace
-                else max(profile.rtss.game_gpu_baseline_percent or 0.0, session.observed_baseline)
-            )
-        if session.observed_high_water:
-            profile.rtss.game_gpu_high_water_percent = (
-                session.observed_high_water
-                if replace
-                else max(profile.rtss.game_gpu_high_water_percent or 0.0, session.observed_high_water)
-            )
 
     def _active_dynamic_profile(self) -> Optional[Profile]:
         if not self.profile_manager.config.rtss_frame_limiting_enabled or not self.state.is_scaling_active:
@@ -547,6 +579,7 @@ class DynamicLimiterController:
             profile=profile,
             current_limit=session.current_limit,
             game_gpu_percent=round(game_gpu, 1),
+            representative_gameplay=session.representative_gameplay,
             lossless_gpu_percent=round(lossless_gpu, 1),
             gpu_headroom_percent=round(session.gpu_headroom_percent, 1) if session.gpu_headroom_percent is not None else None,
             gpu_busy_percent=round(100.0 - session.gpu_headroom_percent, 1) if session.gpu_headroom_percent is not None else None,

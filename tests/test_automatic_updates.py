@@ -142,41 +142,21 @@ class AutomaticUpdateTests(unittest.IsolatedAsyncioTestCase):
         }):
             return await CompanionWebSocketServer._refresh_addon_updates(self.server, force=True)
 
-    async def test_automatic_update_preserves_newer_unpinned_package_in_mixed_profiles(self):
-        staged = ("6.9.0", "6.11.0")
-        status = await self.discover_reshade_update(None, staged=staged, latest="6.10.0")
-        self.assertEqual(status["updates"], [])
-        status = await self.discover_reshade_update(None, other_version="6.8.0", staged=staged, latest="6.10.0")
-        self.assertEqual(status["updates"][0]["currentVersion"], "6.8.0")
-        await self.server.automatic_updates.run_pending()
-        unpinned, older = self.manager.config.profiles[:2]
-        self.assertIsNone(unpinned.graphics.reshade.version)
-        self.assertEqual(older.graphics.reshade.version, "6.10.0")
-
-    async def test_cached_latest_package_does_not_hide_an_older_profile_pin(self):
-        status = await self.discover_reshade_update("6.7.0")
-        self.assertEqual(status["updates"][0]["currentVersion"], "6.7.0")
-        await self.server.automatic_updates.run_pending()
-        self.assertEqual(self.manager.config.profiles[0].graphics.reshade.version, "6.8.0")
-
-    async def test_old_external_installer_does_not_trigger_a_profile_downgrade(self):
-        status = await self.discover_reshade_update("6.9.0")
+    async def test_old_profile_pin_does_not_downgrade_shared_reshade(self):
+        status = await self.discover_reshade_update(None, other_version="6.8.0",
+                                                    staged=("6.9.0", "6.11.0"), latest="6.10.0")
         self.assertEqual(status["updates"], [])
         await self.server.automatic_updates.run_pending()
         self.server.release_manager.stage_release.assert_not_called()
-        self.assertEqual(self.manager.config.profiles[0].graphics.reshade.version, "6.9.0")
 
-    async def test_mixed_profile_versions_update_only_older_stable_pins(self):
-        for preserved_version in ("6.9.0", "6.8.0-beta"):
-            with self.subTest(version=preserved_version):
-                self.server.automatic_updates.retry_after.clear()
-                status = await self.discover_reshade_update("6.7.0", other_version=preserved_version)
-                self.assertEqual(status["updates"][0]["currentVersion"], "6.7.0")
-                await self.server.automatic_updates.run_pending()
-                older, newer = self.manager.config.profiles[:2]
-                self.assertEqual(older.graphics.reshade.version, "6.8.0")
-                self.assertEqual(newer.graphics.reshade.version, preserved_version)
-                self.assertFalse(self.server.automation.addon_configs.has_pending(newer))
+    async def test_shared_reshade_update_replaces_legacy_pins_together(self):
+        status = await self.discover_reshade_update("6.7.0", other_version="6.6.0", staged=("6.7.0",))
+        self.assertEqual(status["updates"][0]["currentVersion"], "6.7.0")
+        await self.server.automatic_updates.run_pending()
+        self.server.release_manager.stage_release.assert_called_once()
+        for profile in self.manager.config.profiles[:2]:
+            self.assertIsNone(profile.graphics.reshade.version)
+        self.assertTrue(self.server.automation.addon_configs.has_pending(self.manager.config.profiles[1]))
 
     async def test_stale_update_status_cannot_downgrade_echo(self):
         self.manager.config.addon_manager.version = "1.2.0"
@@ -186,12 +166,11 @@ class AutomaticUpdateTests(unittest.IsolatedAsyncioTestCase):
         self.server.release_manager.stage_release.assert_not_called()
         self.assertEqual(self.manager.config.addon_manager.version, "1.2.0")
 
-    async def test_prerelease_profile_does_not_hide_an_older_stable_profile(self):
-        status = await self.discover_reshade_update("6.9.0-beta", other_version="6.7.0")
-        self.assertEqual(status["updates"][0]["currentVersion"], "6.7.0")
+    async def test_staged_reshade_takes_precedence_over_legacy_prerelease_pin(self):
+        status = await self.discover_reshade_update("6.9.0-beta", other_version="6.7.0", staged=("6.8.0",))
+        self.assertEqual(status["updates"], [])
         await self.server.automatic_updates.run_pending()
-        self.assertEqual(self.manager.config.profiles[0].graphics.reshade.version, "6.9.0-beta")
-        self.assertEqual(self.manager.config.profiles[1].graphics.reshade.version, "6.8.0")
+        self.server.release_manager.stage_release.assert_not_called()
 
     async def test_automatic_apply_reuses_verified_installer_offline_after_restart(self):
         payload = b"verified cached installer"

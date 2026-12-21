@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync('companion/ui/dashboard.html', 'utf8');
 const code = html.slice(html.indexOf('    let cleanInstallBusy = false;'),
-  html.indexOf("    document.getElementById('revertAllChangesBtn').onclick ="));
+  html.indexOf("    document.getElementById('refreshGraphicsBtn').onclick =",
+    html.indexOf("    document.getElementById('revertAllChangesBtn').onclick =")));
 
 test('dashboard scripts compile after wiring the reset controls', () => {
   for (const match of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) new vm.Script(match[1]);
@@ -81,4 +82,15 @@ test('disconnected reset never sends and completion reloads exactly once per ope
   assert.equal(ui.reloads(), 1, 'Status replay/reconnect must not cause an infinite reload loop');
   ui.context.renderCleanInstallStatus({...completed, operationId: 'reset-2'});
   assert.equal(ui.reloads(), 2);
+});
+
+test('uninstall warns about local data and requires a separate confirmation', async () => {
+  for (const accepted of [false, true]) {
+    const ui = setup(accepted);
+    ui.get('revertAllChangesBtn').onclick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(ui.prompts[0].message, /profiles, backups, downloaded packages/);
+    assert.match(ui.prompts[0].message, /%LOCALAPPDATA%\\LSCompanion/);
+    assert.deepEqual(ui.sent, accepted ? [{type: 'UNINSTALL_COMPANION', confirmUninstall: true}] : []);
+  }
 });

@@ -23,6 +23,7 @@ LIMIT_METHOD_VALUES = {
     "async": 0,
     "front_edge_sync": 1,
     "back_edge_sync": 2,
+    "nvidia_reflex": 3,
 }
 MANAGED_KEYS = ("Limit", "LimitDenominator", "SyncLimiter")
 _PROFILE_API_LOCK = threading.RLock()
@@ -185,18 +186,21 @@ class RtssProfileManager:
                                                  values["Limit"], process_name, profile.rtss.limit_method, profile.name, profile_path)
         return profile_path
 
-    def read_limit(self, profile: Profile) -> Optional[int]:
-        """Read stored RTSS cap; this does not prove runtime enforcement."""
+    def read_limiter(self, profile: Profile) -> tuple[Optional[int], Optional[int]]:
+        """Read the saved cap and method, including the requested Reflex mode."""
         if not profile.rtss.managed_install_path or not profile.rtss.managed_target_process:
-            return None
+            return None, None
         path = self._profiles_dir(Path(profile.rtss.managed_install_path)) / f"{profile.rtss.managed_target_process}.cfg"
         try:
             text = self._read_text(path)
             limit = self._get_value(text, "Framerate", "Limit")
             denominator = self._get_value(text, "Framerate", "LimitDenominator")
-            return int(limit) if limit is not None and denominator == 1 else None
+            return (limit if denominator == 1 else None), self._get_value(text, "Framerate", "SyncLimiter")
         except (OSError, ValueError, TypeError):
-            return None
+            return None, None
+
+    def read_limit(self, profile: Profile) -> Optional[int]:
+        return self.read_limiter(profile)[0]
 
     def remove_profile(self, profile: Profile, configured_path: Optional[str] = None) -> bool:
         root = self.detect_install(profile.rtss.managed_install_path or configured_path)

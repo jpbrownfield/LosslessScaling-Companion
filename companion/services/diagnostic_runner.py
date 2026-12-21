@@ -2220,7 +2220,9 @@ class DiagnosticRunner:
             else:
                 archive = None
             return self._result(status, "Adaptive RTSS acceptance: "+verdict.get("status", "failed before verdict")+
-                                ". Measures source cap response and GPU headroom recovery under a fixed render load.",
+                                ". Measures source cap response and sustained reserve under fixed load.",
+                                requestedMethod=(report.get("dynamic_limiter_result") or {}).get("limit_method"),
+                                sourceCapCheck=report.get("source_cap_check"),
                                 exitCode=code, verdict=verdict, capResponse=report.get("cap_response"),
                                 unscaledCapResponse=report.get("unscaled_cap_response"),
                                 scaledCapResponse=report.get("scaled_cap_response"),

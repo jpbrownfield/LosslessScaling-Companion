@@ -1,4 +1,4 @@
-"""Temporary, verified single-GPU setup for adaptive RTSS acceptance."""
+"""Temporary LS settings and verified GPU routing for RTSS benchmarks."""
 from __future__ import annotations
 
 import uuid
@@ -41,17 +41,31 @@ def _adapter_luid(value):
         return None
 
 
-def verify_gpu_context(source, host, expected_name):
+def verify_gpu_context(source, host, expected_name, *, scaling_name=None, api=None, frame_generation=None):
     """Use device LUIDs, never GPU enumeration order, to certify the route."""
     luid = _adapter_luid
     capture, pacing = host.get("capture") or {}, host.get("presentationPacing") or {}
     expected = luid(source.get("adapterLuid"))
-    if (not expected or str(source.get("adapter") or "").casefold() != expected_name.casefold()
+    observed = luid(capture.get("adapterLuid"))
+    if (not expected or not observed or str(source.get("adapter") or "").casefold() != expected_name.casefold()
             or capture.get("adapterSource") != "capture_frame"
             or capture.get("observationVersion", 0) < 2 or capture.get("captures", 0) <= 0
-            or luid(capture.get("adapterLuid")) != expected
-            or luid(pacing.get("presentationLuid")) != expected):
-        raise RuntimeError("Single-GPU routing was not verified: workload, LS capture and LS presentation must all use the requested GPU")
+            or luid(pacing.get("presentationLuid")) != observed):
+        raise RuntimeError("Workload and LS capture/presentation GPU identities could not be verified")
+    if scaling_name:
+        if observed == expected or str(capture.get("adapter") or "").casefold() != scaling_name.casefold():
+            raise RuntimeError("The requested second scaling GPU was not observed")
+    elif observed != expected:
+        raise RuntimeError("Single-GPU routing was not verified")
+    # The bridge exposes raw LS enum values. LS 3.3 reversed the APIs and inserted LSFG 4.
+    ls330 = capture.get("runtimeVersion") == "3.3.0.0"
+    apis = {"WGC": 0, "DXGI": 1} if ls330 else {"DXGI": 0, "WGC": 1}
+    modes = {"LSFG4": 1, "LSFG3": 2} if ls330 else {"LSFG3": 1}
+    if api and capture.get("captureApi") not in (api, apis[api]):
+        raise RuntimeError(f"LS did not report {api} capture")
+    if frame_generation and (frame_generation not in modes or
+                             capture.get("frameGeneration") not in (frame_generation, modes[frame_generation])):
+        raise RuntimeError(f"LS did not report {frame_generation} frame generation")
     enabled_nr = [item.get("id") for item in host.get("addons", [])
                   if item.get("id") in {"DLSSNR02", "LSC-AMDNR"} and item.get("enabled")]
     if enabled_nr:
@@ -61,7 +75,8 @@ def verify_gpu_context(source, host, expected_name):
 
 
 class SingleGpuSetup:
-    def __init__(self, manager, automation, watcher, requested, directory, *, display_device=None):
+    def __init__(self, manager, automation, watcher, requested, directory, *, display_device=None,
+                 capture_api="WGC", scaling_gpu=None):
         self.manager, self.automation, self.watcher = manager, automation, watcher
         self.directory = Path(directory)
         inventory = automation.gpu_router.detect()
@@ -80,13 +95,15 @@ class SingleGpuSetup:
         self.adapter_display = displays[0]["deviceName"] if displays else None
         default = next((p for p in manager.config.profiles if p.is_default), None)
         self.previous = manager.get_profile_by_id(manager.config.active_profile_id) or default
-        self.profile = Profile(id=f"rtss-acceptance-{uuid.uuid4().hex}", name="Temporary single-GPU RTSS acceptance",
+        scaling = scaling_gpu or self.gpu
+        self.profile = Profile(id=f"rtss-acceptance-{uuid.uuid4().hex}", name="Temporary RTSS benchmark",
                                lossless_profile_title=default.lossless_profile_title if default else None,
-                               preferred_gpu_device_id=self.gpu["deviceId"], preferred_gpu_name=self.gpu["name"],
+                               preferred_gpu_device_id=scaling["deviceId"], preferred_gpu_name=scaling["name"],
                                addon_config={"addons": {"DLSSNR02": {"_enabled": False}, "LSC-AMDNR": {"_enabled": False}}},
-                               native_scaling_settings={"CaptureApi": "WGC", "FrameGeneration": "LSFG3",
+                               native_scaling_settings={"CaptureApi": capture_api, "FrameGeneration": "LSFG3",
+                                                        "LSFG3Mode1": "FIXED", "LSFG3Multiplier": "2",
                                                         "ScalingType": "Off", "HdrSupport": "false",
-                                                        "PreferredGpuId": str(self.gpu["lsGpuId"])})
+                                                        "PreferredGpuId": str(scaling["lsGpuId"])})
         if self.display and self.display.get("lsDisplayId"):
             self.profile.native_scaling_settings["OutputDisplayId"] = str(self.display["lsDisplayId"])
             self.profile.output_display_device_id = self.display.get("deviceId")
@@ -101,26 +118,25 @@ class SingleGpuSetup:
     def verify_output_display(self):
         actual = self.automation._scaling_output_display()
         if not self.adapter_display or not actual or actual.casefold() != self.adapter_display.casefold():
-            raise RuntimeError(f"Single-GPU output monitor was not verified: expected {self.adapter_display}, observed {actual}")
+            raise RuntimeError(f"Benchmark output monitor mismatch. Expected {self.adapter_display}, observed {actual}")
         return {"expected": self.adapter_display, "actual": actual, "verified": True}
 
     def apply(self, hwnd, pid, executable):
+        # Save recovery data before stopping a previously running host.
+        (self.directory / "original-private-settings.xml").write_bytes(self.settings)
         if self.watcher.check_is_lossless_scaling_running():
             self.watcher.stop_lossless_scaling()
         if self.watcher.check_is_lossless_scaling_running():
-            raise RuntimeError("Could not stop LS before temporary single-GPU setup")
-        # Also preserve the exact private XML in the evidence if the application
-        # is interrupted before normal restoration. Saved profiles are untouched.
-        (self.directory / "original-private-settings.xml").write_bytes(self.settings)
+            raise RuntimeError("Could not stop LS before temporary benchmark setup")
         self.changed = True
         native = self.automation.lossless_settings.get_profile(self.profile.lossless_profile_title)
         if not native or not self.automation.lossless_settings.update_profile(
                 native["Title"], self.profile.native_scaling_settings, backup=False):
-            raise RuntimeError("Could not apply the temporary WGC/LSFG3/NR-off settings")
+            raise RuntimeError("Could not apply the temporary capture and frame generation settings")
         self.automation.activate_profile(self.profile, str(executable), force=True, target_pid=pid,
                                         target_hwnd=hwnd, suppress_auto_scale=True, for_scaling=True)
         if self.automation.state.current_active_profile is not self.profile:
-            raise RuntimeError("The temporary single-GPU profile could not be activated")
+            raise RuntimeError("The temporary benchmark profile could not be activated")
 
     def restore(self):
         if not self.changed:
@@ -135,12 +151,16 @@ class SingleGpuSetup:
                 lossless_scaling_exe=self.manager.config.lossless_scaling_exe_path, files=self.restore_plan)
         except (OSError, ValueError, RuntimeError) as error:
             errors.append(f"deployment: {error}")
+        temporary = self.settings_path.with_name(f".{self.settings_path.name}.{uuid.uuid4().hex}.tmp")
         try:
-            self.settings_path.write_bytes(self.settings)
+            temporary.write_bytes(self.settings)
+            temporary.replace(self.settings_path)
         except OSError as error:
             errors.append(f"private settings: {error}")
+        finally:
+            temporary.unlink(missing_ok=True)
         if errors:
-            raise RuntimeError("Single-GPU test restoration failed: "+"; ".join(errors))
+            raise RuntimeError("Benchmark restoration failed: "+"; ".join(errors))
         self.automation.state.current_active_profile = self.previous
         if self.was_running and not self.watcher.launch_lossless_scaling(force=True):
             raise RuntimeError("Settings restored, but the prior idle LS instance could not be restarted")

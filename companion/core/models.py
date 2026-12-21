@@ -204,7 +204,7 @@ class RtssLimiterConfig(BaseModel):
     minimum_framerate_limit: int = Field(default=30, ge=1, le=1000)
     maximum_framerate_limit: int = Field(default=240, ge=1, le=1000)
     limit_method: Literal[
-        "async", "front_edge_sync", "back_edge_sync"
+        "async", "front_edge_sync", "back_edge_sync", "nvidia_reflex"
     ] = "async"
     learned_framerate_limit: Optional[int] = Field(default=None, ge=1, le=1000)
     calibration_policy_version: int = Field(default=0, ge=0)
@@ -218,11 +218,6 @@ class RtssLimiterConfig(BaseModel):
     managed_target_process: Optional[str] = None
     managed_install_path: Optional[str] = None
     original_values: Dict[str, Optional[int]] = Field(default_factory=dict)
-
-    @field_validator("limit_method", mode="before")
-    @classmethod
-    def migrate_retired_reflex_method(cls, value):
-        return "async" if value == "nvidia_reflex" else value
 
     @model_validator(mode="after")
     def validate_dynamic_range(self):

@@ -134,12 +134,28 @@ def _read_pipe(pid, timeout_ms=500, *, acknowledge=None):
         payload = json.loads(buffer.raw[:size])
         receipt = acknowledge(payload) if acknowledge is not None else b"1"
         if receipt not in (b"1", b"E", b"D", b"C", b"c") and not (
-                isinstance(receipt, bytes) and len(receipt) == 16 and receipt[:4] == b"E\0\0\0"):
+                isinstance(receipt, bytes) and (len(receipt), receipt[:4]) in (
+                    (16, b"E\0\0\0"), (32, b"B\0\0\0"))):
             raise ValueError("Unsupported host receipt")
         transfer(kernel.WriteFile, ctypes.create_string_buffer(receipt), len(receipt))
         return payload
     finally:
         kernel.CloseHandle(pipe)
+
+
+def bind_benchmark_output(instance, source_pid, source_window, output_window):
+    """Request capture observation for a specific benchmark and LS process."""
+    import secrets
+    context = secrets.randbits(63) or 1
+
+    def acknowledge(payload):
+        status = validate_status(payload, instance)
+        if (status.get("presentationPacing") or {}).get("controlProtocol") != 1:
+            raise ValueError("The running host cannot verify the benchmark output")
+        return struct.pack("<4sIQQQ", b"B", source_pid, source_window, output_window, context)
+
+    _read_pipe(instance[0], acknowledge=acknowledge)
+    return context
 
 
 def runtime_status(executable):

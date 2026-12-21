@@ -93,7 +93,7 @@ def run():
                                    + "{detail: " + json.dumps(view) + "}))")
 
         local_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
-        storage = local_root / "LosslessScalingHelper" / "DashboardWebView"
+        storage = local_root / "LSCompanion" / "DashboardWebView"
         # Each GUI library gets its own main thread. Force WebView2 rather than
         # silently falling back to MSHTML, which cannot render this dashboard.
         webview.start(dispatch, gui="edgechromium", private_mode=False, storage_path=str(storage))

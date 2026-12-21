@@ -106,6 +106,26 @@ class NativeProfileHandoffTests(unittest.TestCase):
         self.assertEqual(self.settings.get_profile(self.fixed.name)['LSFG3Mode1'], 'FIXED')
         self.assertEqual(self.settings.get_profile(self.dynamic.name)['LSFG3Target'], '170')
 
+    def test_lsfg4_uses_shared_fields_across_mode_and_version_changes(self):
+        for profile in (self.dynamic, self.fixed):
+            profile.native_scaling_settings['FrameGeneration'] = 'LSFG4'
+            self.activate(profile)
+            native = self.settings.get_profile(profile.name)
+            for key, value in profile.native_scaling_settings.items():
+                self.assertEqual(native[key], value, key)
+            self.assertFalse(any(key.startswith('LSFG4') for key in native))
+            self.assert_fallback_matches(profile)
+        self.fixed.native_scaling_settings['FrameGeneration'] = 'LSFG3'
+        self.activate(self.fixed)
+        self.assertEqual(self.settings.get_profile()['FrameGeneration'], 'LSFG3')
+        self.assertEqual(self.settings.get_profile(self.dynamic.name)['FrameGeneration'], 'LSFG4')
+
+    def test_lsfg4_without_mode_does_not_inherit_adaptive(self):
+        self.running = False
+        self.settings.upsert_profile('Game', {'LSFG3Mode1': 'ADAPTIVE'})
+        self.settings.upsert_profile('Game', {'FrameGeneration': 'LSFG4'})
+        self.assertEqual(self.settings.get_profile('Game')['LSFG3Mode1'], 'FIXED')
+
     def test_same_profile_with_stale_mode_is_repaired_even_without_dll_or_gpu_changes(self):
         self.activate(self.fixed)
         self.running = False

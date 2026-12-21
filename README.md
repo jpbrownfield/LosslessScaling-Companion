@@ -19,7 +19,7 @@ A Windows companion for **Lossless Scaling (LS)** that activates executable prof
    - Debug includes a manual **Rebuild cloned installation** action that stops LS and repairs only its cloned program files. The log groups same-second events, displays local timestamps with UTC offsets, and copies or exports complete event groups. Startup stages, isolation checks, process readiness and failed confirmation evidence are recorded; the latest scaling failure stays visible above the log.
    - Offers DLSS and FSR manager add-ons in the profile's Scaling Type list. These choices save native NIS plus the matching add-on configuration together, disable competing upscalers, and remain distinct from LS's built-in FSR.
    - Refreshes GPU identities at startup and before routing. Profile GPU/display numbers are remapped using saved device identity, PCI model or an unambiguous friendly name; the inventory history is persisted. Unrecoverable legacy numeric-only overrides follow General Settings rather than binding to an arbitrary GPU. An unavailable explicit General Settings GPU is reported instead of silently switching to Auto. Native LS routing is updated through the normal safe profile-activation path, not by restarting scaling just to refresh the inventory.
-   - Keeps readable per-profile JSON snapshots under `%LOCALAPPDATA%\LosslessScalingHelper\profile-settings\<profile-id>.json`, with friendly setting labels, GPU/display names, device identities and resolved IDs. Snapshots follow profile edits, renames and hardware remapping; unchanged files are not rewritten. The main `settings.json` remains authoritative, and revision checks prevent a stale snapshot from undoing newer settings. Missing or ambiguous legacy identity records fall back to General Settings. The per-profile add-on JSON remains separate.
+   - Keeps readable per-profile JSON snapshots under `%LOCALAPPDATA%\LSCompanion\profile-settings\<profile-id>.json`, with friendly setting labels, GPU/display names, device identities and resolved IDs. Snapshots follow profile edits, renames and hardware remapping; unchanged files are not rewritten. The main `settings.json` remains authoritative, and revision checks prevent a stale snapshot from undoing newer settings. Missing or ambiguous legacy identity records fall back to General Settings. The per-profile add-on JSON remains separate.
 
 2. **Native Win32 Input Injection (`ctypes` + `SendInput`):**
    - Synthesizes scan-code keyboard input through the Windows input API.
@@ -45,11 +45,11 @@ A Windows companion for **Lossless Scaling (LS)** that activates executable prof
    - **Sunshine / Apollo:** A checkbox under Add-ons, enabled by default, temporarily matches the scaling GPU to the hardware encoder GPU during a connected streaming session. It reads the running host's log, keeps the selected output monitor, and restores normal profile/default GPU routing after disconnect. Missing logs, software encoders, and ambiguous GPU names leave normal routing in place.
    - Copies configured DLLs only into the Lossless Scaling directory.
    - Uses temporary transactional rollback data while applying changes, plus one persistent original backup and one preinsert backup for recognized legacy add-ons.
-   - Trims storage on the first idle monitor tick, daily thereafter, or from **Trim backups and old versions** in Settings. Companion keeps the current private LS installation and one previous copy, the two newest plugin versions per provider, two revisions per generated profile file, and one ReShade refresh backup.
-   - When a plugin version has multiple downloads with the same file layout and architecture, Trim keeps one build per retained version, or up to two builds when there is only one version. Settings reports why additional copies were kept, and the Companion log lists their paths.
+   - Trims storage on the first idle monitor tick, after staging packages, daily thereafter, or from **Trim backups and old versions** in Settings. Companion keeps the current installation, other installations used by saved profiles on this LS build, and one previous build or repair backup. ReShade and LS Addon Manager each use one shared version across profiles. Other plugins keep the two newest versions by default. Trim also keeps two revisions per generated profile file and one ReShade refresh backup.
+   - When another plugin version has multiple downloads with the same file layout and architecture, Trim keeps one build per retained version, or up to two builds when there is only one version. Settings reports why additional copies were kept, and the Companion log lists their paths.
    - Trim preserves running installations, profile pins, files needed for deployment or recovery, user imports and source-installation originals. The Companion installer cache keeps the installed version, one previous cached installer, and the newest staged update on the configured channel.
    - Game executable paths are used only for foreground profile detection.
-   - Display Commander and Reflex integration have been retired. Saved RTSS Reflex limiter selections migrate to the asynchronous limiter; other RTSS, ReShade and Special K HDR/presentation settings remain supported.
+   - Display Commander and Reflex injection into Lossless Scaling have been retired. The RTSS NVIDIA Reflex limiter is available for game executables.
    - The profile editor lists supported image processors and display/input features with a master on/off switch. Internal reporters, automatic AMD backend routing and retired integrations do not appear as separate processors. Host startup flags and unrecognized saved values are retained in the read-only advanced view. Numeric tuning values are parameters of the parent feature, so they do not each have an enable switch. Overlay input is automatic while ReShade is enabled; upscaler selections stay synchronized with Scaling Type.
    - Managed Lilium SDR-to-HDR presets prepare captured SDR before inverse tone mapping: linear scRGB is normalized using its 80-nit reference, HDR10 is decoded to linear BT.709, and Lilium uses linear input without another gamma decode. Captured SDR white defaults to **400 nits**, configured once in **Add-ons ? ReShade ? HDR display & menu settings**. Each identified monitor can override it; blank monitor entries inherit the shared default. Overrides use the monitor device identity and apply to LS's selected output display at the next scaling start. Disconnected monitor settings are retained. This is separate from HDR peak brightness and is shared across application and shader profiles. Peak brightness remains separately controlled by the HDR display setting. Use an SDR source with Windows HDR and LS HDR support; native HDR, Windows Auto HDR, RTX HDR or Special K conversion must not feed a second SDR-to-HDR conversion. Imported or explicitly input-tuned presets retain their input path. Peak refresh preserves other shader edits.
    - Installs a bundled host built from pinned FriedSnowman sources, with unchanged upstream addons and a Companion panel/status bridge. Deployment is transactional; addon-host updates ship with Companion.
@@ -62,7 +62,7 @@ A Windows companion for **Lossless Scaling (LS)** that activates executable prof
    - Profile icons are cached under the settings directory's `icon-cache` folder across Companion and application restarts. Executable updates invalidate cached resources; changing a profile's target requests a new icon.
    - Focusing an executable profile prepares it silently. Scaling notifications appear when a scaling request begins; each toast fades over seven seconds before the cards below it move up.
    - Add-on edits made during scaling are saved immediately and deployed after scaling stops. Unknown saved settings remain available in the editor and are preserved.
-   - Keeps bounded runtime logs in `%LOCALAPPDATA%\LosslessScalingHelper\logs\companion.log` and includes the recent log tail in diagnostic downloads.
+   - Keeps bounded runtime logs in `%LOCALAPPDATA%\LSCompanion\logs\companion.log` and includes the recent log tail in diagnostic downloads.
    - **Debug → Log** shows timestamped Info, Warning, and Error activity, including automatic scaling decisions, target verification, hotkeys, confirmation failures, GPU routing, deployments, updates, and diagnostics. Search or filter by level, pause the view, follow new entries, or download the shown entries. The live view retains up to 1,000 entries from the last 24 hours of the session. The plain-text file retains complete entries from the last 24 hours across restarts, capped at 10 MiB by dropping the oldest entries. Age cleanup runs at startup, while writing, and once per minute while idle.
    - Archives recognized LosslessProxy-era add-on folders before the first addon-host deployment and leaves unknown third-party folders untouched.
 
@@ -82,7 +82,9 @@ A Windows companion for **Lossless Scaling (LS)** that activates executable prof
 
 8. **RTSS Static and Dynamic Frame Limiting:**
    - Creates reversible per-executable limiter profiles inside RTSS, never inside the game directory.
-   - Static mode applies a configured source FPS cap. Dynamic mode starts at a configured maximum and lowers the game cap one FPS per qualified five-second gameplay window when the GPU adapters used by LS lack the configured spare-capacity reserve. Low LS utilization alone never requests a reduction.
+   - Static mode applies a configured source FPS cap and suggests a cap from the selected display refresh rate and fixed LSFG multiplier. The suggestion takes effect when you click it.
+   - Async is the default. NVIDIA Reflex requests the RTSS game limiter with RTSS's built-in Async fallback. The benchmark reports the requested method and the measured source FPS. The measured rate alone cannot identify which method ran.
+   - Dynamic mode starts from the learned cap or the configured maximum. It lowers the cap by 1–3 FPS per qualified five-sample window when headroom falls more than two percentage points short of the reserve, with a minimum reserve of 1%. Six consecutive gameplay windows more than five points above target allow a 1 FPS increase. Automatic learning requires six stable windows at a cap, about 30 seconds.
    - Samples Windows GPU Engine counters once per second, sums activity by physical adapter and engine, and uses five-sample medians. Separate GPUs and different engine types are not added together.
    - Resets obsolete utilization-floor calibration on the next dynamic session while preserving user FPS bounds and RTSS rollback data. The existing percentage settings now specify GPU headroom reserve.
    - Headroom is a conservative engine-utilization heuristic, not direct frame-deadline validation. Inspect PresentMon frame pacing and the dedicated monitor-resolution benchmark before choosing a reserve for a particular game/GPU.
@@ -192,7 +194,15 @@ Download the [current source archive](https://github.com/jpbrownfield/LosslessSc
 
 ## ⚙️ Configuration & Profiles
 
-The configuration is saved in `%LOCALAPPDATA%\LosslessScalingHelper\settings.json`.
+On first launch, Companion moves the previous %LOCALAPPDATA%\LosslessScalingHelper
+directory to %LOCALAPPDATA%\LSCompanion if the new folder does not already exist.
+Profiles that use the same DLLs and assets share a private LS installation.
+Companion creates a folder the first time a different set is activated. Switching
+back reuses its files. Changing LS settings, add-on options or ReShade preset
+values updates the working configuration in place. Manual Trim can retire obsolete installations during
+recovery and retries locked files after restarting private LS or Companion if needed.
+
+The configuration is saved in `%LOCALAPPDATA%\LSCompanion\settings.json`.
 On first run, an existing legacy `companion/config/settings.json` is migrated. You
 can open the settings folder from the red debug action at the bottom of the
 dashboard's Settings view.
@@ -220,9 +230,15 @@ report that local validation is needed and retain saved selections. See the
 remaining live LS checks, including Parsec/Vibeshine display changes.
 
 Companion requires a separate copy of Lossless Scaling under
-`%LOCALAPPDATA%\LosslessScalingHelper\runtime\lossless-scaling\installations\<generation>\app`.
+`%LOCALAPPDATA%\LSCompanion\runtime\lossless-scaling\installations\<generation>\app`.
 The detected Steam installation is read only. Files are copied, never hard-linked.
-LS updates create a new generation while preserving Companion's private settings.
+A change to the LS executable, managed assembly, stock engine or runtime configuration
+creates a separate installation while preserving Companion's private settings. Companion
+updates its isolation DLLs in place. If private LS is running, the update waits until
+its next launch. Switching profiles selects the matching installation, copies
+changed configuration files and updates the named entry and fallback in the
+shared private XML when needed. Upgrading ReShade or LS Addon Manager refreshes
+the shared component in each installation when it is next used.
 The source path is remembered separately from the managed executable path.
 
 Companion imports the existing XML once into
@@ -264,13 +280,12 @@ is disabled. Failed resets restore the previous configuration and clone; startup
 also recovers an interrupted reset. Locked old files are reported and deletion
 is retried on the next launch.
 
-The red **Revert All Lossless Scaling Settings and Remove Addon Files (Uninstall Companion)** action asks for confirmation, stops Lossless Scaling,
-restores that untouched XML backup, rolls back only manifest-owned files in the
-Lossless Scaling directory, and removes or restores every RTSS profile managed by
-the helper. It also removes the helper's scheduled startup task, then disables
-native-settings, Process Lasso, and RTSS enforcement so those changes are not
-immediately reapplied. Downloaded assets and ordinary helper profiles are kept;
-their add-on and RTSS selections are cleared after a successful rollback.
+**Uninstall LS Companion and delete its data** asks for confirmation, stops the private
+LS instance, restores managed RTSS and NVIDIA settings and removes the scheduled startup task.
+The installed Windows uninstaller waits for Companion to exit and removes the application
+and its data under %LOCALAPPDATA%\LSCompanion. The source LS installation and external
+asset directories are kept.
+
 An opt-in monitor-isolation setting minimizes other eligible application windows
 on the scaled target's monitor and restores only those windows when scaling stops.
 Lossless Scaling, the target application's other windows, the companion, shell
@@ -367,8 +382,26 @@ when no learned limit exists; it never calibrates or saves a different limit.
 RTSS benchmark runs set High application detection only for the workload's
 executable before launch and restore its prior profile afterward. The global
 RTSS detection setting is unchanged.
+**Run limiter benchmark** and the adaptive diagnostic use the Default profile's
+RTSS method. They exercise light load, pressure, recovery and three brief
+spikes before resetting the temporary controller for a fixed-load check.
+The report grades observed adjustments and learned caps. A separate simulation
+saves a learned cap, ends the game session and reloads settings for a new PID.
+Missing live evidence produces an inconclusive result.
+
+**Compare Async and Reflex** runs matched 30-second captures with the Default
+profile's static source cap, fixed 2× LSFG 3 and identical shader load. It uses
+the benchmark display's GPU for the game and tests WGC and DXGI with LS on
+that GPU and the first distinct mapped GPU, when available. The Companion
+add-on host verifies the actual capture API, GPU identities and output window.
+Each pair reports source FPS, LS output FPS, p95 and p99 display intervals,
+estimated drops and median software input-to-visible latency. The JSON report
+includes Reflex minus Async differences. A dedicated AMD or Intel control
+checks cap response with Reflex requested. RTSS exposes the requested method,
+so the control verifies fallback behavior without identifying the internal
+limiter. Missing hardware is marked skipped.
 Raw CSV and a JSON summary are written under
-`%LOCALAPPDATA%\LosslessScalingHelper\benchmarks` in a packaged release or
+`%LOCALAPPDATA%\LSCompanion\benchmarks` in a packaged release or
 `diagnostics/performance-benchmark` in a source checkout.
 
 The deterministic shader-heavy Direct3D 11 workload has adjustable GPU pressure
@@ -652,8 +685,8 @@ the companion-hosted dashboard origin. Ordinary web-page origins are rejected.
 
 ### Experimental cached runtime
 
-The application uses `managed_runtime.py` for the mandatory installation copy
-and private settings described above. The separate recipe cache below remains
+The application uses `managed_runtime.py` for the private installations
+and settings described above. The separate recipe cache below remains
 experimental.
 
 `companion/services/runtime_cache.py` is a staging prototype, not yet connected

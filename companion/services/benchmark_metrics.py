@@ -196,6 +196,21 @@ def summarize_presentmon_rows(
         metrics[output_name] = summarize_values(values)
 
     displayed = metrics["displayed_time_ms"]
+    dropped = None
+    if selected and "Dropped" in selected[0]:
+        flags = [str(row.get("Dropped")).lower() for row in selected]
+        if all(flag in ("0", "1", "false", "true") for flag in flags):
+            dropped = sum(flag in ("1", "true") for flag in flags)
+    elif displayed["count"]:
+        # PresentMon 2.x marks undisplayed presents NA. Require evidence
+        # that display tracking was available on this swapchain.
+        dropped = sum(
+            row.get("DisplayedTime") == "NA" or (
+                "DisplayedTime" not in row and row.get("MsBetweenDisplayChange") == "NA"
+                and row.get("MsUntilDisplayed") == "NA"
+            )
+            for row in selected
+        )
     frame_time = displayed if displayed["count"] else metrics["frame_time_ms"]
     median_ms = frame_time["median"]
     metrics["displayed_fps"] = {
@@ -209,6 +224,7 @@ def summarize_presentmon_rows(
         "application": application,
         "process_id": process_id,
         "swapchain_address": swapchain,
+        "dropped_frames": dropped,
         "rows": len(selected),
         "metrics": metrics,
         "latency_scope": {

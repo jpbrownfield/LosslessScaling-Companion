@@ -6,12 +6,40 @@ const html = fs.readFileSync('companion/ui/dashboard.html', 'utf8');
 const start = html.indexOf('    function configureNeuralCapture()');
 const end = html.indexOf('    function changeProfileScalingChoice', start);
 
+test('LSFG 4 shares the LSFG 3 mode, fixed multiplier and adaptive target controls', () => {
+  const selector = html.match(/<select id="nativeFrameGenerationType"[^>]*>(.*?)<\/select>/)[1];
+  assert.match(selector, /<option value="LSFG4">LSFG 4<\/option>/);
+  const fields = {};
+  const nodes = {nativeFrameGenerationType: {value: 'LSFG4'}};
+  for (const row of ['Mode', 'Multiplier', '2Multiplier', 'Target']) {
+    const id = 'nativeLsfg' + row + 'Row';
+    nodes[id] = {};
+    fields['#' + id + ' [data-native-key]'] = {dataset: {nativeAvailable: 'true'}};
+  }
+  nodes.nativeLsfgMode = fields['#nativeLsfgModeRow [data-native-key]'];
+  const context = {document: {getElementById: id => nodes[id], querySelector: sel => fields[sel]}};
+  vm.runInNewContext(html.slice(html.indexOf('    function renderFrameGenerationModeSettings()'),
+    html.indexOf('    function renderNativeGpuChoices()')), context);
+  for (const type of ['LSFG4', 'LSFG3', 'LSFG2', 'LSFG1', 'OFF']) {
+    nodes.nativeFrameGenerationType.value = type;
+    const shared = ['LSFG3', 'LSFG4'].includes(type);
+    for (const mode of ['FIXED', 'ADAPTIVE']) {
+      nodes.nativeLsfgMode.value = mode;
+      context.renderFrameGenerationModeSettings();
+      assert.equal(nodes.nativeLsfgModeRow.hidden, !shared);
+      assert.equal(nodes.nativeLsfgMultiplierRow.hidden, !shared || mode !== 'FIXED');
+      assert.equal(nodes.nativeLsfgTargetRow.hidden, !shared || mode !== 'ADAPTIVE');
+      assert.equal(nodes.nativeLsfg2MultiplierRow.hidden, type !== 'LSFG2');
+    }
+  }
+});
+
 test('NR configures WGC and saves capture and add-on changes together', () => {
   for (const [fg, scaling, expectedFg, expectedScaling] of [
     ['OFF', 'LS1', 'OFF', 'NIS'], ['OFF', 'Off', 'OFF', 'Off'],
     ['OFF', 'AddonDLSS', 'OFF', 'AddonDLSS'], ['OFF', 'AddonFSR', 'OFF', 'AddonFSR'],
     ['LSFG1', 'LS1', 'LSFG3', 'LS1'], ['LSFG2', 'NIS', 'LSFG3', 'NIS'],
-    ['LSFG3', 'FSR', 'LSFG3', 'FSR']
+    ['LSFG3', 'FSR', 'LSFG3', 'FSR'], ['LSFG4', 'Off', 'LSFG4', 'Off']
   ]) {
     const capture = {value: 'DXGI'}, generation = {value: fg}, scaler = {value: scaling};
     let saves = 0, renders = 0;
@@ -73,6 +101,11 @@ test('capture status distinguishes missing settings, idle hooks and unmatched re
   assert.match(unmatched, /0 frames \/ 150 compute dispatches/);
   assert.match(unmatched, /no supported capture matched/);
   assert.match(unmatched, /Applied capture: WGC; FG LSFG 3; Scaling NIS; LS 3.2.2.0/);
+  const ls330 = {configured: true, runtimeVersion: '3.3.0.0', scaler: 0};
+  assert.match(assertRuntimeCapture({...ls330, captureApi: 0, frameGeneration: 1}),
+    /Applied capture: WGC; FG LSFG 4; Scaling Off; LS 3.3.0.0/);
+  assert.match(assertRuntimeCapture({...ls330, captureApi: 1, frameGeneration: 2}),
+    /Applied capture: DXGI; FG LSFG 3; Scaling Off; LS 3.3.0.0/);
   const ready = assertRuntimeCapture({configured: true, dispatches: 150, captures: 50,
     captureApi: 1, frameGeneration: 0, scaler: 3, runtimeVersion: '3.2.2.0'});
   assert.match(ready, /50 frames \/ 150 compute dispatches/);

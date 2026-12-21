@@ -83,6 +83,7 @@ class CompanionApplication:
             runtime = ManagedRuntime(self.profile_manager.config_dir)
             executable = runtime.prepare(
                 detected_lossless, self.asset_store,
+                preferred_executable=self.profile_manager.config.lossless_scaling_exe_path,
                 seed_settings=(Path(self.profile_manager.config.lossless_settings_xml_path)
                                if self.profile_manager.config.lossless_settings_xml_path else None),
             )
@@ -411,6 +412,8 @@ class CompanionApplication:
                 target_info.is_active, self.state.current_scaled_target)
 
     def start(self):
+        from .services.maintenance import wait_for_trim_restart
+        retry_trim = wait_for_trim_restart()
         self._instance_guard = SingleInstanceGuard("simulation" if self.simulation_mode else "companion")
         if not self._instance_guard.acquire():
             if self._instance_guard.request_dashboard():
@@ -434,6 +437,15 @@ class CompanionApplication:
             self._instance_guard = None
             raise
         try:
+            if retry_trim:
+                # Run once before LS and the monitor can acquire any files again.
+                try:
+                    result = self.automation.trim_profile_backups()
+                    logger.info("Cleanup after restart: %s", result)
+                    self.server.last_trim_result = result
+                except Exception as error:
+                    logger.exception("Cleanup after restart failed")
+                    self.server.last_trim_result = {"error": str(error)}
             self._run()
         finally:
             self.stop()

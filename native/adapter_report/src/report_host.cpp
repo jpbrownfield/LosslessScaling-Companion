@@ -150,7 +150,7 @@ int wmain(int argc, wchar_t** argv) {
     length = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData,
                                      ARRAYSIZE(localAppData));
     std::wstring report = std::wstring(localAppData) +
-                          L"\\LosslessScalingHelper\\diagnostics\\"
+                          L"\\LSCompanion\\diagnostics\\"
                           L"ls-adapter-report-" +
                           std::to_wstring(GetCurrentProcessId()) + L".json";
     DWORD attributes = GetFileAttributesW(report.c_str());
