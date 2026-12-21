@@ -22,7 +22,9 @@ class StorageCleanupTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        # Windows may supply TEMP as an 8.3 alias. Match the canonical paths
+        # returned by ManagedRuntime and migrate_app_data before relative_to().
+        self.root = Path(self.temp.name).resolve()
         self.manager = ProfileManager(self.root / "config")
         self.profile = Profile(id="game", name="Game")
         self.manager.config.profiles = [self.profile]
