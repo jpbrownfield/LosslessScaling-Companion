@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.release_common import parse_release_tag, version_tuple
+from scripts.release_common import NOTES_FILE, notes_for_tag, parse_release_tag, version_tuple
 
 
 ASSETS = ("LosslessCompanion-Setup-x64.exe", "LSAddonManager-Companion.zip")
@@ -41,12 +41,14 @@ def verify_artifacts(directory, channel):
     return paths
 
 
-def publish(directory, *, tag, channel, source, from_commit=False, run=subprocess.run):
+def publish(directory, *, tag, channel, source, from_commit=False, run=subprocess.run, notes_path=ROOT / NOTES_FILE):
     version_text, tag_channel = parse_release_tag(tag)
     version = version_tuple(version_text)
     if channel != tag_channel:
         raise ValueError("Release channel does not match the version")
     paths = verify_artifacts(Path(directory), channel)
+    notes = notes_for_tag(notes_path.read_text(encoding="utf-8"), tag)
+
     def gh(*args, **kwargs):
         return run(["gh", *args], capture_output=True, text=True, **kwargs)
     existing = gh("release", "view", tag, "--json", "tagName")
@@ -61,10 +63,11 @@ def publish(directory, *, tag, channel, source, from_commit=False, run=subproces
             latest = version >= version_tuple(previous_tag)
     flags = ["--prerelease" if channel == "beta" else "--prerelease=false", "--latest" if latest else "--latest=false"]
     if existing.returncode != 0:
-        gh("release", "create", tag, "--target", source, "--draft", "--generate-notes",
-           "--title", tag + (" Beta" if channel == "beta" else ""), "--prerelease" if channel == "beta" else "--prerelease=false", check=True)
+        gh("release", "create", tag, "--target", source, "--draft", "--notes-file", "-",
+           "--title", tag + (" Beta" if channel == "beta" else ""), "--prerelease" if channel == "beta" else "--prerelease=false",
+           input=notes, check=True)
     gh("release", "upload", tag, *(str(p) for p in paths), "--clobber", check=True)
-    gh("release", "edit", tag, "--draft=false", *flags, check=True)
+    gh("release", "edit", tag, "--draft=false", *flags, "--notes-file", "-", input=notes, check=True)
 
 
 def main():

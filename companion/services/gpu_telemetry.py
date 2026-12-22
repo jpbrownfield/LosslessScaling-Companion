@@ -163,11 +163,20 @@ class WindowsGpuTelemetry:
             key = (adapter, engine.group(4))
             engines[key] = engines.get(key, 0.0) + value
             if value > 0:
-                process_adapters.setdefault(pid, {})[adapter] = True
+                per_gpu = process_adapters.setdefault(pid, {})
+                per_gpu[adapter] = max(per_gpu.get(adapter, 0.0), value)
         adapters = {}
         for (adapter, _engine), value in engines.items():
             adapters[adapter] = max(adapters.get(adapter, 0.0), min(100.0, value))
         return {"processes": processes, "adapters": adapters, "process_adapters": process_adapters}
+
+    def sample_adapters(self, *pids: int) -> dict:
+        """Busiest engine per requested process on each observed adapter."""
+        with self._lock:
+            self.sample_by_pid()
+            return {key: {pid: self._process_adapters.get(pid, {}).get(key, 0.0)
+                          for pid in pids if pid}
+                    for key in self._adapter_utilization}
 
     def sample_for_scaling(self, target_pid: int, lossless_pid: int) -> dict:
         with self._lock:

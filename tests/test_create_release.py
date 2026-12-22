@@ -63,6 +63,8 @@ class ReleaseGitTests(unittest.TestCase):
         git(self.root, "init", "--bare", str(self.remote))
         git(self.root, "remote", "add", "origin", str(self.remote))
         git(self.root, "push", "origin", "HEAD:main")
+        self.notes = self.root / create_release.NOTES_FILE
+        self.notes.write_text("# Release notes\n\n## Unreleased\n\nNew graphs.\n\n## v4.5.9-beta\n\nOlder change.\n")
         (self.root / "new.txt").write_text("release work", encoding="utf-8")
         self.output = io.StringIO()
         self.redirect = redirect_stdout(self.output)
@@ -79,12 +81,31 @@ class ReleaseGitTests(unittest.TestCase):
                          git(self.root, "rev-parse", "HEAD"))
         self.assertEqual(git(self.root, "tag", "--list"), "")  # CI owns release tag creation.
         self.assertIn("publish v4.5.10-beta", self.output.getvalue())
+        history = git(self.root, "show", "HEAD:RELEASE_NOTES.md")
+        self.assertEqual(create_release.notes_for_tag(history, "v4.5.10-beta"), "New graphs.")
+        self.assertEqual(create_release.notes_for_tag(history, "v4.5.9-beta"), "Older change.")
+        with self.assertRaises(ReleaseError):
+            create_release.stamp_notes(history, "v4.5.11-beta")
+
+    def test_missing_or_duplicate_notes_stop_before_staging(self):
+        for notes in ("## Unreleased\n\n## v4.5.9-beta\n\nOld",
+                      "## Unreleased\n\nNew\n\n## Unreleased\n\nDuplicate",
+                      "## Unreleased\n\nNew\n\n## v4.5.10-beta\n\nAlready used"):
+            self.notes.write_text(notes)
+            with self.assertRaises(ReleaseError):
+                release(self.root)
+            self.assertEqual(git(self.root, "diff", "--cached"), "")
+            self.assertEqual(self.notes.read_text(), notes)
 
     def test_dry_run_does_not_change_head_index_or_remote(self):
         before = git(self.root, "rev-parse", "HEAD")
+        contents = self.notes.read_bytes()
         status = git(self.root, "status", "--porcelain")
         self.assertEqual(release(self.root, dry_run=True), "4.5.10")
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), before)
+        self.assertEqual(self.notes.read_bytes(), contents)
+        self.assertIn("New graphs.", self.output.getvalue())
+        self.assertNotIn("Older change.", self.output.getvalue())
         self.assertEqual(git(self.root, "status", "--porcelain"), status)
         self.assertEqual(git(self.root, "diff", "--cached"), "")
         self.assertEqual(git(self.root, "ls-remote", "origin", "refs/heads/main").split()[0], before)
@@ -138,3 +159,4 @@ class ReleaseGitTests(unittest.TestCase):
     def test_full_release_uses_minor_bump_and_explicit_channel(self):
         self.assertEqual(release(self.root, channel="full", message="Stable milestone"), "4.6.0")
         self.assertEqual(git(self.root, "log", "-1", "--format=%s"), "@4.6.0 [full] Stable milestone")
+        self.assertEqual(create_release.notes_for_tag(self.notes.read_text(), "v4.6.0"), "New graphs.")

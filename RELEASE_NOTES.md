@@ -1,0 +1,13 @@
+# Release notes
+
+## Unreleased
+
+## v0.14.0
+
+**Live profiling.** Open Debug to see source and scaled FPS, the rendering GPU, output display and RTSS cap changes. Each GPU has a graph showing how much the game and Lossless Scaling use it. The graphs keep the last minute on screen and stop recording when you leave Debug.
+
+**RTSS profiles.** New game profiles now appear in the RTSS application list after you save them in Companion.
+
+**NVIDIA Neural Rendering.** You can download the RHI model when installing Addon Manager or add it later from Add-ons. Neural Rendering requires WGC.
+
+**Updates.** If the dashboard was open when a Companion update started, it opens again when the update finishes.

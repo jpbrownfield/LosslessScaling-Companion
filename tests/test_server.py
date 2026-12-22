@@ -379,6 +379,20 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("clone locked", result["cloneRebuild"]["message"])
         self.assertTrue(any("Requested clone rebuild failed" in item["message"] for item in result["entries"]))
 
+    async def test_debug_profiling_is_dashboard_only_and_can_stop_while_busy(self):
+        websocket = self.FakeWebSocket()
+        message = '{"type":"SET_DEBUG_PROFILING","enabled":true}'
+        with patch.object(self.server.debug_profiler, "watch") as watch:
+            await self.server.process_message(websocket, message)
+            self.assertEqual(json.loads(websocket.messages[-1])["type"], "ERROR")
+            watch.assert_not_called()
+            self.server.client_authority[websocket] = "dashboard"
+            await self.server.process_message(websocket, message)
+            watch.assert_called_once_with(websocket, True)
+            self.state.gpu_mapping_in_progress = True
+            await asyncio.wait_for(self.server.process_message(websocket, message.replace("true", "false")), 1)
+            watch.assert_called_with(websocket, False)
+
     async def test_runtime_logs_remain_readable_during_gpu_mapping_and_updates(self):
         import logging
         websocket = self.FakeWebSocket()

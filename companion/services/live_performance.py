@@ -46,6 +46,60 @@ class FrameHistory:
                 "status": "" if fresh else "Waiting for application frames..."}
 
 
+def stream_frames(session, filters, lock, consume):
+    """Read a private PresentMon CSV stream on a worker and reclaim only its own ETW session."""
+    process = None
+    try:
+        command = [session["exe"], *filters, "--output_stdout", "--no_console_stats",
+                   "--session_name", session["name"], "--terminate_on_proc_exit"]
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8-sig", errors="replace", bufsize=1,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        with lock:
+            session["process"] = process
+            if session["stop"].is_set():
+                process.terminate()
+        header = None
+        for cells in csv.reader(process.stdout):
+            if session["stop"].is_set():
+                break
+            if not header and cells and "access denied" in cells[0].casefold():
+                session["error"] = "PresentMon access denied. Check Windows trace permissions."
+            if "ProcessID" in cells and ("FrameTime" in cells or "MsBetweenPresents" in cells):
+                header = cells
+            elif header:
+                with lock:
+                    consume(dict(zip(header, cells)), time.monotonic())
+    finally:
+        # Only terminate this graph's uniquely named ETW session. Other
+        # captures, diagnostics and benchmark sessions are never stopped.
+        if process is not None:
+            try:
+                subprocess.run([session["exe"], "--session_name", session["name"],
+                                "--terminate_existing_session"], timeout=2,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=1)
+            if process.stdout:
+                process.stdout.close()
+
+
+def stop_stream(session):
+    session["stop"].set()
+    process = session.get("process")
+    if process and process.poll() is None:
+        try:
+            process.terminate()
+        except OSError:
+            pass
+
+
 class LivePerformanceGraph:
     def __init__(self, state, indicator, executable):
         self.state, self.indicator, self.executable = state, indicator, executable
@@ -82,13 +136,7 @@ class LivePerformanceGraph:
         with self._lock:
             session, self._session = self._session, None
             if session:
-                session["stop"].set()
-                process = session["process"]
-                if process and process.poll() is None:
-                    try:
-                        process.terminate()
-                    except OSError:
-                        pass
+                stop_stream(session)
             workers = list(self._workers)
             self.indicator.set_performance_graph(None)
         if wait:
@@ -96,51 +144,15 @@ class LivePerformanceGraph:
                 worker.join(timeout=5)
 
     def _capture(self, session):
-        process = None
         try:
-            command = [session["exe"], "--process_id", str(session["history"].pid),
-                       "--output_stdout", "--no_console_stats", "--session_name", session["name"],
-                       "--terminate_on_proc_exit"]
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                text=True, encoding="utf-8-sig", errors="replace", bufsize=1,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-            with self._lock:
-                session["process"] = process
-                if session["stop"].is_set():
-                    process.terminate()
-            header = None
-            for raw in process.stdout:
-                if session["stop"].is_set():
-                    break
-                cells = next(csv.reader([raw]))
-                if "ProcessID" in cells and ("FrameTime" in cells or "MsBetweenPresents" in cells):
-                    header = cells
-                elif header:
-                    with self._lock:
-                        session["history"].add(dict(zip(header, cells)), time.monotonic())
+            stream_frames(session, ["--process_id", str(session["history"].pid)], self._lock,
+                          session["history"].add)
             if not session["stop"].is_set():
                 self.indicator.log("Live graph capture ended; check PresentMon and the application", kind="error")
         except (OSError, ValueError):
             if not session["stop"].is_set():
                 self.indicator.log("Could not start the live graph; check PresentMon installation", kind="error")
         finally:
-            # Only terminate this graph's uniquely named ETW session. Other
-            # captures, diagnostics and benchmark sessions are never stopped.
-            if process is not None:
-                try:
-                    subprocess.run([session["exe"], "--session_name", session["name"],
-                                    "--terminate_existing_session"], timeout=2,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-                try:
-                    process.wait(timeout=1)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=1)
-                if process.stdout:
-                    process.stdout.close()
             with self._lock:
                 if self._session is session:
                     self._session = None

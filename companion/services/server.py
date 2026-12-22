@@ -58,6 +58,7 @@ from .profile_icons import ProfileIconService
 from .reshade_overlay import ReShadeOverlayController
 from .overlay_shortcuts import validate_overlay_hotkeys, parse_shortcut, reshade_key_data
 from .live_performance import LivePerformanceGraph
+from .debug_profiler import DebugProfiler
 from ..ui.icons import lightning_icon_png
 from ..ui.path_picker import choose_dlssnr_runtime, choose_general_setting_path
 from ..ui.dashboard_window import dashboard_css_rect_to_client_pixels, dashboard_window_handle, open_dashboard_window
@@ -120,6 +121,7 @@ class CompanionWebSocketServer:
         self.on_installer_launched = on_installer_launched
         self.proxy_menu = proxy_menu or getattr(process_watcher, "proxy_menu", None)
         self.config: AppConfig = profile_manager.config
+        self.debug_profiler = DebugProfiler(self)
         self.live_performance = LivePerformanceGraph(state, self.automation.overlay_indicator,
                                                      self._presentmon_executable)
         self.reshade_overlay = ReShadeOverlayController(
@@ -253,6 +255,7 @@ class CompanionWebSocketServer:
         logger.info(f"WebSocket server listening on ws://{self.config.host}:{self.config.port}/ws")
 
     async def stop(self) -> None:
+        await self.debug_profiler.stop()
         self.gpu_index_refresh.stop()
         if self._gpu_calibration_task:
             await asyncio.shield(self._gpu_calibration_task)
@@ -414,7 +417,7 @@ class CompanionWebSocketServer:
                     # Read health checks independently of ordered save/install
                     # requests, including while they await worker threads.
                     await websocket.send(json.dumps({"type": "PONG", "timestamp": parsed.get("timestamp")}))
-                elif isinstance(parsed, dict) and parsed.get("type") == "GET_RUNTIME_LOGS":
+                elif isinstance(parsed, dict) and parsed.get("type") in ("GET_RUNTIME_LOGS", "SET_DEBUG_PROFILING"):
                     # Logs stay readable while diagnostics/install requests own the queue.
                     await self._process_message(websocket, message)
                 else:
@@ -422,6 +425,7 @@ class CompanionWebSocketServer:
         except ConnectionClosed:
             pass
         finally:
+            self.debug_profiler.watch(websocket, False)
             # Finish the in-flight operation, but do not start queued work for
             # a window that is gone. In particular, startup status requests may
             # otherwise initiate downloads during teardown.
@@ -447,7 +451,7 @@ class CompanionWebSocketServer:
             parsed = json.loads(raw_message)
         except (ValueError, TypeError):
             parsed = None
-        if isinstance(parsed, dict) and parsed.get("type") == "GET_RUNTIME_LOGS":
+        if isinstance(parsed, dict) and parsed.get("type") in ("GET_RUNTIME_LOGS", "SET_DEBUG_PROFILING"):
             return await self._process_message(websocket, raw_message)
         # Keep incoming editor/save/install requests in order while the short
         # idle transaction owns LS. The UI remains responsive and drafts stay
@@ -576,7 +580,7 @@ class CompanionWebSocketServer:
             msg_type = msg.get("type")
 
             dashboard_messages = {
-                "GET_RUNTIME_LOGS",
+                "GET_RUNTIME_LOGS", "SET_DEBUG_PROFILING",
                 "REBUILD_CLONED_INSTALLATION",
                 "CLEAN_INSTALL", "GET_CLEAN_INSTALL_STATUS",
                 "TRIM_PROFILE_BACKUPS",
@@ -626,6 +630,9 @@ class CompanionWebSocketServer:
             if msg_type in extension_messages and authority not in {"dashboard", "extension"}:
                 raise PermissionError("Automation messages require an authorized local client")
 
+            if msg_type == "SET_DEBUG_PROFILING":
+                self.debug_profiler.watch(websocket, msg.get("enabled") is True)
+                return
             if msg_type == "GET_RUNTIME_LOGS":
                 since = msg.get("since", 0)
                 if type(since) is not int or since < 0:

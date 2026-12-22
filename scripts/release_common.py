@@ -11,11 +11,37 @@ import sys
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 MARKER = re.compile(r"@(\d+\.\d+\.\d+)(?![\d.])")
 RELEASE_TAG = re.compile(r"v?(\d+\.\d+\.\d+)(-beta)?")
-
+NOTES_FILE = "RELEASE_NOTES.md"
 
 
 class ReleaseError(RuntimeError):
     pass
+
+
+def notes_for_tag(text: str, tag: str) -> str:
+    """Read exactly one Markdown section, including any level-three headings."""
+    sections = re.split(r"^## ([^\n]+)$", text, flags=re.MULTILINE)
+    matches = [body.strip() for title, body in zip(sections[1::2], sections[2::2]) if title.strip() == tag]
+    if len(matches) != 1 or not matches[0]:
+        raise ReleaseError(f"Expected one nonempty '## {tag}' section in {NOTES_FILE}.")
+    return matches[0]
+
+
+def stamp_notes(text: str, tag: str, *, automatic: str | None = None) -> str:
+    """Keep pending manual notes intact when an automated add-on build intervenes."""
+    if re.search(rf"^## {re.escape(tag)}[ \t]*$", text, re.MULTILINE):
+        raise ReleaseError(f"{NOTES_FILE} already has an entry for {tag}.")
+    heading = "## Unreleased"
+    before, found, rest = text.partition(heading + "\n")
+    if not found or re.search(r"^## ", before, re.MULTILINE):
+        raise ReleaseError(f"Start {NOTES_FILE} with '{heading}'.")
+    if automatic is None:
+        notes_for_tag(text, "Unreleased")
+        return f"{before}{heading}\n\n## {tag}\n{rest}"
+    boundary = re.search(r"^## ", rest, re.MULTILINE)
+    index = boundary.start() if boundary else len(rest)
+    pending = (before + found + rest[:index]).rstrip()
+    return f"{pending}\n\n## {tag}\n\n{automatic.strip()}\n\n{rest[index:]}".rstrip() + "\n"
 
 
 def version_tuple(value: str) -> tuple[int, int, int]:
@@ -109,11 +135,16 @@ def release(root: Path, *, remote="origin", message="Release", dry_run=False, ch
         raise ReleaseError("Remote main is ahead, diverged, or unknown locally. Fetch/pull and reconcile main first.") from error
     current = latest_version(git(root, "log", "--format=%B"), git(root, "tag", "--list"), refs)
     upcoming = next_version(current, channel=channel)
+    tag = release_tag(upcoming, channel=channel)
+    notes_path = root / NOTES_FILE
+    original = notes_path.read_text(encoding="utf-8")
+    stamped = stamp_notes(original, tag)
     commit_message = f"@{upcoming} [{channel}] {message.strip()}"
     status = git(root, "status", "--short", "--untracked-files=all")
     if not status:
         raise ReleaseError("No changes to release. Nothing was staged, committed or pushed.")
     print(f"{channel.capitalize()} release {current} -> {upcoming}")
+    print(f"Notes for {tag}:\n{notes_for_tag(stamped, tag)}\n")
     print(f"Destination: {remote}/main ({push_urls[0]})")
     print(f"Commit: {commit_message}\n\nAll non-ignored changes will be staged, including deletions:\n{status}")
     if dry_run:
@@ -123,6 +154,9 @@ def release(root: Path, *, remote="origin", message="Release", dry_run=False, ch
         raise ReleaseError("HEAD changed during preflight. Run the script again.")
     if git(root, "status", "--short", "--untracked-files=all") != status:
         raise ReleaseError("The file list changed during preflight. Review it and run the script again.")
+    if notes_path.read_text(encoding="utf-8") != original:
+        raise ReleaseError("Release notes changed during preflight. Run the script again.")
+    notes_path.write_text(stamped, encoding="utf-8", newline="\n")
     git(root, "add", "--all", "--", ".")
     git(root, "commit", "-m", commit_message)
     commit = git(root, "rev-parse", "HEAD")

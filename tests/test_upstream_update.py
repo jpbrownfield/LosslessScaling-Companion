@@ -37,6 +37,7 @@ class UpstreamUpdateTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         for path in (updater.LOCK, updater.HOST):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / updater.NOTES_FILE).write_text("## Unreleased\n\nPending work.\n\n## v4.5.9-beta\n\nOld.\n")
         (self.root / updater.LOCK).write_text(json.dumps(pin()))
         (self.root / updater.HOST).write_text('MANAGED_HOST_VERSION = "build-5-lsc.7"\nOTHER = "keep"\n')
         self.git = patch.object(updater, "git", side_effect=self.git_result).start()
@@ -169,6 +170,10 @@ class UpstreamUpdateTests(unittest.TestCase):
         self.assertEqual(plan["release_tag"], "v4.5.10-beta")
         self.assertEqual(plan["source_sha"], SOURCE)
         commits = [call.args[1] for call in api.api.call_args_list if call.args[0].endswith("/git/commits")]
+        tree = next(c.args[1]["tree"] for c in api.api.call_args_list if c.args[0].endswith("/git/trees"))
+        notes = next(item["content"] for item in tree if item["path"] == updater.NOTES_FILE)
+        self.assertIn("## Unreleased\n\nPending work.\n\n## v4.5.10-beta\n\n" + updater.addon_notes("build-6"), notes)
+        self.assertIn("## v4.5.9-beta\n\nOld.", notes)
         self.assertEqual(commits[0]["parents"], [BASE])
         self.assertEqual(commits[0]["message"], "@4.5.10 [beta] Update FriedSnowman addon manager to build-6")
         writes = [call for call in api.api.call_args_list if len(call.args) > 1]

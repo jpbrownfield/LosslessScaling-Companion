@@ -117,7 +117,7 @@ test('saved settings are requested before slower graphics and addon probes', () 
   const sent = [];
   const socket = {send: value => sent.push(JSON.parse(value).type)};
   const context = vm.createContext({socket, ws: socket, lastStateRevision: 0,
-    startHeartbeat() {}, publishEditorActivity() {}, addonEditorUnsaved: false});
+    startHeartbeat() {}, syncDebugProfiling() {}, publishEditorActivity() {}, addonEditorUnsaved: false});
   const onOpen = html.slice(html.indexOf('      ws.onopen = () => {'), html.indexOf('      ws.onmessage = (event) => {'));
   vm.runInContext(onOpen, context);
   socket.onopen();

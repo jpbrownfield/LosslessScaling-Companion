@@ -20,7 +20,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.release_common import ReleaseError, git, latest_version, next_version, parse_release_tag, release_tag, version_tuple
+from scripts.release_common import (NOTES_FILE, ReleaseError, git, latest_version, next_version,
+                                    parse_release_tag, release_tag, stamp_notes, version_tuple)
 
 UPSTREAM = "FriedSnowman/ls-addon-manager"
 LOCK = "native/addon_manager/upstream.lock.json"
@@ -55,6 +56,11 @@ class GitHub:
             if missing_ok and error.code == 404:
                 return None
             raise UpdateError(f"GitHub {method or ('POST' if data is not None else 'GET')} {path}: HTTP {error.code}") from error
+
+
+def addon_notes(tag):
+    return (f"**Addon Manager.** Companion now includes [FriedSnowman {tag}]"
+            f"(https://github.com/{UPSTREAM}/releases/tag/{tag}).")
 
 
 def build_number(tag):
@@ -208,6 +214,8 @@ def prepare(root, api, repository):
     else:
         if pending:
             raise UpdateError("The pending release's candidate branch is missing; review it manually")
+        files[NOTES_FILE] = stamp_notes((root / NOTES_FILE).read_text(encoding="utf-8"),
+                                        release_tag(version, channel="beta"), automatic=addon_notes(tag))
         tree = api.api(f"/repos/{repository}/git/commits/{base}")["tree"]["sha"]
         tree = api.api(f"/repos/{repository}/git/trees", {"base_tree": tree, "tree": [
             {"path": path, "mode": "100644", "type": "blob", "content": content} for path, content in files.items()]})["sha"]
@@ -282,14 +290,10 @@ def publish(plan, api, directory, *, run=subprocess.run):
         if version_tuple(parse_release_tag(latest["tag_name"])[0]) >= version_tuple(plan["version"]):
             raise UpdateError("A newer or equal Companion release was published during validation")
     notes = directory / "upstream-release-notes.md"
-    notes.write_text(f"{marker(plan['upstream_tag'])}\n\n"
-        f"Updates the Companion-built addon host to [FriedSnowman {plan['upstream_tag']}]"
-        f"(https://github.com/{UPSTREAM}/releases/tag/{plan['upstream_tag']}).\n\n"
-        f"Upstream commit: `{plan['upstream_commit']}`\n\nBase commit: `{plan['base_sha']}`\n\n"
-        "Includes Companion's integration patches, unchanged upstream addon binaries and matching source/licences.\n\n"
-        "The Windows application build, application tests, native host smoke tests and NR routing tests passed. "
-        "Live GPU image quality and performance were not benchmarked by this workflow.\n",
-        encoding="utf-8")
+    # Keep recovery identifiers in the draft without cluttering the public notes.
+    notes.write_text(f"{marker(plan['upstream_tag'])}\n\n{addon_notes(plan['upstream_tag'])}\n\n"
+                     f"<!-- Upstream commit: `{plan['upstream_commit']}`\nBase commit: `{plan['base_sha']}` -->\n",
+                     encoding="utf-8")
 
     def gh(*args):
         run(["gh", "release", *args, "--repo", repo], check=True)

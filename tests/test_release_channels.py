@@ -56,6 +56,7 @@ class ReleaseChannelTests(unittest.TestCase):
         self.assertEqual(resolve(ref_type="branch",ref_name="main",message="Document @1.2.0 examples")["tag"], "")
 
     def artifacts(self, directory, *, signed=False):
+        (directory/"notes.md").write_text("## Unreleased\n\nNext.\n\n## v0.10.0\n\nFull.\n\n## v0.9.10-beta\n\nBeta.\n")
         for name in ASSETS:
             blob = (name+" fixture").encode()
             (directory/name).write_bytes(blob)
@@ -73,8 +74,12 @@ class ReleaseChannelTests(unittest.TestCase):
             calls = []
             def run(args, **kwargs):
                 calls.append(args)
+                if args[2] in ("create", "edit"):
+                    self.assertEqual(kwargs["input"], "Beta.")
+                    self.assertIn("--notes-file", args)
+                    self.assertNotIn("--generate-notes", args)
                 return SimpleNamespace(returncode=1 if "view" in args else 0, stdout="")
-            publish(directory,tag="v0.9.10-beta",channel="beta",source="a"*40,run=run)
+            publish(directory,tag="v0.9.10-beta",channel="beta",source="a"*40,run=run,notes_path=directory/"notes.md")
             self.assertIn("--prerelease", calls[-1])
             self.assertIn("--latest=false", calls[-1])
             self.assertIn("--draft", calls[1])
@@ -96,9 +101,11 @@ class ReleaseChannelTests(unittest.TestCase):
                 calls = []
                 def run(args, **kwargs):
                     calls.append(args)
+                    if args[2] in ("create", "edit"):
+                        self.assertEqual(kwargs["input"], "Full.")
                     return SimpleNamespace(returncode=1 if args[1:4] == ["release","view","v0.10.0"] else 0,
                                            stdout=json.dumps({"tagName":latest}))
-                publish(directory,tag="v0.10.0",channel="full",source="a"*40,run=run)
+                publish(directory,tag="v0.10.0",channel="full",source="a"*40,run=run,notes_path=directory/"notes.md")
                 self.assertIn("--prerelease=false", calls[-1])
                 self.assertIn(expected_flag, calls[-1])
             (directory/ASSETS[0]).write_bytes(b"tampered")

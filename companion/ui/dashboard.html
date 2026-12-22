@@ -565,6 +565,44 @@
       .addon-page-intro { align-items:stretch; flex-direction:column; gap:12px; }
       .addon-host-main, .addon-host-runtime { padding:18px; }
     }
+    .profiler-content { container: profiler / inline-size; }
+    .profiler-meta, .profiler-route { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+    .profiler-meta { color:var(--text-muted); font-size:12px; }
+    #profilerStatus { display:flex; align-items:center; gap:8px; }
+    #profilerStatus::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--text-muted); }
+    #profilerStatus.live::before { background:#34d399; box-shadow:0 0 0 4px #34d39918; }
+    .profiler-route { display:grid; grid-template-columns:1fr 1.4fr 1fr; align-items:start; padding:15px 0; }
+    .profiler-route dt, .profiler-kicker { font-size:10px; font-weight:650; letter-spacing:1px; text-transform:uppercase; color:var(--text-muted); }
+    .profiler-route dd { font-size:13px; font-weight:600; margin-top:3px; overflow-wrap:anywhere; }
+    .profiler-row { display:grid; grid-template-columns:minmax(218px,30%) minmax(0,1fr); gap:28px; align-items:center; padding:17px 0; border-top:1px solid var(--card-border); }
+    .profiler-row:last-child { padding-bottom:0; }
+    .profiler-row h3 { margin:2px 0 8px; font-size:14px; line-height:1.35; overflow-wrap:anywhere; }
+    .profiler-kicker.rendering { color:var(--accent); }
+    .profiler-value { display:flex; align-items:center; gap:8px; font-size:12px; margin-top:4px; }
+    .profiler-value i { width:12px; border-top:3px solid var(--trace); border-radius:2px; }
+    .profiler-value.cap i { border-top:2px dashed var(--trace); }
+    .profiler-value strong { margin-left:auto; font-size:16px; font-weight:600; font-variant-numeric:tabular-nums; }
+    .profiler-value small { color:var(--text-muted); width:22px; font-size:11px; }
+    .profiler-detail { margin-top:7px; color:var(--text-muted); font-size:12px; line-height:1.4; overflow-wrap:anywhere; }
+    .profiler-plot { min-width:0; position:relative; padding:6px 0 18px 35px; color:var(--text-muted); font-size:10px; font-variant-numeric:tabular-nums; }
+    .profiler-plot svg { width:100%; height:98px; display:block; overflow:visible; background:linear-gradient(to right,#94a3b81a 1px,transparent 1px) 0 0 / 25% 100%,linear-gradient(#94a3b828 1px,transparent 1px) 0 0 / 100% 25%,#0b111a52; border-bottom:1px solid #94a3b828; }
+    .profiler-plot span { position:absolute; right:calc(100% - 27px); line-height:12px; }
+    .profiler-plot footer { display:flex; justify-content:space-between; position:absolute; left:35px; right:0; bottom:0; }
+    @container profiler (max-width:590px) {
+      .profiler-row { grid-template-columns:200px minmax(0,1fr); gap:14px; }
+      .profiler-route { grid-template-columns:1fr; gap:8px; }
+    }
+    @container profiler (430px <= width <= 515px) or (max-width:240px) {
+      .profiler-plot footer > :nth-child(even) { display:none; }
+    }
+    @container profiler (max-width:200px) {
+      .profiler-value { gap:4px; }
+      .profiler-value span { min-width:0; overflow-wrap:anywhere; }
+      .profiler-value strong { font-size:14px; }
+    }
+    @container profiler (width < 430px) {
+      .profiler-row { grid-template-columns:minmax(0,1fr); gap:12px; }
+    }
   </style>
 </head>
 <body>
@@ -967,6 +1005,18 @@
 
       </div>
       <div class="settings-content">
+        <section class="settings-group" aria-labelledby="profilerTitle">
+          <h2 id="profilerTitle" class="settings-group-title">Live profiling</h2>
+          <div class="settings-group-content profiler-content">
+            <div class="profiler-meta"><span id="profilerStatus" role="status">Waiting for data</span><span>Last 60 seconds &middot; Updated every second</span></div>
+            <dl class="profiler-route">
+              <div><dt>Source</dt><dd id="profilerSource">&mdash;</dd></div>
+              <div><dt>Rendering GPU</dt><dd id="profilerGpu">&mdash;</dd></div>
+              <div><dt>Output display</dt><dd id="profilerDisplay">&mdash;</dd></div>
+            </dl>
+            <div id="profilerRows"></div>
+          </div>
+        </section>
         <section class="settings-group" aria-labelledby="runtimeLogTitle">
           <h2 id="runtimeLogTitle" class="settings-group-title">Log</h2>
           <div class="settings-group-content">
@@ -1772,6 +1822,7 @@
         // Only an authoritative state message enables the controls.
         lastStateRevision = -1;
         startHeartbeat(socket);
+        syncDebugProfiling();
         ws.send(JSON.stringify({ type: 'GET_GENERAL_SETTINGS' }));
         ws.send(JSON.stringify({ type: 'GET_PROFILE_SUMMARIES' }));
         ws.send(JSON.stringify({ type: 'GET_GRAPHICS_STATUS' }));
@@ -1794,6 +1845,7 @@
           const msg = JSON.parse(event.data);
           wsLastReceived = Date.now();
           if (msg.type === 'PONG') return;
+          if (msg.type === 'DEBUG_PROFILE') { receiveDebugProfile(msg); return; }
           if (msg.type === 'RUNTIME_LOGS') { receiveRuntimeLogs(msg); return; }
           if (msg.type === 'CLONE_REBUILD_STATUS') { renderCloneRebuildStatus(msg); return; }
           if (Number.isInteger(msg.stateRevision)) {
@@ -2176,6 +2228,7 @@
 
       ws.onclose = (event) => {
         if (socket !== ws) return;
+        syncDebugProfiling(false);
         if (profileBackupTrimBusy) showProfileBackupTrim(false, 'Disconnected before the cleanup result was received.');
         stopHeartbeat();
         setCompanionConnected(false);
@@ -4379,6 +4432,147 @@
       });
     };
 
+    const profilerHistory = [];
+    let profilerTimer = null;
+    let profilerSocket = null;
+
+    function clearProfiler(status) {
+      profilerHistory.length = 0;
+      document.getElementById('profilerRows').replaceChildren();
+      for (const id of ['profilerSource', 'profilerGpu', 'profilerDisplay']) document.getElementById(id).textContent = '\u2014';
+      const label = document.getElementById('profilerStatus');
+      label.textContent = status;
+      label.classList.remove('live');
+    }
+
+    function syncDebugProfiling(allow = true) {
+      const active = allow && !document.hidden && !document.getElementById('testingPanel').hidden
+        && ws?.readyState === WebSocket.OPEN;
+      if (active && profilerSocket === ws) return;
+      clearInterval(profilerTimer);
+      profilerTimer = null;
+      if (profilerSocket?.readyState === WebSocket.OPEN) {
+        profilerSocket.send(JSON.stringify({type: 'SET_DEBUG_PROFILING', enabled: false}));
+      }
+      profilerSocket = null;
+      clearProfiler(active ? 'Starting live profiling...' : 'Profiling paused');
+      if (!active) return;
+      profilerSocket = ws;
+      const renew = () => {
+        if (profilerSocket?.readyState === WebSocket.OPEN)
+          profilerSocket.send(JSON.stringify({type: 'SET_DEBUG_PROFILING', enabled: true}));
+      };
+      renew();
+      profilerTimer = setInterval(renew, 2000);
+    }
+    document.addEventListener('visibilitychange', () => syncDebugProfiling());
+    window.addEventListener('pagehide', () => syncDebugProfiling(false));
+    window.addEventListener('pageshow', () => syncDebugProfiling());
+
+    function profilerPath(points, maximum, stepped) {
+      let path = '', previous;
+      for (const [age, value] of points) {
+        if (!Number.isFinite(value)) { previous = null; continue; }
+        const x = (600 - age * 10).toFixed(1);
+        const y = (100 - 100 * value / maximum).toFixed(1);
+        if (previous == null || previous - age > 2.5) path += 'M' + x + ' ' + y;
+        else path += stepped ? 'H' + x + 'V' + y : 'L' + x + ' ' + y;
+        previous = age;
+      }
+      return path;
+    }
+
+    function profilerElement(parent, tag, text, className) {
+      const el = document.createElement(tag);
+      if (className) el.className = className;
+      if (text != null) el.textContent = text;
+      parent.appendChild(el);
+      return el;
+    }
+
+    function profilerRow(parent, kicker, title, traces, detail, rendering = false) {
+      const row = profilerElement(parent, 'section', null, 'profiler-row');
+      const metrics = profilerElement(row, 'div');
+      if (kicker) profilerElement(metrics, 'div', kicker, 'profiler-kicker' + (rendering ? ' rendering' : ''));
+      profilerElement(metrics, 'h3', title);
+      const latest = profilerHistory.at(-1);
+      const unit = kicker ? '%' : 'FPS';
+      const plot = profilerElement(row, 'div', null, 'profiler-plot');
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 600 100');
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', title + ' over the last 60 seconds');
+      plot.appendChild(svg);
+      const maximum = kicker ? 100 : Math.max(60, Math.ceil(Math.max(...profilerHistory.flatMap(
+        point => traces.map(t => t.read(point) || 0))) / 30) * 30);
+      for (const [label, top] of [[maximum, 0], [maximum / 2, 49], [0, 98]]) {
+        profilerElement(plot, 'span', label).style.top = top + 'px';
+      }
+      const axis = profilerElement(plot, 'footer');
+      for (const time of ['60s ago', '45s', '30s', '15s', 'Now']) profilerElement(axis, 'div', time);
+      for (const trace of traces) {
+        const value = trace.read(latest);
+        const metric = profilerElement(metrics, 'div', null, 'profiler-value' + (trace.cap ? ' cap' : ''));
+        metric.style.setProperty('--trace', trace.color);
+        profilerElement(metric, 'i');
+        profilerElement(metric, 'span', trace.label);
+        profilerElement(metric, 'strong', Number.isFinite(value) ? (trace.cap ? String(value) : value.toFixed(1)) : '\u2014');
+        profilerElement(metric, 'small', unit);
+        const path = document.createElementNS(svg.namespaceURI, 'path');
+        const points = profilerHistory.map(point => [latest.time - point.time, trace.read(point)]);
+        path.setAttribute('d', profilerPath(points, maximum, trace.cap));
+        path.setAttribute('vector-effect', 'non-scaling-stroke');
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', trace.color);
+        path.setAttribute('stroke-width', trace.cap ? '1.5' : '2');
+        if (trace.cap) path.setAttribute('stroke-dasharray', '5 4');
+        svg.appendChild(path);
+      }
+      if (detail) profilerElement(metrics, 'p', detail, 'profiler-detail');
+    }
+
+    function receiveDebugProfile(msg) {
+      if (!profilerSocket || document.hidden || document.getElementById('testingPanel').hidden) return;
+      const now = performance.now() / 1000;
+      const previous = profilerHistory.at(-1);
+      if (previous && (previous.sourcePid !== msg.sourcePid || previous.lsPid !== msg.lsPid)) profilerHistory.length = 0;
+      profilerHistory.push({...msg, time: now});
+      while (profilerHistory.length > 61 || now - profilerHistory[0].time > 60) profilerHistory.shift();
+      const status = document.getElementById('profilerStatus');
+      status.textContent = msg.status;
+      status.classList.toggle('live', msg.status === 'Live');
+      document.getElementById('profilerSource').textContent = msg.sourceName || '\u2014';
+      document.getElementById('profilerGpu').textContent = msg.renderingGpu || '\u2014';
+      document.getElementById('profilerDisplay').textContent = msg.outputDisplay || '\u2014';
+      const rows = document.getElementById('profilerRows');
+      const fragment = document.createDocumentFragment();
+      const traces = [
+        {label: 'Source', color: '#38bdf8', read: p => p.sourceFps},
+        {label: 'Scaled', color: '#34d399', read: p => p.scaledFps},
+      ];
+      let detail = 'RTSS inactive';
+      if (msg.rtss) {
+        traces.push({label: 'RTSS cap', color: '#fbbf24', cap: true, read: p => p.rtss?.limit});
+        const changes = profilerHistory.slice(1).map((point, i) => [profilerHistory[i].rtss?.limit, point.rtss?.limit])
+          .filter(([a,b]) => Number.isFinite(a) && Number.isFinite(b) && a !== b);
+        const last = changes.at(-1);
+        const method = {nvidia_reflex: 'Reflex', async: 'Async', front_edge_sync: 'Front edge', back_edge_sync: 'Back edge'};
+        detail = [msg.rtss.mode === 'dynamic' ? 'Dynamic' : 'Static', method[msg.rtss.method],
+          last && ('Last change ' + last.join(' \u2192 ') + ' FPS'), msg.rtss.message].filter(Boolean).join(' \u00b7 ');
+      }
+      profilerRow(fragment, '', 'Frame rate', traces, detail);
+      (msg.gpus || []).forEach((gpu, index) => {
+        const usage = (point, type) => point.gpus?.find(item => item.id === gpu.id)?.[type];
+        profilerRow(fragment, 'GPU ' + index + (gpu.rendering ? ' \u00b7 Rendering' : ''), gpu.name, [
+          {label: 'Game', color: '#38bdf8', read: p => usage(p, 'game')},
+          {label: 'Lossless Scaling', color: '#34d399', read: p => usage(p, 'ls')},
+        ], '', gpu.rendering);
+      });
+      if (!msg.gpus?.length) profilerElement(fragment, 'p', 'GPU engine counters unavailable.', 'profiler-detail');
+      rows.replaceChildren(fragment);
+    }
+
     let runtimeLogEntries = [];
     let runtimeLogCursor = 0;
     let runtimeLogSession = '';
@@ -4809,6 +5003,7 @@
       if (!majorDashboardPanels.includes(panel)) return;
       closeDashboardSubsections();
       majorDashboardPanels.forEach(candidate => { candidate.hidden = candidate !== panel; });
+      syncDebugProfiling();
       if (panel === testingPanel) requestRuntimeLogs();
       document.getElementById('settingsArea').hidden = panel === profilesPanel;
       syncDashboardNavigation(panel);
