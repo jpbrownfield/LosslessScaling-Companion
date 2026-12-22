@@ -39,7 +39,7 @@ Name: "{autodesktop}\LS Companion"; Filename: "{app}\LosslessCompanion.exe"; Tas
 
 [Run]
 Filename: "{app}\LosslessCompanion.exe"; Description: "Launch LS Companion as administrator"; Flags: nowait postinstall skipifsilent runascurrentuser
-Filename: "{app}\LosslessCompanion.exe"; Flags: nowait runascurrentuser; Check: IsAutomaticUpdate
+Filename: "{app}\LosslessCompanion.exe"; Parameters: "{code:UpdateLaunchParameters}"; Flags: nowait runascurrentuser; Check: IsAutomaticUpdate
 
 [Code]
 var
@@ -55,6 +55,13 @@ function CloseHandle(Handle: THandle): Boolean;
 function IsAutomaticUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:AUTOMATICUPDATE|0}') = '1';
+end;
+
+function UpdateLaunchParameters(Param: String): String;
+begin
+  Result := '';
+  if ExpandConstant('{param:REOPENDASHBOARD|0}') = '1' then
+    Result := '--reopen-dashboard';
 end;
 
 function WebView2Installed: Boolean;
@@ -98,7 +105,7 @@ begin
   if not IsAutomaticUpdate or AutomaticUpdateSucceeded then exit;
   PreviousApplication := ExpandConstant('{param:DIR|}') + '\LosslessCompanion.exe';
   if FileExists(PreviousApplication) then
-    Exec(PreviousApplication, '', ExtractFileDir(PreviousApplication), SW_SHOWNORMAL, ewNoWait, ResultCode);
+    Exec(PreviousApplication, UpdateLaunchParameters(''), ExtractFileDir(PreviousApplication), SW_SHOWNORMAL, ewNoWait, ResultCode);
 end;
 
 function WaitForCompanion: Boolean;

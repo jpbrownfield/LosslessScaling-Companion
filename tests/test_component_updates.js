@@ -34,6 +34,7 @@ function dashboard() {
     addonDownloadIsCurrent: () => false,
     addonVersionIsCurrent: (current, latest) => current === latest,
     normalizedAddonVersion: value => String(value || '').replace(/^v/, ''),
+    addonVendorDetected: () => true, dlssnrRuntimes: [],
     confirmDialog: async () => true,
     crypto: {randomUUID: () => 'test-operation'},
     ws: {readyState: 1, send: message => sent.push(JSON.parse(message))}, WebSocket: {OPEN: 1},
@@ -123,3 +124,29 @@ for (const downloaded of [false, true]) {
     assert.equal(nodes.get('checkCompanionUpdateBtn').disabled, true);
   });
 }
+
+test('host offers the RHI model only on NVIDIA when missing and checked', async () => {
+  for (const [nvidia, installed, checked, expected] of [
+    [true, false, true, true], [true, true, true, false],
+    [false, false, true, false], [true, false, false, false]
+  ]) {
+    const {context, sent} = dashboard();
+    context.document.getElementById('includeNvidiaNr').checked = checked;
+    context.addonVendorDetected = () => nvidia;
+    context.dlssnrRuntimes = installed ? [{}] : [];
+    let asked = false;
+    context.confirmDialog = async message => { asked = true; assert.match(message, /unsigned.*RHI/); return true; };
+    await context.installGraphicsAddon('ls-addon-manager');
+    assert.equal(asked, expected);
+    assert.equal(sent[0].acceptCommunityRuntime, expected);
+  }
+});
+
+test('declining a community download cancels both direct and combined installs', async () => {
+  const {context, sent} = dashboard();
+  context.document.getElementById('includeNvidiaNr').checked = true;
+  context.confirmDialog = async () => false;
+  await context.installGraphicsAddon('ls-addon-manager');
+  await context.installGraphicsAddon('dlssnr-community-runtime');
+  assert.equal(sent.length, 0);
+});

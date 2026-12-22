@@ -138,8 +138,8 @@ class RtssProfileManager:
         if root is None:
             raise RuntimeError("RTSS is not installed or its install directory could not be detected")
         process_name = self._target_process(profile)
-        if previous and previous.rtss.enabled:
-            previous_name = previous.rtss.managed_target_process or self._target_process(previous)
+        if previous and previous.rtss.enabled and previous.rtss.managed_target_process:
+            previous_name = previous.rtss.managed_target_process
             if previous_name.casefold() != process_name.casefold():
                 self.remove_profile(previous, configured_path)
                 previous = None
@@ -166,8 +166,13 @@ class RtssProfileManager:
         else:
             original = {key: self._get_value(text, "Framerate", key) for key in MANAGED_KEYS}
 
-        if created and not text:
-            text = marker + "\n"
+        if not exists:
+            # Seed the new application via RTSS so it inherits the user's
+            # detection and OSD defaults. Never save to the Global profile.
+            self._create_application_profile(root, process_name)
+            if profile_path.is_file():
+                text = self._read_text(profile_path)
+            text = marker + "\n" + text
         values = {
             "Limit": framerate_limit if framerate_limit is not None else profile.rtss.framerate_limit,
             "LimitDenominator": 1,
@@ -240,10 +245,19 @@ class RtssProfileManager:
         profile.rtss.original_values = {}
 
     @staticmethod
+    def target_name(profile: Profile) -> Optional[str]:
+        """Return the first executable, or None for an untargeted draft/template."""
+        for name in (profile.target_process, *profile.target_processes):
+            if name and name.strip():
+                return name.strip()
+        for path in (profile.target_executable_path, *profile.target_executable_paths):
+            if path and path.strip():
+                return Path(path.strip()).name
+        return None
+
+    @staticmethod
     def _target_process(profile: Profile) -> str:
-        value = (profile.target_process or "").strip()
-        if not value and profile.target_executable_path:
-            value = Path(profile.target_executable_path).name
+        value = RtssProfileManager.target_name(profile)
         if (
             not value
             or value != Path(value).name
@@ -382,9 +396,54 @@ class RtssProfileManager:
             return raw.decode("mbcs" if os.name == "nt" else "latin-1")
 
     @staticmethod
+    def _create_application_profile(root: Path, process_name: str) -> None:
+        if os.name != "nt":
+            return
+        dll = "RTSSHooks64.dll" if ctypes.sizeof(ctypes.c_void_p) == 8 else "RTSSHooks.dll"
+        try:
+            encoded = process_name.encode("mbcs", errors="strict")
+            if encoded.decode("mbcs") != process_name:
+                return
+            with _PROFILE_API_LOCK:
+                api = ctypes.CDLL(str(root / dll))
+                for function in (api.LoadProfile, api.SaveProfile):
+                    function.argtypes = [ctypes.c_char_p]
+                    function.restype = None
+                api.LoadProfile(b"")
+                api.SaveProfile(encoded)
+        except (OSError, AttributeError, UnicodeError):
+            logging.getLogger("LSCompanion.RTSS").debug(
+                "RTSS profile API unavailable for %s, using file creation", process_name, exc_info=True)
+
+    @staticmethod
+    def _refresh_window(root: Path) -> None:
+        """Update the running RTSS GUI separately from the hooks' profile cache."""
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+            user32.FindWindowW.restype = ctypes.c_void_p
+            user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            user32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+            for title in ("RTSS", "RivaTuner Statistics Server"):
+                hwnd = user32.FindWindowW(None, title)
+                if not hwnd:
+                    continue
+                pid = ctypes.c_uint32()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if not pid.value:
+                    continue
+                exe = Path(psutil.Process(pid.value).exe())
+                if exe.name.casefold() in {"rtss.exe", "rtss64.exe"} and exe.parent.resolve() == root.resolve():
+                    user32.PostMessageW(hwnd, 0x8000 + 100, 0, 0)  # WM_RTSS_UPDATESETTINGS
+                    return
+        except (OSError, psutil.Error):
+            logging.getLogger("LSCompanion.RTSS").debug("RTSS UI refresh unavailable", exc_info=True)
+
+    @staticmethod
     def _notify_rtss(root: Path) -> bool:
         if os.name != "nt":
             return False
+        updated = False
         for dll_name in ("RTSSHooks64.dll", "RTSSHooks.dll"):
             dll_path = root / dll_name
             if not dll_path.is_file():
@@ -394,7 +453,9 @@ class RtssProfileManager:
                 update.argtypes = []
                 update.restype = None
                 update()
-                return True
+                updated = True
+                break
             except (OSError, AttributeError):
                 continue
-        return False
+        RtssProfileManager._refresh_window(root)
+        return updated

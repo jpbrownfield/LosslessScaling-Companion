@@ -824,7 +824,7 @@ class DiagnosticRunner:
         profile = next((profile for profile in profiles
                         if profile.graphics.neural_render.implementation == "lsp_neural_render"), None)
         if profile is None:
-            raise ValueError("Install the Companion add-on manager and import the x64 nvngx_dlssnr.dll runtime before running the NR benchmark reproduction.")
+            raise ValueError("Install the Companion add-on manager and download NVIDIA Neural Rendering in Add-ons or import the x64 nvngx_dlssnr.dll runtime before running the NR benchmark reproduction.")
         reshade = next((item for item in profiles if item.graphics.reshade.enabled), None)
         if reshade is None:
             raise ValueError("Install ReShade before running the HDR DLSS5 NR + ReShade benchmark reproduction.")

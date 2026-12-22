@@ -310,6 +310,10 @@ class CompanionApplication:
         async def _main_loop():
             await self.server.start()
             try:
+                # The installer passes this flag only for the update relaunch.
+                # Wait for the dashboard HTTP endpoint to be listening first.
+                if self.running and "--reopen-dashboard" in sys.argv:
+                    self.tray._open_dashboard(None, None)
                 while self.running:
                     await asyncio.sleep(1)
             finally:

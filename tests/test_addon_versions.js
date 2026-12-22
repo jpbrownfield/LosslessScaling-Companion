@@ -32,6 +32,7 @@ function dashboard() {
   });
   const context = vm.createContext({
     graphicsPackages: [], graphicsExternalSources: {}, dlssnrRuntimes: [], latestAddonVersions: {},
+    addonVendorDetected: () => true, nvidiaNrInstalled: false,
     addonUpdateItems: [], componentOperation: null, companionUpdateBusy: false,
     renderExternalSourceStatus() {}, renderNotificationBell() {}, updateNotificationsEnabled: () => true,
     componentProgressLabel: () => 'Downloading...', setGraphicsStatus() {},
@@ -143,4 +144,16 @@ test('the current host does not require legacy proxy packages or a separate mode
   context.graphicsPackages = [{provider: 'ls-addon-manager', version: 'build-7-lsc.9'}];
   context.dlssnrRuntimes = [];
   assert.equal(context.addonDownloadIsCurrent('ls-addon-manager'), true);
+});
+
+test('RHI model can be installed independently of a current host and existing imports', () => {
+  const {context, nodes} = dashboard();
+  context.renderGraphicsStatus({packages: [], nvidiaNrInstalled: false, nvidiaNrVersion: '310.9.16',
+    dlssnrRuntimes: [{filename: 'nvngx_dlssnr.dll'}]});
+  assert.equal(context.addonDownloadIsCurrent('dlssnr-community-runtime'), false);
+  assert.equal(nodes.get('includeNvidiaNrRow').hidden, true);
+  context.renderGraphicsStatus({packages: [], nvidiaNrInstalled: true, nvidiaNrVersion: '310.9.16',
+    dlssnrRuntimes: [{filename: 'nvngx_dlssnr.dll'}]});
+  assert.equal(context.addonDownloadIsCurrent('dlssnr-community-runtime'), true);
+  assert.match(nodes.get('dlssnrRuntimeStatus').textContent, /Installed RHI model 310.9.16/);
 });

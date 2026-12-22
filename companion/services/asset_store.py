@@ -204,7 +204,7 @@ class AssetStore:
         destination_dir = self.imports / digest
         destination_dir.mkdir(parents=True, exist_ok=True)
         destination = destination_dir / source_path.name
-        if not destination.exists():
+        if not destination.exists() or (expected_sha256 and self.sha256(destination) != digest):
             temp = destination.with_name(f".{destination.name}.partial")
             shutil.copy2(source_path, temp)
             os.replace(temp, destination)

@@ -370,89 +370,44 @@ class ReShadeReleaseProvider(ReleaseProvider):
 
 
 class RhiDlssNrReleaseProvider(ReleaseProvider):
-    """Resolve RHI's DLSSNR catalog to digest-bearing GitHub release assets."""
+    """Pin the RTX 20/30/40/50 entry in RankFTW/RHI's dlss_manifest.json."""
 
     provider_id = "dlssnr-community-runtime"
     allowed_hosts = GitHubReleaseProvider.allowed_hosts
-    manifest_url = "https://raw.githubusercontent.com/RankFTW/RHI/main/dlss_manifest.json"
-    repository = "RankFTW/rhi-repo"
-    _release_path = re.compile(
-        r"^/RankFTW/rhi-repo/releases/download/([^/]+)/([^/]+)$", re.IGNORECASE
-    )
+    version = "310.9.16"
+    archive = f"nvngx_dlssnr_{version}.zip"
+    url = f"https://github.com/RankFTW/rhi-repo/releases/download/dlssnr-{version}/{archive}"
+    archive_sha256 = "dbeb1f2790b5c621887db99b1a56ac8bd5cb35207e8c074cbb806710f7460cab"
+    # FriedSnowman Build 11, addons/NeuralRendering/README.md, compatibility build.
+    model_sha256 = "cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed"
+    cache_identity = archive_sha256
 
-    def list_releases(self, *, channel: str = "stable") -> List[ReleaseInfo]:
-        raw = _request_json(self.manifest_url)
-        entries = raw.get("dlssnr") if isinstance(raw, dict) else None
-        if not isinstance(entries, list):
-            raise RuntimeError("RHI's DLSSNR manifest has an unexpected format")
+    def list_releases(self, *, channel="stable"):
+        return [ReleaseInfo(
+            provider=self.provider_id, version=self.version, name="NVIDIA Neural Rendering",
+            published_at=None, prerelease=False,
+            html_url=f"https://github.com/RankFTW/rhi-repo/releases/tag/dlssnr-{self.version}",
+            notes="Unsigned community compatibility build from RHI for RTX 20/30/40/50.",
+            assets=[ReleaseAsset(name=self.archive, url=self.url, size=192378839,
+                                 digest=f"sha256:{self.archive_sha256}")])]
 
-        releases = []
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            version = str(entry.get("version") or "")
-            url = str(entry.get("url") or "")
-            parsed = urlparse(url)
-            match = self._release_path.fullmatch(parsed.path)
-            if parsed.scheme != "https" or parsed.hostname != "github.com" or not match:
-                raise RuntimeError("RHI's DLSSNR manifest referenced an unapproved download")
-            tag = urllib.parse.unquote(match.group(1))
-            asset_name = urllib.parse.unquote(match.group(2))
-            # RHI changed the human-readable SF-v2 version from
-            # ``310.8.SF-v2`` to ``310.8.2 (20/30/40/50)`` while retaining the
-            # stable release tag and asset name.  Those verified URL components
-            # are the compatibility identity; filtering on the display label
-            # made every current NeuralRender install report that no runtime
-            # was available.
-            compatibility_id = f"{tag}/{asset_name}".casefold()
-            if (
-                not version
-                or "sf-v2" not in compatibility_id
-                or not asset_name.casefold().endswith(".zip")
-            ):
-                continue
-
-            metadata = _request_json(
-                "https://api.github.com/repos/RankFTW/rhi-repo/releases/tags/"
-                + urllib.parse.quote(tag, safe="")
-            )
-            if not isinstance(metadata, dict):
-                raise RuntimeError("Unexpected RHI runtime release response")
-            asset = next(
-                (
-                    item for item in metadata.get("assets", [])
-                    if str(item.get("name") or "") == asset_name
-                    and str(item.get("browser_download_url") or "") == url
-                ),
-                None,
-            )
-            if asset is None:
-                raise RuntimeError("RHI's DLSSNR manifest does not match its GitHub release")
-            releases.append(
-                ReleaseInfo(
-                    provider=self.provider_id,
-                    version=version,
-                    name=f"Community DLSSNR {version}",
-                    published_at=metadata.get("published_at"),
-                    prerelease=False,
-                    html_url=str(metadata.get("html_url") or ""),
-                    notes=(
-                        "Community-modified, unsigned NVIDIA-derived runtime published by "
-                        "RankFTW/rhi-repo; it is not an official NVIDIA release."
-                    ),
-                    assets=[ReleaseAsset(
-                        name=asset_name,
-                        url=url,
-                        size=int(asset.get("size") or 0),
-                        content_type=asset.get("content_type"),
-                        digest=asset.get("digest"),
-                        asset_id=str(asset.get("id")) if asset.get("id") is not None else None,
-                    )],
-                )
-            )
-        if not releases:
-            raise RuntimeError("RHI's manifest contains no community-modified DLSSNR runtime")
-        return releases
+    def import_model(self, store, archive, metadata):
+        """Import only the verified model into the existing per-profile asset store."""
+        model = archive.parent / "nvngx_dlssnr.dll"
+        with zipfile.ZipFile(archive) as bundle:
+            entries = bundle.infolist()
+            if (len(entries) != 1 or entries[0].filename != model.name
+                    or not 0 < entries[0].file_size <= 300 * 1024 * 1024):
+                raise UnsafeAssetError("Unexpected NVIDIA Neural Rendering archive contents")
+            with bundle.open(entries[0]) as source, model.open("xb") as output:
+                shutil.copyfileobj(source, output)
+        if store.pe_architecture(model) != "x64":
+            raise UnsafeAssetError("NVIDIA Neural Rendering requires an x64 DLL")
+        asset = store.import_file(str(model), expected_sha256=self.model_sha256,
+                                  allowed_suffixes=(".dll",),
+                                  source_metadata={"kind": self.provider_id, **metadata})
+        return {"provider": self.provider_id, "version": self.version,
+                "archive_sha256": self.archive_sha256, "asset": asset}
 
 
 class ProviderRegistry:
@@ -572,6 +527,13 @@ class ReleaseManager:
         if asset_data is None:
             raise ValueError("Release asset is not part of the selected official release")
         asset = ReleaseAsset(**asset_data)
+        if isinstance(provider, RhiDlssNrReleaseProvider):
+            # Check cached release metadata against the reviewed pin as well.
+            if (asset.url != provider.url or asset.name != provider.archive
+                    or asset.digest != f"sha256:{provider.archive_sha256}"):
+                raise UnsafeAssetError("NVIDIA model download does not match the pinned RHI release")
+            max_bytes = min(max_bytes, 256 * 1024 * 1024)
+
         def progress(phase, received=0, total=0):
             if progress_callback:
                 progress_callback({"phase": phase, "receivedBytes": received, "totalBytes": total})
@@ -624,6 +586,7 @@ class ReleaseManager:
         staging = self.store.new_staging_directory(operation_id)
         destination = staging / asset.name
         request = urllib.request.Request(asset.url, headers={"User-Agent": USER_AGENT})
+        audit_prefix = "community_release" if isinstance(provider, RhiDlssNrReleaseProvider) else "official_release"
         try:
             with urllib.request.urlopen(request, timeout=60) as response, destination.open("wb") as output:
                 final_url = urlparse(response.geturl())
@@ -667,7 +630,7 @@ class ReleaseManager:
                 },
             }
             self.store.audit(
-                "official_release_downloaded",
+                f"{audit_prefix}_downloaded",
                 provider=provider_id,
                 version=version,
                 asset=asset.name,
@@ -676,7 +639,9 @@ class ReleaseManager:
                 size=destination.stat().st_size,
             )
             progress("staging", received, total)
-            if provider_id in {"reshade", "special-k"}:
+            if isinstance(provider, RhiDlssNrReleaseProvider):
+                result = provider.import_model(self.store, destination, metadata)
+            elif provider_id in {"reshade", "special-k"}:
                 result = self._stage_graphics_runtime(destination, staging, provider_id, version, metadata)
             elif zipfile.is_zipfile(destination):
                 result = self.store.import_release_archive(
@@ -695,7 +660,7 @@ class ReleaseManager:
                     source_metadata=metadata,
                 )
             self.store.audit(
-                "official_release_staged",
+                f"{audit_prefix}_staged",
                 provider=provider_id,
                 version=version,
                 asset=asset.name,
@@ -704,7 +669,7 @@ class ReleaseManager:
             return result
         except Exception as error:
             self.store.audit(
-                "official_release_stage_failed",
+                f"{audit_prefix}_stage_failed",
                 outcome="failed",
                 provider=provider_id,
                 version=version,

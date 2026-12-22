@@ -501,7 +501,7 @@
     .addon-section-heading { display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:6px 16px; }
     .addon-section-heading h2 { font-size:15px; font-weight:650; }
     .addon-section-heading p { color:var(--text-muted); font-size:12px; }
-    .addon-package-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start; }
+    .addon-package-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); gap:16px; align-items:start; }
     .addon-package-grid .addon-card { min-height:0; padding:20px; gap:14px; }
     .addon-package-grid .addon-actions { margin-top:0; }
     .addon-notes { border-top:1px solid var(--card-border); padding-top:10px; color:var(--text-muted); font-size:12px; }
@@ -796,6 +796,7 @@
               <div><strong>Available to profiles</strong><p>Each profile chooses which add-ons load.</p></div>
               <label class="ls-switch"><input id="addonManagerEnabled" type="checkbox" checked aria-label="Enable Companion Addon Host"><span class="ls-switch-track"></span></label>
             </div>
+            <label class="addon-description" id="includeNvidiaNrRow" hidden><input type="checkbox" id="includeNvidiaNr" checked> Include NVIDIA Neural Rendering from RHI (192 MB)</label>
             <div class="addon-status" data-addon-status="ls-addon-manager">Checking installed version...</div>
             <div class="addon-actions"><button class="btn btn-primary" type="button" data-addon-install="ls-addon-manager">Install bundled host</button><button class="btn btn-secondary" type="button" data-addon-check="ls-addon-manager">Check version</button><button id="openProxyMenuBtn" class="btn btn-secondary" type="button" aria-label="Open advanced add-on panel">Open advanced panel</button></div>
             <p id="proxyMenuStatus" class="addon-description" role="status" hidden></p>
@@ -809,6 +810,14 @@
       <section class="addon-package-section" aria-label="Optional backends">
         <div class="addon-section-heading"><h2>Optional backends</h2><p>Download only what your scaling GPU needs.</p></div>
         <div class="addon-package-grid">
+          <fieldset class="addon-card" data-addon-vendor="NVIDIA" disabled>
+            <div class="addon-card-header"><div><div class="addon-eyebrow">NVIDIA RTX 20 / 30 / 40 / 50</div><h3>NVIDIA Neural Rendering</h3></div><span class="addon-badge" id="nvidiaNrBadge">Checking</span></div>
+            <p class="addon-vendor-note" data-addon-vendor-note="NVIDIA" hidden></p>
+            <p class="addon-description">Model for the DLSSNR02 add-on. Enable Neural Rendering in a profile to use it with WGC capture.</p>
+            <div class="addon-status" id="dlssnrRuntimeStatus">Checking installed model...</div>
+            <div class="addon-actions"><button class="btn btn-primary" type="button" data-addon-install="dlssnr-community-runtime">Download model</button></div>
+            <details class="addon-notes"><summary>Requirements &amp; source</summary><p>Downloads the unsigned RTX compatibility build from <a href="https://github.com/RankFTW/rhi-repo/releases/tag/dlssnr-310.9.16" target="_blank" rel="noopener noreferrer">RHI</a>. Companion checks the archive and model hashes. AMD uses a separate signed model.</p></details>
+          </fieldset>
           <fieldset class="addon-card" data-addon-vendor="NVIDIA" disabled>
             <div class="addon-card-header"><div><div class="addon-eyebrow">NVIDIA RTX 30 series</div><h3>SM86 Super Resolution</h3></div><span class="addon-badge" data-addon-badge="sm86-sr">Checking</span></div>
             <p class="addon-vendor-note" data-addon-vendor-note="NVIDIA" hidden></p>
@@ -1206,7 +1215,7 @@
         <details id="profileRtssPanel" class="settings-group profile-settings-group profile-major-panel">
           <summary class="settings-group-title">RTSS Frame Limiter</summary>
         <div id="rtssProfileSection" class="integration-section">
-          <p id="rtssProfileDisabledNotice" class="item-sub" style="white-space:normal; margin-bottom:10px"></p>
+          <p id="rtssProfileDisabledNotice" class="item-sub" style="white-space:normal; overflow-wrap:anywhere; margin-bottom:10px"></p>
           <fieldset id="rtssProfileFields">
             <div class="form-group checkbox-group">
               <input type="checkbox" id="rtssEnabled">
@@ -1333,6 +1342,7 @@
     let latestAddonVersions = {};
     let graphicsExternalSources = {};
     let dlssnrRuntimes = [];
+    let nvidiaNrInstalled = false;
     let reshadeProfiles = [];
     let diagnosticCatalog = [];
     let reshadeCatalog = [];
@@ -1869,6 +1879,7 @@
                 renderReshadeProfileChoices(savedPreset);
               }
               editingOriginalProfile = JSON.parse(JSON.stringify(msg.profile));
+              renderRtssProfileAvailability();
               editingOriginalProfile.addonBaseline = structuredClone(msg.profile.addon_config);
               if (activeProfileSaveAddonGeneration === addonEditorGeneration) {
                 addonEditorDraft = structuredClone(msg.profile.addon_config || addonEditorDraft);
@@ -2371,6 +2382,7 @@
       select.value = selected;
       renderSpecialKSettings();
       applyAddonVendorAvailability();
+      updateAddonInstallButtons();
     }
 
     function renderRtssStatus(status) {
@@ -2462,11 +2474,16 @@
       const available = globallyEnabled && installed;
       section.classList.toggle('disabled', !available);
       document.getElementById('rtssProfileFields').disabled = !available;
+      const limiter = editingOriginalProfile?.rtss;
+      const managedFile = limiter?.enabled && limiter.managed_install_path && limiter.managed_target_process
+        ? limiter.managed_install_path + '\\Profiles\\' + limiter.managed_target_process + '.cfg' : '';
       document.getElementById('rtssProfileDisabledNotice').textContent = !globallyEnabled
         ? 'Turn on Enable RTSS Frame Limiting in Add-ons to configure this profile.'
         : !installed
           ? 'Install RTSS (or set its install directory) in Add-ons to configure this profile.'
-          : 'The helper changes RTSS only; it never places files in the target application directory.';
+          : managedFile ? 'Managed RTSS profile at ' + managedFile
+          : limiter?.enabled ? 'Select a game executable to create its RTSS profile.'
+          : 'Companion saves the limiter in the RTSS Profiles folder.';
     }
 
     function setGraphicsStatus(text) {
@@ -2655,6 +2672,7 @@
       graphicsPackages = msg.packages || [];
       graphicsExternalSources = msg.externalSources || {};
       dlssnrRuntimes = msg.dlssnrRuntimes || [];
+      nvidiaNrInstalled = !!msg.nvidiaNrInstalled;
       ['ls-addon-manager', 'sm86-sr', 'amd-neural-render-runtime'].forEach(provider => {
         const latest = newestAddonPackage(provider);
         const badge = document.querySelector(`[data-addon-badge="${provider}"]`);
@@ -2664,10 +2682,13 @@
         badge.classList.toggle('ready', !!latest);
         status.textContent = latest ? `Installed version: ${latest.version}` : 'Not installed for any profile yet.';
       });
-      const runtimeStatus = document.getElementById('dlssnrRuntimeStatus');
-      if (runtimeStatus) runtimeStatus.textContent = dlssnrRuntimes.length
-        ? `${dlssnrRuntimes.length} validated x64 DLSS 5 runtime${dlssnrRuntimes.length === 1 ? '' : 's'} available.`
-        : 'DLSS 5 runtime not installed.';
+      const badge = document.getElementById('nvidiaNrBadge');
+      badge.textContent = nvidiaNrInstalled ? 'Installed' : dlssnrRuntimes.length ? 'Imported' : 'Not installed';
+      badge.classList.toggle('ready', nvidiaNrInstalled || !!dlssnrRuntimes.length);
+      const version = msg.nvidiaNrVersion || '';
+      document.getElementById('dlssnrRuntimeStatus').textContent = nvidiaNrInstalled
+        ? 'Installed RHI model ' + version + '.'
+        : (dlssnrRuntimes.length ? 'An imported model is available. ' : '') + 'RHI model ' + version + ' available.';
       renderExternalSourceStatus('reshade', msg.externalSources && msg.externalSources.reshade);
       renderExternalSourceStatus('special-k', msg.externalSources && msg.externalSources['special-k']);
       updateAddonInstallButtons();
@@ -2782,6 +2803,7 @@
     }
 
     function addonDownloadIsCurrent(provider) {
+      if (provider === 'dlssnr-community-runtime') return nvidiaNrInstalled;
       const latest = latestAddonVersions[provider];
       const source = graphicsExternalSources[provider] || {};
       return graphicsPackages.some(item => item.provider === provider && addonVersionIsCurrent(item.version, latest))
@@ -2826,6 +2848,10 @@
         const latestDownloaded = addonDownloadIsCurrent(provider);
         const busy = !!componentOperation?.busy || companionUpdateBusy;
         button.disabled = latestDownloaded || busy;
+        if (provider === 'ls-addon-manager') {
+          const include = document.getElementById('includeNvidiaNrRow');
+          if (include) include.hidden = latestDownloaded || !!dlssnrRuntimes.length || !addonVendorDetected('NVIDIA');
+        }
         button.textContent = busy && componentOperation?.provider === provider
           ? componentProgressLabel(componentOperation) : latestDownloaded
           ? 'Up to date'
@@ -3007,19 +3033,27 @@
         document.getElementById('companionUpdateText').textContent = `Update failed: ${operation.error}`;
         document.getElementById('companionUpdateStatusText').textContent = `Update failed: ${operation.error}`;
       }
-      if (operation && !operation.busy && operation.provider !== 'companion') setGraphicsStatus(operation.error ? `Update failed: ${operation.error}` : 'Component ready. Running scaling sessions are not interrupted for ReShade/Special K updates.');
+      if (operation && !operation.busy && operation.provider !== 'companion') {
+        const ready = operation.warning || 'Component ready. Running scaling sessions are not interrupted for ReShade/Special K updates.';
+        setGraphicsStatus(operation.error ? 'Update failed: ' + operation.error : ready);
+      }
     }
 
     async function installGraphicsAddon(provider) {
       if (componentOperation?.busy || companionUpdateBusy || !ws || ws.readyState !== WebSocket.OPEN) return;
-      if (provider === 'lsp-neural-render') {
-        const accepted = await confirmDialog('This installs a community-modified, unsigned NVIDIA-derived DLSS 5 runtime. It is not an official NVIDIA release and may carry compatibility, security or licensing risks. Continue?',
-          {title: 'Community Runtime Warning', okLabel: 'Accept and Install', danger: true});
-        if (!accepted || componentOperation?.busy || companionUpdateBusy) return;
+      const withHost = provider === 'ls-addon-manager' && addonVendorDetected('NVIDIA')
+        && !dlssnrRuntimes.length && document.getElementById('includeNvidiaNr').checked;
+      const acceptCommunityRuntime = withHost || provider === 'dlssnr-community-runtime';
+      if (acceptCommunityRuntime) {
+        const accepted = await confirmDialog(
+          (withHost ? 'Install the host and download' : 'Download') +
+          ' the unsigned NVIDIA Neural Rendering model from RHI (192 MB)? This community build runs inside Lossless Scaling when you enable Neural Rendering. Companion verifies the archive and model hashes.',
+          {title: 'Community Runtime Warning', okLabel: withHost ? 'Install both' : 'Download model'});
+        if (!accepted || componentOperation?.busy || companionUpdateBusy || ws?.readyState !== WebSocket.OPEN) return;
       }
       renderComponentOperation({provider, busy: true, phase: 'checking'});
       ws.send(JSON.stringify({type: 'INSTALL_LATEST_GRAPHICS_ADDON', provider,
-        acceptCommunityRuntime: provider === 'lsp-neural-render', operationId: crypto.randomUUID().replaceAll('-', '')}));
+        acceptCommunityRuntime, operationId: crypto.randomUUID().replaceAll('-', '')}));
     }
 
     function renderCompanionUpdate(status) {
@@ -5527,7 +5561,7 @@
       };
       const oldTarget = rtssTarget(editingOriginalProfile);
       const newTarget = rtssTarget(payload.profile);
-      const removesRtss = oldRtssEnabled && (!newRtssEnabled || oldTarget !== newTarget);
+      const removesRtss = oldRtssEnabled && !!oldTarget && (!newRtssEnabled || oldTarget !== newTarget);
       const submitProfile = () => {
         profileSaveInFlight = true;
         activeProfileSaveRequestId = requestId;

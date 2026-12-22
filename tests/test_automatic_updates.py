@@ -281,7 +281,7 @@ class AutomaticUpdateTests(unittest.IsolatedAsyncioTestCase):
         self.server.on_installer_launched = Mock()
         await self.server.automatic_updates.run_pending()
         await asyncio.sleep(0)
-        self.server.companion_updater.launch_installer.assert_called_once_with("2.0.0", automatic=True)
+        self.server.companion_updater.launch_installer.assert_called_once_with("2.0.0", automatic=True, reopen_dashboard=False)
         self.server.on_installer_launched.assert_called_once()
         self.assertTrue(self.server.state.update_in_progress)
         self.assertTrue(self.server.component_operation_status["locked"])

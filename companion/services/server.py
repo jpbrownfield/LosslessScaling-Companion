@@ -41,7 +41,7 @@ from .asset_store import AssetStore, UnsafeAssetError
 from .graphics_source_detector import GraphicsSourceDetector
 from .graphics_source_importer import GraphicsSourceImporter
 from .reshade_profiles import ReshadeProfileService
-from .release_providers import ReleaseManager
+from .release_providers import ReleaseManager, RhiDlssNrReleaseProvider
 from .startup_manager import StartupTaskManager
 from .process_lasso_monitor import ProcessLassoLogTailer
 from .rtss_manager import RtssProfileManager
@@ -60,7 +60,7 @@ from .overlay_shortcuts import validate_overlay_hotkeys, parse_shortcut, reshade
 from .live_performance import LivePerformanceGraph
 from ..ui.icons import lightning_icon_png
 from ..ui.path_picker import choose_dlssnr_runtime, choose_general_setting_path
-from ..ui.dashboard_window import dashboard_css_rect_to_client_pixels, open_dashboard_window
+from ..ui.dashboard_window import dashboard_css_rect_to_client_pixels, dashboard_window_handle, open_dashboard_window
 from ..version import current_version
 from scripts.benchmark_lossless_scaling import main as run_performance_benchmark
 
@@ -953,6 +953,9 @@ class CompanionWebSocketServer:
                     "type": "GRAPHICS_STATUS",
                     "packages": self.asset_store.list_packages(),
                     "dlssnrRuntimes": dlssnr_runtimes,
+                    "nvidiaNrVersion": RhiDlssNrReleaseProvider.version,
+                    "nvidiaNrInstalled": any(item.get("sha256") == RhiDlssNrReleaseProvider.model_sha256
+                                             for item in dlssnr_runtimes),
                     "externalSources": external_sources,
                     "componentOperation": self.component_operation_status,
                 }))
@@ -1400,7 +1403,8 @@ class CompanionWebSocketServer:
                 requested_rtss_path = str(msg.get("rtssInstallPath") or "").strip() or None
                 requested_default_auto_scale = smart_auto_scale_enabled
                 managed_rtss_profiles = [
-                    profile for profile in self.config.profiles if profile.rtss.enabled
+                    profile for profile in self.config.profiles
+                    if profile.rtss.enabled and RtssProfileManager.target_name(profile)
                 ]
                 disabling_rtss = self.config.rtss_frame_limiting_enabled and not enable_rtss
                 relocating_rtss = (
@@ -1591,6 +1595,12 @@ class CompanionWebSocketServer:
                 }))
                 return
 
+            if msg_type in {"STAGE_GRAPHICS_RELEASE", "INSTALL_LATEST_GRAPHICS_ADDON"}:
+                accept_runtime = (msg.get("acceptCommunityRuntime") is True
+                                  and websocket is not self._automatic_update_client)
+                if msg.get("provider") == RhiDlssNrReleaseProvider.provider_id and not accept_runtime:
+                    raise ValueError("Confirm the unsigned NVIDIA community runtime before downloading it")
+
             if msg_type == "STAGE_GRAPHICS_RELEASE":
                 result = await asyncio.to_thread(
                     self._stage_release,
@@ -1607,7 +1617,8 @@ class CompanionWebSocketServer:
 
             if msg_type == "INSTALL_LATEST_GRAPHICS_ADDON":
                 provider = str(msg.get("provider") or "")
-                if provider not in {"ls-addon-manager", "sm86-sr", "amd-neural-render-runtime", "reshade", "special-k"}:
+                if provider not in {"ls-addon-manager", "sm86-sr", "amd-neural-render-runtime",
+                                    RhiDlssNrReleaseProvider.provider_id, "reshade", "special-k"}:
                     raise ValueError("This add-on cannot be installed automatically")
                 releases = await asyncio.to_thread(
                     self.release_manager.check, provider, channel="stable", force=True
@@ -1652,12 +1663,26 @@ class CompanionWebSocketServer:
                 )
                 if provider == "reshade":
                     await asyncio.to_thread(self.reshade_profiles.prepare_builtin_profiles)
-                if provider in {"sm86-sr", "amd-neural-render-runtime"}:
+                if provider in {"sm86-sr", "amd-neural-render-runtime", RhiDlssNrReleaseProvider.provider_id}:
                     # Staging is installation-wide; opt-in and stopped deployment
                     # remain per profile. Never change an active profile here.
                     await websocket.send(json.dumps({"type": "GRAPHICS_RELEASE_STAGED", "package": result}))
                     return
                 if provider == "ls-addon-manager":
+                    if accept_runtime:
+                        nr = RhiDlssNrReleaseProvider
+                        # Keep the bundled host usable offline. A failed optional
+                        # download can be retried independently from Add-ons.
+                        try:
+                            imports = await asyncio.to_thread(self.asset_store.list_imports)
+                            if not any(item.get("sha256") == nr.model_sha256 for item in imports):
+                                await asyncio.to_thread(
+                                    self._stage_release, nr.provider_id, nr.version, nr.archive,
+                                    str(msg.get("operationId") or ""), channel="stable")
+                        except Exception as error:
+                            logger.warning("NVIDIA Neural Rendering download failed: %s", error)
+                            self.component_operation_status["warning"] = (
+                                "Host installed. Retry NVIDIA Neural Rendering in Add-ons. " + str(error))
                     active_profile = self.state.current_active_profile
                     if active_profile:
                         await asyncio.to_thread(
@@ -1730,18 +1755,20 @@ class CompanionWebSocketServer:
                 return
 
             if msg_type == "APPLY_COMPANION_UPDATE":
+                reopen_dashboard = bool(dashboard_window_handle())
                 version = str(msg.get("version") or "")
                 result = await self._download_companion_update(websocket, version)
                 await websocket.send(json.dumps(result))
                 await websocket.send(json.dumps({
                     "type": "COMPANION_INSTALLER_STARTING", "version": version,
                 }))
-                launched = await self._launch_companion_installer(version)
+                launched = await self._launch_companion_installer(version, reopen_dashboard=reopen_dashboard)
                 await websocket.send(json.dumps(launched))
                 return
 
             if msg_type == "INSTALL_COMPANION_UPDATE":
-                result = await self._launch_companion_installer(str(msg.get("version") or ""))
+                result = await self._launch_companion_installer(
+                    str(msg.get("version") or ""), reopen_dashboard=bool(dashboard_window_handle()))
                 await websocket.send(json.dumps(result))
                 return
 
@@ -2051,18 +2078,27 @@ class CompanionWebSocketServer:
                             prof.rtss.game_gpu_baseline_percent = previous.rtss.game_gpu_baseline_percent
                             prof.rtss.game_gpu_high_water_percent = previous.rtss.game_gpu_high_water_percent
                             prof.rtss.automatic_calibration_disabled = previous.rtss.automatic_calibration_disabled
-                    removing_rtss = bool(previous and previous.rtss.enabled and not prof.rtss.enabled)
-                    changing_rtss_target = False
-                    if previous and previous.rtss.enabled and prof.rtss.enabled:
-                        changing_rtss_target = (
-                            self.rtss_manager._target_process(previous).casefold()
-                            != self.rtss_manager._target_process(prof).casefold()
-                        )
-                    if (removing_rtss or changing_rtss_target) and not bool(msg.get("confirmRtssRemoval")):
-                        raise ValueError(
-                            "Confirm removal of the existing RTSS limiter profile before saving"
-                        )
-                    if previous and previous.rtss.enabled and (removing_rtss or changing_rtss_target):
+                    # Autosave may persist the limiter before the user enters an
+                    # executable. Such drafts have no RTSS file to remove or reserve.
+                    old_target = (RtssProfileManager.target_name(previous)
+                                  if previous and previous.rtss.enabled else None)
+                    new_target = (RtssProfileManager.target_name(prof) if prof.rtss.enabled else None)
+                    if new_target:
+                        if not self.config.rtss_frame_limiting_enabled:
+                            raise ValueError("Turn on RTSS Frame Limiting in General Settings first")
+                        new_target = self.rtss_manager._target_process(prof)
+                        for other in self.config.profiles:
+                            if other.id == prof.id or not other.rtss.enabled:
+                                continue
+                            if (RtssProfileManager.target_name(other) or "").casefold() == new_target.casefold():
+                                raise ValueError(
+                                    f"RTSS limiting is already managed by helper profile '{other.name}' for this executable"
+                                )
+                    if old_target and old_target.casefold() != (new_target or "").casefold():
+                        if not bool(msg.get("confirmRtssRemoval")):
+                            raise ValueError(
+                                "Confirm removal of the existing RTSS limiter profile before saving"
+                            )
                         await asyncio.to_thread(
                             self.rtss_manager.remove_profile,
                             previous,
@@ -2070,17 +2106,7 @@ class CompanionWebSocketServer:
                         )
                         self.rtss_manager.clear_metadata(prof)
                         previous = None
-                    if prof.rtss.enabled and has_target:
-                        if not self.config.rtss_frame_limiting_enabled:
-                            raise ValueError("Turn on RTSS Frame Limiting in General Settings first")
-                        target_name = self.rtss_manager._target_process(prof).casefold()
-                        for other in self.config.profiles:
-                            if other.id == prof.id or not other.rtss.enabled:
-                                continue
-                            if self.rtss_manager._target_process(other).casefold() == target_name:
-                                raise ValueError(
-                                    f"RTSS limiting is already managed by helper profile '{other.name}' for this executable"
-                                )
+                    if new_target:
                         await asyncio.to_thread(
                             self.rtss_manager.apply_profile,
                             prof,
@@ -2156,7 +2182,7 @@ class CompanionWebSocketServer:
                     if selected_profile.is_default:
                         raise ValueError("The Lossless Scaling default profile cannot be deleted")
                     profile = self.profile_manager.get_profile_by_id(prof_id)
-                    if profile and profile.rtss.enabled:
+                    if profile and profile.rtss.enabled and RtssProfileManager.target_name(profile):
                         if not bool(msg.get("confirmRtssRemoval")):
                             raise ValueError(
                                 "Confirm deletion of the associated RTSS limiter profile"
@@ -2786,13 +2812,13 @@ class CompanionWebSocketServer:
                 logger.exception("Automatic update failed")
             await asyncio.sleep(30)
 
-    async def _launch_companion_installer(self, version: str) -> Dict:
+    async def _launch_companion_installer(self, version: str, *, reopen_dashboard: bool) -> Dict:
         if self.component_operation_status:
             self.component_operation_status.update(phase='installing', receivedBytes=0, totalBytes=0)
             await self._broadcast_component_operation()
         # Every in-app entry point shares the silent update/relaunch flow.
         result = await self._run_background_thread(
-            self.companion_updater.launch_installer, version, automatic=True,
+            self.companion_updater.launch_installer, version, automatic=True, reopen_dashboard=reopen_dashboard,
         )
         self._update_handoff = True
         # The WebView2 helper may disconnect as soon as setup starts. Once the
@@ -2872,6 +2898,7 @@ class CompanionWebSocketServer:
         if self._editing_clients or self._active_mutations:
             raise RuntimeError("Close profile editors and wait for settings to save before updating Companion")
         async with self.component_install_lock:
+            reopen_dashboard = bool(dashboard_window_handle())
             if not await self._run_background_thread(self.automation.begin_update):
                 raise RuntimeError("Wait for scaling to stop before updating Companion")
             self.component_operation_status = {
@@ -2899,7 +2926,7 @@ class CompanionWebSocketServer:
                     await self._download_companion_update(BroadcastProgress(), normalized)
                 self.component_operation_status.update(phase="installing", receivedBytes=0, totalBytes=0)
                 await self._broadcast_component_operation()
-                launched = await self._launch_companion_installer(normalized)
+                launched = await self._launch_companion_installer(normalized, reopen_dashboard=reopen_dashboard)
                 self.component_operation_status["phase"] = "complete"
             except Exception as error:
                 self.component_operation_status.update(phase="failed", error=str(error))

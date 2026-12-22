@@ -14,6 +14,33 @@ def _unique(prefix="test"):
 
 
 class SingleInstanceGuardTests(unittest.TestCase):
+    def test_update_reopens_dashboard_only_after_server_starts(self):
+        from unittest.mock import AsyncMock, Mock
+        from companion.main import CompanionApplication
+
+        for reopen in (True, False):
+            app = CompanionApplication()
+            app.running = True
+            app.server = AsyncMock()
+            app.tray = Mock()
+            events = []
+
+            async def ready():
+                events.append("listening")
+                if not reopen:
+                    app.running = False
+
+            def dashboard(*args):
+                events.append("dashboard")
+                app.running = False
+
+            app.server.start.side_effect = ready
+            app.tray._open_dashboard.side_effect = dashboard
+            argv = ["Companion.exe"] + (["--reopen-dashboard"] if reopen else [])
+            with patch("sys.argv", argv):
+                app._run_async_server()
+            self.assertEqual(events, ["listening", "dashboard"] if reopen else ["listening"])
+
     def test_second_launch_signals_owner_before_touching_profile_storage(self):
         from companion.main import CompanionApplication
         with patch("companion.main.SingleInstanceGuard") as factory, patch("companion.main.ProfileManager") as manager:

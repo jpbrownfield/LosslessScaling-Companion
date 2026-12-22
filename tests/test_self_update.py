@@ -301,6 +301,10 @@ class CompanionUpdateServiceTests(unittest.TestCase):
             self.assertFalse(CompanionUpdateService(manager, Path(directory), enabled=True).automatic_retry_allowed('2.0.0'))
             self.assertTrue(service.automatic_retry_allowed('2.1.0'))
             parameters = launch.call_args.args[3]
+            self.assertNotIn("/REOPENDASHBOARD", parameters)
+            with patch('companion.services.self_update.ctypes.windll.shell32.ShellExecuteW', return_value=42) as reopen:
+                service.launch_installer('2.0.0', automatic=True, reopen_dashboard=True)
+                self.assertIn('/REOPENDASHBOARD=1', reopen.call_args.args[3])
             for flag in ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/AUTOMATICUPDATE=1', '/WAITPID=', '/DIR=', '/LOG=']:
                 self.assertIn(flag, parameters)
             (Path(directory) / 'updates/2.0.0' / INSTALLER_NAME).write_bytes(b'tampered')

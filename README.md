@@ -300,9 +300,16 @@ windows, tool windows, and windows already minimized by the user are excluded.
 
 On NVIDIA capture GPUs, the Companion Addon Host uses FriedSnowman's `DLSSNR02` implementation, including
 NVIDIA Optical Flow, current-frame NR before LSFG, and SDR/scRGB composition.
-Choose **Install bundled host** in Add-ons, import your own x64
-`nvngx_dlssnr.dll`, and enable Neural Rendering in the desired profile. All
-optional processing starts disabled. Neural rendering requires Windows 11 24H2 or later,
+Choose **Install bundled host** in Add-ons. On NVIDIA systems without an imported
+model, leave **Include NVIDIA Neural Rendering from RHI** checked and confirm
+**Install both**. For an existing host, choose **NVIDIA Neural Rendering** then
+**Download model**. Companion downloads the
+[RHI RTX 20/30/40/50 compatibility build](https://github.com/RankFTW/rhi-repo/releases/tag/dlssnr-310.9.16)
+separately and verifies the SHA-256 hashes of both the ZIP and the x64 DLL.
+This community model is unsigned. You can also supply your own model.
+Automatic host updates skip the model download.
+
+Enable Neural Rendering in the desired profile. All optional processing starts disabled. Neural rendering requires Windows 11 24H2 or later,
 a verified LS 3.2.2.0 or 3.3.0.0 engine, and WGC. Select LSFG 4 (LS 3.3 only),
 LSFG 3, or FG Off. FG Off requires Scaling
 Off or NIS. Unknown LS builds and model failures can pause capture. Disable NR

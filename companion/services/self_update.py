@@ -251,7 +251,8 @@ class CompanionUpdateService:
                 "filename": INSTALLER_NAME,
             }
 
-    def launch_installer(self, version: str, *, automatic: bool = False) -> Dict:
+    def launch_installer(self, version: str, *, automatic: bool = False,
+                         reopen_dashboard: bool = False) -> Dict:
         with self._lock:
             if not self.enabled:
                 raise RuntimeError("Companion updates are available only in packaged builds")
@@ -268,6 +269,8 @@ class CompanionUpdateService:
                     f"/DIR={Path(sys.executable).resolve().parent}",
                     f"/LOG={directory / 'install.log'}",
                 ])
+                if reopen_dashboard:
+                    options.append("/REOPENDASHBOARD=1")
             parameters = subprocess.list2cmdline(options)
             if automatic:
                 AssetStore._atomic_json(self.root / 'automatic-attempt.json', {'version': normalized, 'time': time.time()})

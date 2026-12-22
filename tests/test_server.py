@@ -1100,7 +1100,8 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(item["type"] == "COMPANION_INSTALLER_LAUNCHED" for item in payloads))
         self.server.on_installer_launched.assert_called_once_with()
 
-    async def test_dashboard_can_download_and_launch_update_in_one_operation(self):
+    @patch("companion.services.server.dashboard_window_handle", return_value=1234)
+    async def test_dashboard_can_download_and_launch_update_in_one_operation(self, handle):
         websocket = self.FakeWebSocket()
         self.server.client_authority[websocket] = "dashboard"
         self.server.clients.add(websocket)
@@ -1129,7 +1130,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("COMPANION_UPDATE_DOWNLOADED", types)
         self.assertIn("COMPANION_INSTALLER_STARTING", types)
         self.assertIn("COMPANION_INSTALLER_LAUNCHED", types)
-        self.server.companion_updater.launch_installer.assert_called_once_with("1.1.0", automatic=True)
+        self.server.companion_updater.launch_installer.assert_called_once_with("1.1.0", automatic=True, reopen_dashboard=True)
         self.server.on_installer_launched.assert_called_once_with()
 
     async def test_tray_can_download_and_launch_detected_update(self):
@@ -1155,7 +1156,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, expected)
         self.server.companion_updater.download.assert_called_once_with("1.1.0", progress_callback=ANY)
-        self.server.companion_updater.launch_installer.assert_called_once_with("1.1.0", automatic=True)
+        self.server.companion_updater.launch_installer.assert_called_once_with("1.1.0", automatic=True, reopen_dashboard=False)
         self.server.on_installer_launched.assert_called_once_with()
 
     async def test_dashboard_can_import_a_detected_graphics_source(self):
@@ -1282,6 +1283,38 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created.graphics.special_k.hdr_peak_brightness_nits, 1400)
         self.assertEqual(created.native_scaling_settings["ScalingType"], "LS1")
         self.assertEqual(created.rtss.framerate_limit, 165)
+
+    async def test_rtss_autosaved_draft_then_megabonk_creates_real_limiter_file(self):
+        from companion.services.rtss_manager import RtssProfileManager
+
+        client = self.FakeWebSocket()
+        self.server.client_authority[client] = "dashboard"
+        root = Path(self.temp_dir.name) / "RTSS"
+        root.mkdir()
+        (root / "RTSS.exe").touch()
+        (root / "RTSSHooks64.dll").touch()
+        self.server.rtss_manager = RtssProfileManager(str(root))
+        self.manager.config.rtss_frame_limiting_enabled = True
+        self.manager.config.rtss_install_path = str(root)
+
+        async def save(profile):
+            client.messages.clear()
+            await self.server.process_message(client, json.dumps({"type": "SAVE_PROFILE", "profile": profile}))
+            replies = [json.loads(m) for m in client.messages]
+            self.assertFalse([r for r in replies if r["type"] == "ERROR"], replies[:1])
+            return next(r["profile"] for r in replies if r["type"] == "PROFILE_SAVED")
+
+        draft = {"name": "Megabonk", "rtss": {"enabled": True, "limit_mode": "static", "framerate_limit": 72}}
+        saved = await save(draft)
+        await save({**draft, "name": "Other draft"})
+        self.assertFalse((root / "Profiles").exists())
+        saved = await save({**saved, "target_process": "megabonk.exe", "target_processes": ["megabonk.exe"]})
+        path = root / "Profiles" / "megabonk.exe.cfg"
+        self.assertIn("Limit=72", path.read_text())
+        stored = self.manager.get_profile_by_id(saved["id"])
+        self.assertEqual(stored.rtss.managed_target_process, "megabonk.exe")
+        self.assertTrue(stored.rtss.managed_profile_created)
+        self.assertEqual(len(list(path.parent.glob("*.cfg"))), 1)
 
     async def test_targetless_autosaved_draft_is_returned_without_rtss_application(self):
         websocket = self.FakeWebSocket()
@@ -1707,6 +1740,46 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             next(json.loads(item)["type"] for item in websocket.messages if json.loads(item)["type"] == "GRAPHICS_RELEASE_STAGED"), "GRAPHICS_RELEASE_STAGED"
         )
+
+    async def test_manager_install_can_include_nvidia_model_and_survives_failed_download(self):
+        from companion.services.release_providers import RhiDlssNrReleaseProvider as nr
+
+        for offline in (False, True):
+            with self.subTest(offline=offline):
+                client = self.FakeWebSocket()
+                self.server.client_authority[client] = "dashboard"
+                releases = self.server.release_manager = Mock()
+                releases.check.return_value = [{"version": "build-11-lsc.1", "assets": [{"name": "host.zip"}]}]
+                host = {"provider": "ls-addon-manager", "version": "build-11-lsc.1"}
+                releases.stage_release.side_effect = [host, OSError("offline") if offline else {"provider": nr.provider_id}]
+                await self.server.process_message(client, json.dumps({
+                    "type": "INSTALL_LATEST_GRAPHICS_ADDON", "provider": "ls-addon-manager",
+                    "operationId": "host-nr", "acceptCommunityRuntime": True,
+                }))
+                self.assertEqual(releases.stage_release.call_count, 2)
+                self.assertEqual(releases.stage_release.call_args.args, (nr.provider_id, nr.version, nr.archive, "host-nr"))
+                self.assertTrue(self.server.config.addon_manager_enabled)
+                self.assertEqual(self.server.config.addon_manager.version, host["version"])
+                self.assertEqual(bool(self.server.component_operation_status.get("warning")), offline)
+                self.assertTrue(any(json.loads(item).get("package") == host for item in client.messages))
+
+    async def test_standalone_nvidia_model_requires_confirmation_and_does_not_activate_profile(self):
+        client = self.FakeWebSocket()
+        self.server.client_authority[client] = "dashboard"
+        releases = self.server.release_manager = Mock()
+        self.server.automation = Mock()
+        provider = "dlssnr-community-runtime"
+        request = {"provider": provider, "operationId": "model-only"}
+        for action in ("STAGE_GRAPHICS_RELEASE", "INSTALL_LATEST_GRAPHICS_ADDON"):
+            await self.server.process_message(client, json.dumps({**request, "type": action}))
+            self.assertIn("Confirm the unsigned", client.messages[-1])
+        releases.stage_release.assert_not_called()
+        releases.check.return_value = [{"version": "310.9.16", "assets": [{"name": "model.zip"}]}]
+        releases.stage_release.return_value = {"provider": provider, "version": "310.9.16"}
+        await self.server.process_message(client, json.dumps({
+            **request, "type": "INSTALL_LATEST_GRAPHICS_ADDON", "acceptCommunityRuntime": True}))
+        releases.stage_release.assert_called_once()
+        self.server.automation.activate_profile.assert_not_called()
 
     async def test_retired_neural_bundle_install_cannot_download_or_activate(self):
         websocket = self.FakeWebSocket()

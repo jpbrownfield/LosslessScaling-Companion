@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 import ctypes
@@ -37,6 +38,41 @@ class RtssProfileManagerTests(unittest.TestCase):
         self.assertTrue(profile.rtss.managed_profile_created)
         self.assertEqual(profile.rtss.managed_target_process, "Game.exe")
         self.assertEqual(Path(profile.rtss.managed_install_path), self.root.resolve())
+
+    @unittest.skipUnless(os.name == "nt", "Windows RTSS API")
+    def test_new_profile_uses_rtss_defaults_and_refreshes_matching_window(self):
+        profile = self.profile()
+        profile.target_process = "megabonk.exe"
+        api = Mock()
+        user32 = Mock()
+        user32.FindWindowW.return_value = 0x100000001
+
+        def identify(hwnd, pid):
+            pid._obj.value = 77
+
+        user32.GetWindowThreadProcessId.side_effect = identify
+        path = self.root / "Profiles" / "megabonk.exe.cfg"
+        api.SaveProfile.side_effect = lambda name: path.write_text("[OSD]\nShowOSD=1\n[Framerate]\nLimit=30\n")
+        with patch("ctypes.CDLL", return_value=api), patch("ctypes.WinDLL", return_value=user32), \
+                patch("psutil.Process") as process, patch.object(self.manager, "detect_install", return_value=self.root):
+            process.return_value.exe.return_value = str(self.root / "RTSS.exe")
+            self.manager.apply_profile(profile)
+            api.LoadProfile.assert_called_once_with(b"")
+            api.SaveProfile.assert_called_once_with(b"megabonk.exe")
+            api.UpdateProfiles.assert_called_once()
+            user32.PostMessageW.assert_called_once_with(0x100000001, 0x8000 + 100, 0, 0)
+            self.assertIn("ShowOSD=1", path.read_text())
+            self.assertEqual(self.manager.read_limiter(profile), (70, 3))
+            self.manager.apply_profile(profile, profile, framerate_limit=68)
+            api.SaveProfile.assert_called_once()
+            self.manager.remove_profile(profile)
+            self.assertFalse(path.exists())
+
+    def test_process_lists_are_valid_rtss_targets(self):
+        profile = self.profile()
+        profile.target_process = None
+        profile.target_processes = ["megabonk.exe"]
+        self.assertEqual(self.manager._target_process(profile), "megabonk.exe")
 
     def test_game_reflex_round_trips_and_preserves_rollback_values(self):
         config = RtssLimiterConfig.model_validate({

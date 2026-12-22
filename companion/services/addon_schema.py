@@ -47,7 +47,7 @@ ADDONS = [
                  flag("amdHistory", "AMD: experimental network history"),
                  number("amdMaxAge", "AMD: discard results older than (frames)", 1, 120, "1", "4"),
                  number("amdBlendFrames", "AMD: result blend (frames)", 0, 8, "1", "0"),
-                 dict(key="modelPath", label="NVIDIA model DLL path (blank uses imported model)", type="text"),
+                 dict(key="modelPath", label="NVIDIA model DLL path (blank uses downloaded or imported model)", type="text"),
                  dict(key="amdModelPath", label="AMD model DLL path (original signed 310.9.16; blank uses imported model)", type="text"),
                  flag("pictureEnabled", "Enable picture adjustments"),
                  number("pictureExposure", "Picture exposure (stops)", -4, 4, default="0"),

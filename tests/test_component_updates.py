@@ -120,9 +120,10 @@ class ComponentOperationTests(unittest.IsolatedAsyncioTestCase):
             await original_send(raw)
 
         self.socket.send = disconnect_after_launch
-        await self.server.process_message(self.socket, json.dumps({"type": action, "version": "2.0.0"}))
+        with patch("companion.services.server.dashboard_window_handle", return_value=1234):
+            await self.server.process_message(self.socket, json.dumps({"type": action, "version": "2.0.0"}))
         await asyncio.sleep(0)
-        self.server.companion_updater.launch_installer.assert_called_once_with("2.0.0", automatic=True)
+        self.server.companion_updater.launch_installer.assert_called_once_with("2.0.0", automatic=True, reopen_dashboard=True)
         self.server.on_installer_launched.assert_called_once_with()
         self.assertTrue(self.server._update_handoff)
         self.assertEqual(self.server.component_operation_status["phase"], "restarting")

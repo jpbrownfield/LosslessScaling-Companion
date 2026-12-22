@@ -1,3 +1,5 @@
+import hashlib
+import io
 import json
 import tempfile
 import unittest
@@ -6,7 +8,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from companion.services.asset_store import AssetStore
+from companion.services.asset_store import AssetStore, UnsafeAssetError
 from companion.services.release_providers import (
     BundledArchiveReleaseProvider,
     ProviderRegistry,
@@ -141,42 +143,50 @@ class ReleaseManagerTests(unittest.TestCase):
 
 
 class RhiDlssNrReleaseProviderTests(unittest.TestCase):
-    def test_resolves_modified_runtime_through_digest_bearing_github_release(self):
-        download = (
-            "https://github.com/RankFTW/rhi-repo/releases/download/"
-            "dlssnr-310.8.SF-v2/nvngx_dlssnr_310.8.SF-v2.zip"
-        )
+    def test_pins_rhi_multi_generation_compatibility_build(self):
+        release = RhiDlssNrReleaseProvider().list_releases()[0]
+        self.assertEqual(release.version, "310.9.16")
+        self.assertEqual(release.assets[0].url, "https://github.com/RankFTW/rhi-repo/releases/download/"
+                         "dlssnr-310.9.16/nvngx_dlssnr_310.9.16.zip")
+        self.assertEqual(release.assets[0].digest,
+                         "sha256:dbeb1f2790b5c621887db99b1a56ac8bd5cb35207e8c074cbb806710f7460cab")
+        self.assertIn("unsigned", release.notes.lower())
 
-        def metadata(url):
-            if url == RhiDlssNrReleaseProvider.manifest_url:
-                return {"dlssnr": [
-                    {"version": "310.8.2 (20/30/40/50)", "url": download},
-                    {
-                        "version": "310.8.0",
-                        "url": "https://github.com/RankFTW/rhi-repo/releases/download/"
-                        "dlssnr-310.8.0/nvngx_dlssnr_310.8.0.zip",
-                    },
-                ]}
-            return {
-                "published_at": "2026-09-01T00:00:00Z",
-                "html_url": "https://github.com/RankFTW/rhi-repo/releases/tag/dlssnr-310.8.SF-v2",
-                "assets": [{
-                    "id": 123,
-                    "name": "nvngx_dlssnr_310.8.SF-v2.zip",
-                    "browser_download_url": download,
-                    "size": 100,
-                    "content_type": "application/zip",
-                    "digest": "sha256:" + "a" * 64,
-                }],
-            }
+    def test_only_verified_x64_model_is_imported(self):
+        from tests.test_proxy_integrations import x64_pe
 
-        with patch("companion.services.release_providers._request_json", side_effect=metadata):
-            releases = RhiDlssNrReleaseProvider().list_releases()
+        for failure in ("archive", "model", "architecture", "extra", None):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                store = AssetStore(Path(directory))
+                manager = ReleaseManager(store)
+                provider = manager.registry.get("dlssnr-community-runtime")
+                body = io.BytesIO()
+                dll = b"invalid" if failure == "architecture" else x64_pe()
+                with zipfile.ZipFile(body, "w") as bundle:
+                    bundle.writestr("nvngx_dlssnr.dll", dll)
+                    if failure == "extra":
+                        bundle.writestr("../extra.dll", dll)
+                payload = body.getvalue()
+                provider.archive_sha256 = hashlib.sha256(payload).hexdigest() if failure != "archive" else "a" * 64
+                provider.model_sha256 = hashlib.sha256(dll).hexdigest() if failure != "model" else "b" * 64
+                release = provider.list_releases()[0]
+                release.assets[0].size = len(payload)
+                body.seek(0)
+                body.geturl = lambda: provider.url
+                with patch.object(provider, "list_releases", return_value=[release]), \
+                        patch("urllib.request.urlopen", return_value=body):
+                    args = (provider.provider_id, provider.version, provider.archive, "rhi-test")
+                    if failure:
+                        with self.assertRaises(UnsafeAssetError):
+                            manager.stage_release(*args)
+                        self.assertEqual(store.list_imports(), [])
+                    else:
+                        result = manager.stage_release(*args)
+                        self.assertEqual(result["asset"]["sha256"], provider.model_sha256)
+                        self.assertEqual(store.list_imports()[0]["architecture"], "x64")
+                        self.assertEqual(store.list_packages(), [])
+                self.assertFalse(list(store.staging.iterdir()))
 
-        self.assertEqual(len(releases), 1)
-        self.assertEqual(releases[0].version, "310.8.2 (20/30/40/50)")
-        self.assertEqual(releases[0].assets[0].digest, "sha256:" + "a" * 64)
-        self.assertIn("unsigned", releases[0].notes)
 
 class ReShadeReleaseProviderTests(unittest.TestCase):
     def _run_with_body(self, body: str):

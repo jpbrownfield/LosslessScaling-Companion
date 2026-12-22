@@ -65,6 +65,9 @@ class PackagingElevationTests(unittest.TestCase):
 
         self.assertIn("PrivilegesRequired=admin", script)
         self.assertIn("postinstall skipifsilent runascurrentuser", script)
+        self.assertIn('Parameters: "{code:UpdateLaunchParameters}"', script)
+        self.assertIn("{param:REOPENDASHBOARD|0}", script)
+        self.assertIn("Result := '--reopen-dashboard'", script)
 
 
 if __name__ == "__main__":
