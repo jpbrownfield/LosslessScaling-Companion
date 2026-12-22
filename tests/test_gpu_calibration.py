@@ -247,6 +247,8 @@ class CalibrateGpuMapTests(unittest.TestCase):
                 patch("companion.services.performance_benchmark.find_largest_window", return_value=9876), \
                 patch("companion.services.performance_benchmark.focus_window", return_value=True):
             result = automation.calibrate_gpu_map(workload)
+        self.assertIsNone(automation._calibration_hwnd)
+        self.assertTrue(automation.activate_profile.call_args.kwargs["for_scaling"])
         return result, manager
 
     @staticmethod
@@ -299,10 +301,49 @@ class CalibrateGpuMapTests(unittest.TestCase):
         self.assertEqual(result["mapped"], {RTX_3090: 1})
         self.assertNotIn(RTX_5050, manager.config.ls_gpu_id_map)
 
+    def test_unavailable_presentmon_stops_repeated_relaunches(self):
+        with patch.object(AutomationController, "_scale_until_frames", return_value=None):
+            result, manager = self.run_flowing_calibration(lambda slot: None)
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["tried"], 2)
+        self.assertIn("PresentMon", result["detail"])
+        self.assertEqual(manager.config.ls_gpu_id_map, {})
+
     def test_frames_without_device_report_do_not_change_map(self):
         result, manager = self.run_flowing_calibration(lambda slot: None)
         self.assertEqual(result["state"], "failed")
         self.assertEqual(manager.config.ls_gpu_id_map, {})
+        self.assertEqual(result["tried"], 2)
+        self.assertIn("Adapter Report", result["detail"])
+
+    def test_cold_start_uses_high_saved_slot_but_still_verifies_device(self):
+        inventory = two_gpu_inventory()
+        inventory["gpus"][1]["lsGpuId"] = 6
+        result, manager = self.run_flowing_calibration(
+            lambda slot: {"device": {"vendorId": 0x10DE,
+                                     "deviceId": 0x2D83 if slot == 6 else 0x2203}},
+            inventory=inventory)
+        self.assertEqual(result["state"], "ok")
+        self.assertEqual(result["tried"], 2)
+        self.assertEqual(manager.config.ls_gpu_id_map[RTX_5050], 6)
+
+    def test_cold_start_discovers_high_slot_from_first_running_report(self):
+        result, manager = self.run_flowing_calibration(
+            lambda slot: {"device": {"vendorId": 0x10DE,
+                                     "deviceId": 0x2D83 if slot == 6 else 0x2203},
+                          "lsAdapterNames": ["NVIDIA GeForce RTX 3090 Ti"] * 5 + ["NVIDIA GeForce RTX 5050"]})
+        self.assertEqual(result["state"], "ok")
+        self.assertEqual(result["tried"], 2)
+        self.assertEqual(manager.config.ls_gpu_id_map[RTX_5050], 6)
+
+    def test_refresh_live_device_before_using_startup_report(self):
+        automation, *_ = make_automation(two_gpu_inventory())
+        automation._adapter_report_process = Mock(return_value=(42, 123.0))
+        automation._current_adapter_report = Mock()
+        live = {"device": {"vendorId": 0x10DE, "deviceId": 0x2D83}}
+        with patch("companion.services.adapter_report.request_runtime_report", return_value=live):
+            self.assertEqual(automation._calibration_report(), live)
+        automation._current_adapter_report.assert_not_called()
 
     def test_duplicate_3090_entries_do_not_hide_5050_at_slot_six(self):
         names = ["NVIDIA GeForce RTX 3090 Ti"] * 5 + ["NVIDIA GeForce RTX 5050"]
@@ -385,6 +426,17 @@ class CalibrationExclusivityTests(unittest.TestCase):
         state.benchmark_mode_active = True
         return automation, state, trigger
 
+    def test_default_monitor_cannot_move_calibration_window_on_start_or_retry(self):
+        for reason in ("gpu_calibration", "gpu_calibration_retry"):
+            automation, state, trigger = self.make_guarded_automation()
+            automation.window_manager = Mock()
+            automation._profile_gpu_route_ids = Mock(return_value=(1, 1))
+            automation.gpu_router.route_for_ls_ids = Mock(return_value={"deviceName": "DISPLAY1"})
+            automation._calibration_hwnd = 9876
+            automation.set_scaling(True, reason=reason, force=True, target_pid=42, target_hwnd=9876)
+            trigger.assert_called_once()
+            automation.window_manager.move_window_to_display.assert_not_called()
+
     def test_automatic_start_refused_while_flagged(self):
         automation, state, trigger = self.make_guarded_automation()
         self.assertFalse(
@@ -456,6 +508,14 @@ class ScaleUntilFramesTests(unittest.TestCase):
         self.assertTrue(automation._scale_until_frames(
             profile, "gpu_calibration", 42, 82))
         self.assertEqual(automation.set_scaling.call_count, 1)
+
+    def test_delayed_frames_recheck_capture_without_toggling_confirmed_session_off(self):
+        automation = self.make_automation()
+        automation.set_scaling = Mock(return_value=True)
+        automation._verify_active_route = Mock(side_effect=[False, True])
+        self.assertTrue(automation._scale_until_frames(Mock(), "gpu_calibration", 42, 82))
+        self.assertEqual(automation._verify_active_route.call_count, 2)
+        automation.set_scaling.assert_called_once()
 
     def test_starved_scaling_resends_once_then_succeeds(self):
         automation = self.make_automation()

@@ -121,6 +121,7 @@ class AutomationController:
                 self.profile_manager.config.overlay_indicator_enabled),
         )
         self._verifying_route = False
+        self._calibration_hwnd: Optional[int] = None
         self._targeted_gpu_test_active = False
         self._gpu_index_test_retry_after: Dict[tuple, float] = {}
         self._last_verified_route_key: Optional[str] = None
@@ -590,6 +591,7 @@ class AutomationController:
             if (
                 active
                 and target_hwnd
+                and target_hwnd != self._calibration_hwnd
                 and not self._targeted_gpu_test_active
             ):
                 # A cold launch can outlast the browser's fullscreen delay. Moving a
@@ -628,6 +630,7 @@ class AutomationController:
             if (
                 active
                 and target_hwnd
+                and target_hwnd != self._calibration_hwnd
                 and not self._targeted_gpu_test_active
                 and self.profile_manager.config.snap_near_fullscreen_windows_to_monitor
                 and self._profile_allows_monitor_edge_snap(selected)
@@ -2361,7 +2364,7 @@ class AutomationController:
 
     def _scale_until_frames(self, profile: Optional[Profile], reason: str,
                             target_pid: Optional[int],
-                            target_hwnd: Optional[int]) -> bool:
+                            target_hwnd: Optional[int]) -> Optional[bool]:
         """Set scaling and prove LS emits frames, resending once if starved.
 
         A hotkey lost to a still-starting LS times out "ambiguously" while
@@ -2370,14 +2373,16 @@ class AutomationController:
         toggle a live session off, so a flowing capture counts as success
         without a resend. Unknown (no PresentMon) never resends.
         """
+        confirmed = False
         for attempt in ("initial", "retry"):
             attempt_reason = (reason if attempt == "initial"
                               else "%s_retry" % reason)
             try:
-                self.set_scaling(
-                    True, profile, reason=attempt_reason, force=True,
-                    target_pid=target_pid, target_hwnd=target_hwnd,
-                    park_runtime_on_stop=False)
+                if not confirmed:
+                    confirmed = self.set_scaling(
+                        True, profile, reason=attempt_reason, force=True,
+                        target_pid=target_pid, target_hwnd=target_hwnd,
+                        park_runtime_on_stop=False)
             except Exception:
                 logger.exception("Scaling attempt failed for %s", reason)
                 return False
@@ -2390,11 +2395,11 @@ class AutomationController:
             if flowing is True:
                 return True
             if flowing is False and attempt == "initial":
-                logger.warning(
-                    "Scaling unconfirmed and starved for %s; "
-                    "resending the hotkey once", reason)
+                # A second toggle would stop an already confirmed session.
+                logger.warning("No frames for %s, %s", reason,
+                               "rechecking capture" if confirmed else "resending the hotkey once")
                 continue
-            return False
+            return flowing
         return False
 
     def _repair_route(self, profile: Optional[Profile], reason: str,
@@ -2554,6 +2559,40 @@ class AutomationController:
         logger.info("Route repair verified LS GPU %s display %s for %s",
                     ls_gpu, ls_display, window_device or "the target")
 
+    def _calibration_report(self):
+        """Ask the active device first, since LS can replace its startup device."""
+        from . import adapter_report
+
+        try:
+            instance = self._adapter_report_process()
+            if instance:
+                fresh = adapter_report.request_runtime_report(
+                    adapter_report.report_directory(self.profile_manager.config_dir),
+                    instance, process_check=self._adapter_report_process)
+                if self._adapter_report_process() != instance:
+                    return None
+                if adapter_report.device_pci(fresh):
+                    return fresh
+        except Exception:
+            logger.debug("Live calibration report unavailable", exc_info=True)
+        # Older reporters write a process-specific file without a refresh event.
+        return self._current_adapter_report()
+
+    @staticmethod
+    def _calibration_slots(gpu, report, ordered_ids):
+        # The saved slot and LS dropdown labels are hints only. Even a unique
+        # label must pass the frame, PCI and output checks before it is saved.
+        names = (report or {}).get("lsAdapterNames")
+        name = str(gpu.get("name") or "").strip().casefold()
+        matches = []
+        if name and isinstance(names, list) and len(names) <= 256:
+            matches = [i for i, label in enumerate(names, 1)
+                       if str(label).strip().casefold() == name]
+        hint = gpu.get("lsGpuId")
+        known = [hint] if type(hint) is int and 1 <= hint <= 256 else []
+        return list(dict.fromkeys([*known, *matches, *ordered_ids] if hint in matches
+                                  else [*matches, *known, *ordered_ids]))
+
     def calibrate_gpu_map(self, workload_exe, *, progress=None,
                           window_timeout: float = 15.0) -> Dict:
         """Identify the correct LS GPU/display indices via the benchmark workload.
@@ -2646,6 +2685,9 @@ class AutomationController:
         mapped_displays: Dict[str, int] = {}
         missing_device_report = False
         missing_output_report = False
+        missing_reports = 0
+        capture_unavailable = 0
+        saw_frames = False
         tried = 0
         targets = []
         for gpu in gpus:
@@ -2656,6 +2698,10 @@ class AutomationController:
                                               int(item.get("lsDisplayId") or 0)))
             targets.extend((gpu, item) for item in connected)
         ordered_ids = self._repair_gpu_order(adapter_report, len(gpus), title)
+        for gpu in gpus:
+            slot = gpu.get("lsGpuId")
+            if type(slot) is int and 1 <= slot <= 256 and slot not in ordered_ids:
+                ordered_ids.append(slot)
         # A ghost-heavy GPU list and reordered outputs can require finding
         # the adapter first, then continuing through the output candidates.
         # Give each display its own bounded allowance.
@@ -2670,11 +2716,13 @@ class AutomationController:
             hwnd = find_largest_window(workload.pid, timeout=window_timeout)
             if not hwnd or not focus_window(hwnd):
                 raise RuntimeError("The benchmark window could not take foreground")
-            self.activate_profile(
+            self._calibration_hwnd = hwnd
+            if self.activate_profile(
                 default_profile, str(workload_path), force=True,
                 target_pid=workload.pid, target_hwnd=hwnd,
-                suppress_auto_scale=True,
-            )
+                suppress_auto_scale=True, for_scaling=True,
+            ) is False:
+                raise RuntimeError("Could not prepare the default profile for display calibration")
             for gpu, target_display in targets:
                 pci = str(gpu.get("deviceId") or "")
                 display_device = str(target_display.get("deviceName") or "")
@@ -2719,7 +2767,8 @@ class AutomationController:
                 # display's own output slot.
                 proven_gpu = mapped.get(pci)
                 target_budget = min(budget, tried + attempt_budget)
-                for ls_gpu, ls_display in ((slot, output) for output in display_ids for slot in ordered_ids):
+                slots = self._calibration_slots(gpu, adapter_report, ordered_ids)
+                for ls_gpu, ls_display in ((slot, output) for output in display_ids for slot in slots):
                     if proven_gpu is not None and ls_gpu != proven_gpu:
                         continue
                     if tried >= target_budget:
@@ -2738,7 +2787,12 @@ class AutomationController:
                             continue
                         if not self.process_watcher.launch_lossless_scaling(force=True):
                             continue
-                        self._wait_for_ls_ready()
+                        if not self._wait_for_ls_ready():
+                            notify("unverified", f"{gpu_name}: Lossless Scaling startup timed out")
+                            continue
+                        generation = getattr(self.process_watcher, "lossless_launch_generation", None)
+                        if type(generation) is int:
+                            self._ready_launch_generation = generation
                         # LS may reset an unsupported dropdown index while
                         # loading its UI. Never save that index as a proven map.
                         if self._settings_route(title, include_auto=True) != (ls_gpu, ls_display):
@@ -2753,8 +2807,29 @@ class AutomationController:
                     # A window on the 5050's monitor can still be scaled by the
                     # 3090. Frame output proves health, never hardware identity.
                     # Read before stopping scaling, while the device is alive.
-                    rendered_gpu = self._rendering_gpu() if healthy else None
+                    report = None
+                    if healthy:
+                        saw_frames = True
+                        try:
+                            report = self._calibration_report()
+                        except Exception:
+                            logger.warning("Could not read the calibration device", exc_info=True)
+                    else:
+                        notify("unverified", f"{gpu_name}: no verified LS frames on GPU {ls_gpu} display {ls_display}")
+                    rendered_gpu = adapter_report_module.device_pci(report) if report else None
                     output_device = self._scaling_output_display() if healthy else None
+                    if report and not (adapter_report or {}).get("lsAdapterNames"):
+                        # Cold starts have no report until the first probe. Extend
+                        # this sweep in place so high slots remain reachable.
+                        adapter_report = report
+                        for slot in self._repair_gpu_order(report, len(gpus), title):
+                            if slot not in ordered_ids:
+                                ordered_ids.append(slot)
+                                slots.append(slot)
+                        expanded = max(attempt_budget, len(ordered_ids) + len(displays))
+                        target_budget += expanded - attempt_budget
+                        budget = expanded * max(1, len(targets))
+                        attempt_budget = expanded
                     if healthy and not rendered_gpu:
                         missing_device_report = True
                     if healthy and not output_device:
@@ -2768,7 +2843,15 @@ class AutomationController:
                     except Exception:
                         logger.debug("Calibration probe stop failed",
                                      exc_info=True)
+                    capture_unavailable = capture_unavailable + 1 if healthy is None else 0
+                    if capture_unavailable >= 2:
+                        notify("unverified", "PresentMon could not verify the running Lossless Scaling process twice.")
+                        break
                     if healthy:
+                        missing_reports = 0 if rendered_gpu else missing_reports + 1
+                        if missing_reports >= 2:
+                            notify("unverified", "Two running probes returned no GPU identity. Check the Adapter Report add-on.")
+                            break
                         if not rendered_gpu or not adapter_report_module.same_device(pci, rendered_gpu):
                             notify("unverified", f"{gpu_name}: LS GPU {ls_gpu} produced frames "
                                    f"but rendered on {rendered_gpu or 'an unknown GPU'}; selection not saved")
@@ -2785,7 +2868,7 @@ class AutomationController:
                         notify("verified",
                                f"{gpu_name} uses LS GPU {ls_gpu}, output {ls_display}")
                         break
-                if tried >= budget:
+                if tried >= budget or missing_reports >= 2 or capture_unavailable >= 2:
                     break
             if mapped:
                 self.refresh_gpu_selections()
@@ -2809,12 +2892,17 @@ class AutomationController:
                                 if missing_device_report and state != "ok" else
                                 "LS output monitor could not be observed; display calibration was not saved."
                                 if missing_output_report and state != "ok" else
+                                "PresentMon could not verify the running Lossless Scaling process."
+                                if capture_unavailable >= 2 else
+                                "No Lossless Scaling frames were verified. Check scaling and PresentMon capture."
+                                if tried and not saw_frames else
                                 "No working GPU/output route was verified for every monitor."
                                 if state != "ok" else ""),
                     "fingerprint": getattr(
                         self.profile_manager.config,
                         "ls_gpu_map_fingerprint", None)}
         finally:
+            self._calibration_hwnd = None
             self._verifying_route = False
             try:
                 if self.state.is_scaling_active:
@@ -3916,7 +4004,9 @@ class AutomationController:
                 # DLL/addon/runtime file state (but not the GPU route, which
                 # still needs a live restart to take effect).
                 dll_deployment_change = deployment_change
-                gpu_route = self._desired_gpu_route(profile, target_hwnd) if profile else None
+                # A deployment refresh must preserve the candidate written by calibration.
+                probing = target_hwnd and target_hwnd == self._calibration_hwnd
+                gpu_route = self._desired_gpu_route(profile, target_hwnd) if profile and not probing else None
                 gpu_route_change = self.lossless_settings.gpu_route_changes_required(
                     profile.lossless_profile_title,
                     int(gpu_route.get("lsGpuId", 0)),

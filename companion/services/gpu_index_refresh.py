@@ -24,7 +24,10 @@ CHECK_SECONDS = 3 * 3600
 MAX_RETRY_SECONDS = 3 * 3600
 # Inspected managed UI: cdecl GetAdapterNames() -> owned BSTR; Split(';',
 # RemoveEmptyEntries); Auto inserted at index zero; SelectedIndex saved verbatim.
-SUPPORTED_UI_HASHES = {"e4ea2dbb1371ea1920d73c87202f19b6f095ef6f521a8a7a139d19f34f1fe866"}
+SUPPORTED_UI_HASHES = {
+    "e4ea2dbb1371ea1920d73c87202f19b6f095ef6f521a8a7a139d19f34f1fe866",  # LS 3.2.2
+    "2700214ac8b17420834551f96a64b3154f89fd6cd1b1d7d05eb8a35806bc195f",  # LS 3.3
+}
 
 
 def _name(value):

@@ -105,6 +105,12 @@ class IdleRefreshTests(unittest.TestCase):
         return refresh.mapping_plan(self.config, inventory(), payload or report(),
                                     self.settings.read()["profiles"] if native is None else native)
 
+    def test_validated_lossless_scaling_ui_builds(self):
+        self.allow_hash.stop()
+        for digest in ("e4ea2dbb1371ea1920d73c87202f19b6f095ef6f521a8a7a139d19f34f1fe866",
+                       "2700214ac8b17420834551f96a64b3154f89fd6cd1b1d7d05eb8a35806bc195f"):
+            self.assertIn(digest, refresh.SUPPORTED_UI_HASHES)
+
     def test_maps_5050_after_duplicate_3090_slots_and_preserves_auto_display_unknowns(self):
         plan = self.plan()
         self.assertEqual(plan["mapping"], {GPU_A: 1, GPU_B: 6})
