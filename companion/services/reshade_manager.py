@@ -26,7 +26,9 @@ class ReshadeManager:
         path = os.path.normcase(str(source.resolve()))
         legacy_key = hashlib.sha256(path.encode("utf-8")).hexdigest()[:16]
         cache = installation / ".companion" / "reshade-presets"
-        legacy = cache / legacy_key
+        # Resolve the trusted installation prefix before checking the legacy
+        # files for redirection. Windows may supply an 8.3 alias for this root.
+        legacy = installation.resolve() / ".companion" / "reshade-presets" / legacy_key
         if config_dir is not None and profile_id:
             cache = config_dir / "reshade-external"
         key = hashlib.sha256(f"{profile_id}\0{path}".encode("utf-8")).hexdigest()[:16] if profile_id else legacy_key

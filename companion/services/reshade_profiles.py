@@ -143,7 +143,7 @@ class ReshadeProfileService:
                 parser[section].update(options)
         return parser
 
-    def _capture_selection(self, host, owner, deployed_id, transaction):
+    def _capture_selection(self, host, owner, deployed_id, transaction, configured_dir):
         """Recognize only known preset paths. Never import files named by a runtime INI."""
         if not owner or not owner.reshade or not owner.reshade.enabled:
             return False
@@ -167,8 +167,15 @@ class ReshadeProfileService:
             selected = Path(os.path.normpath(host.parent / value))
             for preset in self.profile_manager.config.reshade_profiles:
                 name = self._preset_filename(preset.name)
-                if selected in (host.parent / self.DEPLOYMENT_ROOT / preset.id / name,
-                                self._folder(preset.id) / name):
+                if selected.name.casefold() != name.casefold():
+                    continue
+                # ReShade can persist either the configured 8.3 path or its
+                # expanded Windows spelling. Only resolve our own known roots,
+                # never a potentially remote path supplied by the runtime INI.
+                relative = self.DEPLOYMENT_ROOT / preset.id / name
+                folder = self._folder(preset.id)
+                if selected in (host.parent / relative, configured_dir / relative,
+                                folder / name, folder.resolve() / name):
                     if current == preset.id:
                         return False
                     self._last_selection = (session, preset.id)
@@ -213,7 +220,8 @@ class ReshadeProfileService:
                 if not isinstance(deployment_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", deployment_hash):
                     continue
                 transaction = manifest.get("transaction_id")
-                if self._capture_selection(host, owner, profile.id, transaction):
+                if self._capture_selection(host, owner, profile.id, transaction,
+                                           Path(executable).absolute().parent):
                     changed = True
                 stamp = (transaction, deployment_hash, runtime.stat().st_mtime_ns, runtime.stat().st_size)
                 identity = str(runtime) + ("|" + owner.id if owner else "")
