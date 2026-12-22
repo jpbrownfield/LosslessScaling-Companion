@@ -251,7 +251,7 @@ class AutomationController:
     def resolve_deployment_files(self, profile: Optional[Profile], *, target_hwnd: Optional[int] = None,
                                  resolve_output_monitor: bool = True, provision_assets: bool = True) -> List[Dict]:
         """Resolve runtime binaries plus any selected managed ReShade assets."""
-        self.capture_reshade_settings()
+        self.capture_overlay_settings()
         packages = self.asset_store.list_packages()
         addon_manager_available = any(
             item.get("provider") == "ls-addon-manager"
@@ -315,7 +315,7 @@ class AutomationController:
                 except (OSError, ValueError, RuntimeError):
                     logger.warning("Could not identify the ReShade output monitor; using general SDR white", exc_info=True)
             files.extend(self.reshade_profiles.deployment_files(
-                profile.reshade.managed_profile_id, monitor_id=monitor_id,
+                profile.reshade.managed_profile_id, monitor_id=monitor_id, owner=profile,
                 **({} if provision_assets else {"provision": False})))
         return files
 
@@ -926,8 +926,7 @@ class AutomationController:
             else:
                 if reason in self.INSTANT_STOP_REASONS:
                     self._remember_manual_stop(stopped_pid)
-                if self.profile_manager.config.addon_manager_enabled:
-                    self.addon_configs.capture(selected, configured_exe)
+                self.capture_overlay_settings()
                 self.state.scaling_target_pid = None
                 self.state.scaling_target_hwnd = None
                 self.state.scaling_target_verified_for_minimization = False
@@ -1246,8 +1245,7 @@ class AutomationController:
         self.overlay_indicator.end_scaling()
         configured_exe = self.profile_manager.config.lossless_scaling_exe_path
         try:
-            if self.profile_manager.config.addon_manager_enabled:
-                self.addon_configs.capture(selected, configured_exe)
+            self.capture_overlay_settings()
         except Exception:
             logger.exception("Instant stop continued without capturing live add-on settings")
         self.state.mark_scaling_toggled(False)
@@ -1296,8 +1294,7 @@ class AutomationController:
         self._reset_scaling_to_idle()
         self.process_watcher.invalidate_foreground_cache()
         try:
-            if self.profile_manager.config.addon_manager_enabled:
-                self.addon_configs.capture(profile, self.profile_manager.config.lossless_scaling_exe_path)
+            self.capture_overlay_settings()
         except Exception:
             logger.exception("Route change continued without capturing live add-on settings")
         logger.info("Lossless Scaling closed for %s; route changes can now be applied", reason)
@@ -1723,23 +1720,8 @@ class AutomationController:
         return bool(pending and pending["profile_id"] == profile_id)
 
     def capture_active_addon_config(self) -> bool:
-        """Capture edits from Echo's native panel and queue the same safe reload."""
-        with self._lock:
-            self.capture_reshade_settings()
-            active = self.state.current_active_profile
-            if active is None:
-                return False
-            profile = self.profile_manager.get_profile_by_id(active.id) or active
-            previous = profile.model_copy(deep=True)
-            captured = self.addon_configs.capture(
-                profile, self.profile_manager.config.lossless_scaling_exe_path
-            )
-            if captured and profile.addon_config != previous.addon_config:
-                self.addon_configs.mark_edited(profile)
-                self.state.current_active_profile = profile
-                if self.state.is_scaling_active:
-                    self._queue_profile_restart(profile)
-            return captured
+        """Refresh editor state and preserve the existing explicit reload workflow."""
+        return self.capture_overlay_settings(queue_reload=True)
 
     def refresh_profile_editor_state(self) -> bool:
         """Refresh native edits when idle; dashboard reads never wait on a start."""
@@ -1753,18 +1735,46 @@ class AutomationController:
         finally:
             self._lock.release()
 
-    def capture_reshade_settings(self) -> bool:
-        """Capture the deployed preset's owner, even during a profile handoff."""
+    def capture_overlay_settings(self, *, queue_reload: bool = False) -> bool:
+        """Save the deployed owner's edits even when idle focus has moved elsewhere."""
         with self._lock:
-            executable = self.profile_manager.config.lossless_scaling_exe_path
-            if not executable:
+            config = self.profile_manager.config
+            executable = config.lossless_scaling_exe_path
+            if not executable or self.profile_manager.repair_session:
                 return False
             try:
                 manifest = self.deployment_manager._read_manifest(executable)
-                return self.reshade_profiles.capture_deployed(executable, manifest)
+                owner_id = manifest.get("profile_id")
+                if not isinstance(owner_id, str) or not owner_id:
+                    return False
+                profile = self.profile_manager.get_profile_by_id(owner_id)
+                if not profile:
+                    return False
             except (OSError, ValueError, RuntimeError):
-                logger.warning("Could not save shared ReShade settings", exc_info=True)
+                logger.warning("Could not identify the deployed profile for overlay edits", exc_info=True)
                 return False
+
+            changed = False
+            if config.addon_manager_enabled and any(
+                isinstance(entry, dict) and entry.get("role") == "addon_manager_config"
+                and entry.get("relative_path") == "addons/config.json"
+                for entry in manifest.get("files", [])
+            ):
+                try:
+                    changed = self.addon_configs.capture(profile, executable)
+                    active = self.state.current_active_profile
+                    if changed and active and active.id == profile.id:
+                        self.state.current_active_profile = profile
+                        if queue_reload and self.state.is_scaling_active:
+                            self.addon_configs.mark_native_reload(profile)
+                            self._queue_profile_restart(profile)
+                except (OSError, ValueError, RuntimeError):
+                    logger.warning("Could not save add-on settings for %s", profile.name, exc_info=True)
+            try:
+                return self.reshade_profiles.capture_deployed(executable, manifest, owner=profile) or changed
+            except (OSError, ValueError, RuntimeError):
+                logger.warning("Could not save ReShade settings for %s", profile.name, exc_info=True)
+                return changed
 
     def apply_saved_profile(
         self, profile: Profile, *,
@@ -3734,7 +3744,11 @@ class AutomationController:
         """Show intent only once an accepted scaling request begins."""
         try:
             self.overlay_indicator.begin_scaling()
-            label = profile.name if profile else "focused window"
+            hwnd = target_hwnd or self.state.current_foreground_hwnd
+            title = self.overlay_indicator.window_title(hwnd)
+            if not title and hwnd and hwnd == self.state.current_foreground_hwnd:
+                title = self.state.current_foreground_window_title
+            label = title or (profile.name if profile else "focused window")
             self.overlay_indicator.log(
                 f"Scaling requested: {label}",
                 kind="armed", anchor_hwnd=target_hwnd)
@@ -3786,15 +3800,8 @@ class AutomationController:
                 logger.info("Activating profile %s (previous=%s, source=%s, PID=%s, HWND=%s, for_scaling=%s)",
                             profile.name if profile else "Default", previous.name if previous else "none",
                             source or "request", target_pid, target_hwnd, for_scaling)
-            if (
-                previous
-                and not same_profile
-                and self.profile_manager.config.addon_manager_enabled
-            ):
-                self.addon_configs.capture(
-                    previous,
-                    self.profile_manager.config.lossless_scaling_exe_path,
-                )
+            if previous and (force or not same_profile):
+                self.capture_overlay_settings()
             native_settings_change = self._native_profile_change_required(profile)
             if native_settings_change and same_profile and self.state.is_scaling_active and not force:
                 # A focus poll must not restart an owned session. Explicit
@@ -4051,8 +4058,8 @@ class AutomationController:
         the host is idle, and applied lazily when scaling starts.
         """
         reshade_swapped = False
-        if not defer_live_files and self.capture_reshade_settings():
-            # Stopping LS can flush a final ReShade preset write after the
+        if not defer_live_files and self.capture_overlay_settings():
+            # Stopping LS can flush a final overlay write after the
             # original plan was built. Rebuild before copying that plan.
             deployment_files = self.resolve_deployment_files(profile, target_hwnd=target_hwnd,
                 **({} if provision_assets else {"provision_assets": False}))
@@ -4177,7 +4184,8 @@ class AutomationController:
                 backup_path = Path(reshade_ini_path).with_suffix(".ini.bak")
                 owned_backup = not backup_path.exists()
                 if ReshadeManager.swap_preset(
-                    reshade_ini_path, reshade.preset_path,
+                    reshade_ini_path, reshade.preset_path, profile_id=profile.id,
+                    config_dir=self.profile_manager.config_dir,
                     overlay_hotkey=self.profile_manager.config.reshade_overlay_hotkey,
                 ):
                     reshade_swapped = True
@@ -4328,6 +4336,7 @@ class AutomationController:
     def shutdown(self) -> None:
         self.profile_preparation.stop()
         with self._lock:
+            self.capture_overlay_settings()
             try:
                 self.overlay_indicator.stop()
             except Exception:

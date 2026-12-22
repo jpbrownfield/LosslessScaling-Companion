@@ -9,7 +9,7 @@ const nativePayloadCode = html.slice(html.indexOf('    function nativeSettingsPa
 
 class Element {
   constructor(tag) { this.tag = tag; this.tagName = tag.toUpperCase(); this.children = []; this.events = {}; this.style = {}; this.value = ''; }
-  append(...children) { this.children.push(...children); }
+  append(...children) { this.children.push(...children.filter(child => typeof child !== "string")); }
   appendChild(child) { this.children.push(child); }
   replaceChildren() { this.children = []; }
   setAttribute(key, value) { this[key] = value; }
@@ -19,7 +19,7 @@ class Element {
 }
 
 function editor() {
-  const nodes = Object.fromEntries(['addonScalingFields', 'nativeScalingSharpnessRow', 'addonEditorCards', 'addonManagerFields', 'addonEditorSearch', 'addonEditorSummary', 'addonHostNotice', 'reshadeManagedProfile', 'profileId', 'addonEditorStatus', 'nativeScalingType', 'nativeFrameGenerationType', 'nativeCaptureApi', 'profileScalingTypeHint', 'nativePreferredGpu', 'nativeOutputDisplay'].map(id => [id, new Element('div')]));
+  const nodes = Object.fromEntries(['addonScalingFields', 'nativeScalingSharpnessRow', 'addonEditorCards', 'addonShortcutHint', 'addonHostNotice', 'reshadeManagedProfile', 'profileId', 'addonEditorStatus', 'nativeScalingType', 'nativeFrameGenerationType', 'nativeCaptureApi', 'profileScalingTypeHint', 'nativePreferredGpu', 'nativeOutputDisplay'].map(id => [id, new Element('div')]));
   nodes.profileId.value = 'inactive-game-profile';
   nodes.nativeScalingType.value = 'NIS';
   nodes.nativeScalingType.dataset = {nativeKey: 'ScalingType', nativeAvailable: 'true'};
@@ -58,7 +58,7 @@ function editor() {
   context.renderAddonEditor();
   function find(label) {
     const walk = node => node['aria-label'] === label ? node : node.children.map(walk).find(Boolean);
-    return walk(nodes.addonEditorCards) || walk(nodes.addonManagerFields) || walk(nodes.addonScalingFields);
+    return walk(nodes.addonEditorCards) || walk(nodes.addonScalingFields);
   }
   function savedJson() {
     const values = [];
@@ -67,7 +67,6 @@ function editor() {
       node.children.forEach(walk);
     };
     walk(nodes.addonEditorCards);
-    walk(nodes.addonManagerFields);
     return values;
   }
   return {context, nodes, sent, find, savedJson, profileSaves};
@@ -182,9 +181,11 @@ test('live scaling status immediately follows Scale Now inside the sidebar', () 
   assert.doesNotMatch(footer, /Switch to your app/);
 });
 
-test('profile addons retain the advanced panel without a bulk disable button or handler', () => {
+test('advanced settings remain in Add-ons and the editor gives shortcut guidance', () => {
   assert.doesNotMatch(html, /disableOptionalAddonsBtn|Disable extra features/);
-  assert.match(html, /id="openProfileAddonPanelBtn"/);
+  assert.match(html, /id="openProxyMenuBtn"/);
+  assert.match(html, /id="addonShortcutHint"/);
+  assert.doesNotMatch(html, /openProfileAddonPanelBtn|addonEditorSearch|addonEditorSummary/);
 });
 
 test('addon toolbar binds and tolerates clicks before the connection opens', () => {
@@ -275,36 +276,60 @@ test('missing manager or upscaler is explained without enabling the global add-o
   assert.match(nodes.profileScalingTypeHint.textContent, /not installed/);
 });
 
-test('cards disclose settings without enabling processing and preserve the user expansion', () => {
-  const {context, nodes, find} = editor();
-  const card = nodes.addonEditorCards.children[0];
-  assert.equal(card.children[1].hidden, true);
-  find('Configure DLSS 5').events.click();
-  assert.equal(card.children[1].hidden, false);
-  assert.equal(context.addonEditorDraft.addons.DLSSNR02._enabled, false);
+test('only Neural Rendering is shown and hidden virtual display settings survive saves', () => {
+  const {context, nodes, sent, find} = editor();
+  context.addonEditorCatalog.push({id: 'WindowedMode', name: 'Virtual display', fields: []});
+  context.addonEditorDraft.addons.WindowedMode = {_enabled: true, layout: 'custom'};
   context.renderAddonEditor();
-  assert.equal(nodes.addonEditorCards.children[0].children[1].hidden, false);
-  assert.equal(nodes.addonEditorSummary.textContent, '0 enabled for this profile');
-  const toggle = find('Enable DLSS 5');
-  toggle.checked = true;
-  toggle.events.change();
-  assert.equal(nodes.addonEditorSummary.textContent, '1 enabled for this profile');
+  assert.ok(find('Enable DLSS 5'));
+  assert.ok(find('Resolution'));
+  assert.equal(find('Configure DLSS 5'), undefined);
+  assert.equal(find('Enable Virtual display'), undefined);
+  assert.ok(!nodes.addonEditorCards.children[1].hidden);
+  assert.equal(context.addonEditorDraft.addons.DLSSNR02._enabled, false);
+  const resolution = find('Resolution');
+  resolution.value = '60';
+  resolution.events.change();
+  context.saveAddonEditor();
+  assert.deepEqual(sent[0].config.addons.WindowedMode, {_enabled: true, layout: 'custom'});
 });
 
-test('search changes presentation without saving or discarding unmatched settings', () => {
-  const {context, nodes, sent, find} = editor();
-  const before = JSON.stringify(context.addonEditorDraft);
-  nodes.addonEditorSearch.value = 'resolution';
-  context.renderAddonEditor();
-  assert.equal(nodes.addonEditorCards.children.length, 1, 'search only shows basic external features');
-  assert.ok(find('Resolution'));
-  assert.equal(nodes.addonEditorCards.children[0].children[1].hidden, false);
-  assert.equal(JSON.stringify(context.addonEditorDraft), before);
-  assert.equal(sent.length, 0);
-  nodes.addonEditorSearch.value = 'no matching add-on';
-  context.renderAddonEditor();
-  assert.match(nodes.addonEditorCards.children[0].textContent, /No add-ons match/);
-  assert.equal(JSON.stringify(context.addonEditorDraft), before);
+test('Neural Rendering controls keep saving after a server response replaces the draft', () => {
+  const {context, find, sent} = editor();
+  const resolution = find('Resolution');
+  const toggle = find('Enable DLSS 5');
+  context.addonEditorDraft = structuredClone(context.addonEditorDraft);
+  resolution.value = '65';
+  resolution.events.change();
+  context.saveAddonEditor();
+  assert.equal(sent.at(-1).config.addons.DLSSNR02.scalePercent, '65');
+  context.addonEditorDraft = structuredClone(context.addonEditorDraft);
+  toggle.checked = true;
+  toggle.events.change();
+  assert.equal(context.addonEditorDraft.addons.DLSSNR02._enabled, true);
+});
+
+test('overlay instructions show saved bindings in order and handle cleared and disabled keys', () => {
+  const {context, nodes} = editor();
+  const hint = nodes.addonShortcutHint;
+  const labels = () => hint.children.filter(child => child.tag === 'kbd').map(child => child.textContent);
+  assert.deepEqual(labels(), ['Ctrl+Home', 'Insert']);
+  context.controlSettings.overlayHotkeys = {overlay_toggle: 'shift+f6', addon_manager: 'alt+pageup'};
+  context.renderAddonShortcutHint();
+  assert.deepEqual(labels(), ['Shift+F6', 'Alt+Page Up']);
+  context.controlSettings.overlayHotkeys.addon_manager = '';
+  context.renderAddonShortcutHint();
+  assert.deepEqual(labels(), []);
+  assert.match(hint.textContent, /set an Advanced add-on panel shortcut/);
+  context.controlSettings.overlayHotkeys = {overlay_toggle: ''};
+  context.renderAddonShortcutHint();
+  assert.match(hint.textContent, /set a Companion overlay shortcut/);
+  context.controlSettings.overlayIndicatorEnabled = false;
+  context.renderAddonShortcutHint();
+  assert.match(hint.textContent, /enable Show Overlay/);
+  context.controlSettings.addonManagerEnabled = false;
+  context.renderAddonShortcutHint();
+  assert.match(hint.textContent, /Turn on the add-on host/);
 });
 
 test('basic controls retain advanced and unknown values without exposing them', () => {

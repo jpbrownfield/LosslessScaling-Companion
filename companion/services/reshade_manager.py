@@ -20,18 +20,33 @@ logger = logging.getLogger("LSCompanion.ReshadeManager")
 
 class ReshadeManager:
     @staticmethod
-    def _editable_preset(installation: Path, source: Path) -> Path:
-        """Edit a private runtime copy, retaining edits across profile switches."""
-        key = hashlib.sha256(os.path.normcase(str(source.resolve())).encode("utf-8")).hexdigest()[:16]
-        folder = installation / ".companion" / "reshade-presets" / key
-        if not folder.resolve().is_relative_to(installation.resolve()):
-            raise ValueError("ReShade preset cache must remain inside the private LS runtime")
+    def _editable_preset(installation: Path, source: Path, *, profile_id: Optional[str] = None,
+                         config_dir: Optional[Path] = None) -> Path:
+        """Keep legacy external presets writable, isolated by game and independent of LS upgrades."""
+        path = os.path.normcase(str(source.resolve()))
+        legacy_key = hashlib.sha256(path.encode("utf-8")).hexdigest()[:16]
+        cache = installation / ".companion" / "reshade-presets"
+        legacy = cache / legacy_key
+        if config_dir is not None and profile_id:
+            cache = config_dir / "reshade-external"
+        key = hashlib.sha256(f"{profile_id}\0{path}".encode("utf-8")).hexdigest()[:16] if profile_id else legacy_key
+        folder = cache / key
+        root = config_dir if config_dir is not None and profile_id else installation
+        if not folder.resolve().is_relative_to(root.resolve()):
+            raise ValueError("ReShade preset cache must remain inside Companion storage")
         folder.mkdir(parents=True, exist_ok=True)
         destination, receipt = folder / "preset.ini", folder / "source.sha256"
         content = source.read_bytes()
         digest = hashlib.sha256(content).hexdigest()
         previous = receipt.read_text(encoding="ascii") if receipt.is_file() else ""
         if not destination.is_file() or previous != digest:
+            # Carry forward existing private edits on first use after upgrading.
+            if profile_id and not destination.exists() and legacy.resolve().is_relative_to(installation.resolve()):
+                old = legacy / "preset.ini"
+                checksum = legacy / "source.sha256"
+                if (old.is_file() and old.resolve() == old and checksum.is_file() and checksum.resolve() == checksum
+                        and checksum.read_text(encoding="ascii") == digest):
+                    content = old.read_bytes()
             handle, temporary = tempfile.mkstemp(dir=folder, suffix=".tmp")
             try:
                 with os.fdopen(handle, "wb") as output:
@@ -77,7 +92,8 @@ class ReshadeManager:
 
     @staticmethod
     def swap_preset(reshade_ini_path: str, new_preset_path: str, backup: bool = True,
-                    *, overlay_hotkey: Optional[str] = None) -> bool:
+                    *, overlay_hotkey: Optional[str] = None, profile_id: Optional[str] = None,
+                    config_dir: Optional[Path] = None) -> bool:
         """
         Updates the CurrentPresetPath in the given ReShade.ini file.
         """
@@ -92,7 +108,8 @@ class ReshadeManager:
 
         try:
             if preset_file.is_file():
-                preset_file = ReshadeManager._editable_preset(ini_file.parent, preset_file)
+                preset_file = ReshadeManager._editable_preset(
+                    ini_file.parent, preset_file, profile_id=profile_id, config_dir=config_dir)
             if backup:
                 bak_path = ini_file.with_suffix(".ini.bak")
                 if not bak_path.exists():

@@ -282,6 +282,8 @@ class Profile(BaseModel):
     graphics: GraphicsStackConfig = Field(default_factory=GraphicsStackConfig)
     rtss: RtssLimiterConfig = Field(default_factory=RtssLimiterConfig)
     reshade: Optional[ReshadeConfig] = None
+    # Per-preset shader overrides captured from the overlay (section -> option -> value).
+    reshade_overrides: Dict[str, Dict[str, Dict[str, str]]] = Field(default_factory=dict)
     # Companion Addon Host owns this document at runtime. Companion keeps a
     # complete copy per profile so settings changed in the addon host follow that
     # profile without discarding settings it does not understand.
@@ -442,6 +444,7 @@ class AppConfig(BaseModel):
     )
     active_profile_id: Optional[str] = None
     reshade_profiles: List[ManagedReshadeProfile] = Field(default_factory=list)
+    native_profile_import_pending: bool = False
     profiles: List[Profile] = Field(default_factory=list)
 
 

@@ -240,6 +240,9 @@ class ProfileManager:
     def load_config(self) -> AppConfig:
         if not self.config_file.exists():
             default_cfg = self._get_default_config()
+            # Only brand-new installations opt into automatic import. Existing
+            # configurations, repair sessions and deliberate clean resets do not.
+            default_cfg.native_profile_import_pending = True
             self.save_config(default_cfg)
             return default_cfg
 
@@ -641,6 +644,64 @@ class ProfileManager:
             )
         return preview
 
+    @staticmethod
+    def _native_targets(value):
+        # LS stores multiple executable paths and names in one semicolon list.
+        # Wildcards cannot be safely expanded to a literal Companion target.
+        return [part for item in (value or "").split(";")
+                if (part := item.strip().strip('"')) and not ("*" in part or "?" in part)]
+
+    def missing_native_profiles(self, native_profiles: List[dict]) -> List[dict]:
+        """LS reserves the first entry for the fallback. Match games by target."""
+        paths, titles, names = set(), set(), set()
+        for profile in self.config.profiles:
+            targets = self._profile_executable_paths(profile)
+            targets.update(self._normalized_executable(item)
+                           for item in self._native_targets(profile.lossless_profile_path))
+            paths.update(targets)
+            titles.add((profile.lossless_profile_title or profile.name).strip().casefold())
+            if not targets:
+                names.update(self._profile_process_names(profile))
+        missing = []
+        for native in native_profiles[1:]:
+            title = (native.get("Title") or "").strip()
+            targets = [self._normalized_executable(item) for item in self._native_targets(native.get("Path"))]
+            if not title or (not targets and title.casefold() in titles):
+                continue
+            if targets and all(item in paths or Path(item).name.casefold() in names for item in targets):
+                continue
+            missing.append(native)
+            titles.add(title.casefold())
+            paths.update(targets)
+        return missing
+
+    def import_native_games(self, native_profiles: List[dict], *, selected=None, first_launch=False):
+        """Save the whole selection once. A changed preview cannot overwrite a profile."""
+        with self._lock:
+            if self.repair_session or (first_launch and not self.config.native_profile_import_pending):
+                return 0
+            games = self.missing_native_profiles(native_profiles)
+            if not first_launch:
+                if not isinstance(selected, list) or not selected or not all(isinstance(v, str) for v in selected):
+                    raise ValueError("Select at least one Lossless Scaling profile.")
+                hashes = set(selected)
+                games = [game for game in games if self.native_profile_hash(game) in hashes]
+                if len(games) != len(hashes):
+                    raise ValueError("The available profiles changed. Open Import from LS again.")
+            imported = [self._make_native_profile(game) for game in games]
+            previous = self.config.native_profile_import_pending
+            count = len(self.config.profiles)
+            self.config.profiles.extend(imported)
+            if first_launch:
+                self.config.native_profile_import_pending = False
+            try:
+                self.save_config()
+            except Exception:
+                del self.config.profiles[count:]
+                self.config.native_profile_import_pending = previous
+                raise
+            return len(imported)
+
     def import_native_profile(
         self,
         native_profile: dict,
@@ -648,6 +709,11 @@ class ProfileManager:
         existing_profile_id: Optional[str] = None,
     ) -> Profile:
         """Create or refresh one helper profile without deleting helper-only data."""
+        profile = self._make_native_profile(native_profile, existing_profile_id)
+        self.add_or_update_profile(profile)
+        return profile
+
+    def _make_native_profile(self, native_profile: dict, existing_profile_id=None) -> Profile:
         title = str(native_profile.get("Title") or "").strip()
         if not title:
             raise ValueError("Native profile is missing Title")
@@ -661,9 +727,18 @@ class ProfileManager:
         profile.name = profile.name or title
         profile.lossless_profile_title = title
         profile.lossless_profile_path = path
-        if path:
-            profile.target_executable_path = profile.target_executable_path or path
-            profile.target_process = profile.target_process or Path(path).name
+        targets = self._native_targets(path)
+        if targets:
+            paths = [item for item in targets if Path(item).name != item]
+            processes = list(dict.fromkeys(Path(item).name for item in targets if Path(item).name))
+            if paths and not profile.target_executable_path:
+                profile.target_executable_path = paths[0]
+                if not existing:
+                    profile.target_executable_paths = paths[1:]
+            if processes and not profile.target_process:
+                profile.target_process = processes[0]
+                if not existing:
+                    profile.target_processes = processes[1:]
         saved_route = {
             key: profile.native_scaling_settings[key]
             for key in ("PreferredGpuId", "OutputDisplayId")
@@ -674,5 +749,4 @@ class ProfileManager:
         }
         profile.native_scaling_settings.update(saved_route)
         profile.last_imported_hash = self.native_profile_hash(native_profile)
-        self.add_or_update_profile(profile)
         return profile

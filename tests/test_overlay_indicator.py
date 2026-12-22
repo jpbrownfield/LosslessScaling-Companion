@@ -261,6 +261,27 @@ class OverlayWiringTests(unittest.TestCase):
                                 messages.index("Scaling started: The Game"))
                 self.assertEqual(script.borders()[-1], "active")
 
+    def test_scaling_request_uses_target_title_even_after_focus_moves(self):
+        automation, _, script = make_automation(disable_native_auto_scale=True)
+        automation.state.current_foreground_hwnd = 99
+        automation.state.current_foreground_window_title = "Companion"
+        info = Mock(return_value=(1920, 1080, "  Game - Chapter 2\n  DX12  "))
+        automation.overlay_indicator._window_info = info
+        automation._announce_scaling_start(Profile(name="Game Default"), 82)
+        info.assert_called_with(82)
+        self.assertEqual(list(dict.fromkeys(script.lines()))[:2],
+                         ["Scaling requested: Game - Chapter 2 DX12", "Using profile: Game Default"])
+
+    def test_scaling_request_without_a_window_caption_has_a_safe_fallback(self):
+        automation, _, script = make_automation(disable_native_auto_scale=True)
+        automation.state.current_foreground_hwnd = 99
+        automation.state.current_foreground_window_title = "Other window"
+        automation.overlay_indicator._window_info = Mock(return_value=None)
+        automation._announce_scaling_start(Profile(name="My preset"), 82)
+        self.assertIn("Scaling requested: My preset", script.lines())
+        automation._announce_scaling_start(None, None)
+        self.assertIn("Scaling requested: Other window", script.lines())
+
     def test_failed_setup_clears_pending_border(self):
         automation, _, _ = make_automation(disable_native_auto_scale=True)
         automation._apply_profile_transition = Mock(side_effect=RuntimeError("Deployment failed"))

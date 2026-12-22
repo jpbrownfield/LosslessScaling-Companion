@@ -25,7 +25,7 @@ unsigned HostImpl::SelectRealFrameAdapter(void* pointer) {
     return routedVendor;
 }
 bool HostImpl::RealFrameRequired() const {
-    if(!m_nativeNr.load(std::memory_order_acquire))return m_realRequired.load(std::memory_order_acquire);
+    if(!m_nativeNr.load()&&!m_amdRealModule.load())return m_realRequired.load(std::memory_order_acquire);
     const auto vendor=routedHost==this?routedVendor:m_realVendor.load(std::memory_order_acquire);
     const auto bound=m_boundRealVendor.load(std::memory_order_acquire);
     if(bound&&bound!=vendor)return false;
@@ -34,19 +34,39 @@ bool HostImpl::RealFrameRequired() const {
     return m_realRequired.load(std::memory_order_acquire);
 }
 bool HostImpl::SetRealFrameCallback(EamRealFrameCallback cb,void* user) {
-    void* module=ModuleAt(_ReturnAddress());
+    return SetRealHook(cb,nullptr,user,ModuleAt(_ReturnAddress()));
+}
+bool HostImpl::SetRealFrameWriter(EamRealFrameWriter writer,void* user) {
+    return SetRealHook(nullptr,writer,user,ModuleAt(_ReturnAddress()));
+}
+void HostImpl::ClearRealHook() {
+    m_realHook={};m_writer=nullptr;m_nativeNr.store(false);
+    m_realRequired.store(false);
+    m_realKind.store(RealKind::None);
+    m_realModule.store(nullptr);
+}
+bool HostImpl::SetRealHook(EamRealFrameCallback cb,EamRealFrameWriter writer,void* user,void* module) {
     const bool amd=IsNrModule(module,L"LSC_AMDNR.dll");
+    const auto owner=(amd?m_amdRealModule:m_realModule).load();
+    if(owner&&owner!=module)return false;
     std::lock_guard<std::mutex> lock(m_realMutex);
-    auto& hook=amd?m_amdRealHook:m_realHook;
-    auto& owner=amd?m_amdRealModule:m_realModule;
-    auto& required=amd?m_amdRealRequired:m_realRequired;
-    if(hook.callback&&hook.module!=module)return false;
-    if(cb&&amd&&m_realHook.callback&&!IsNrModule(m_realHook.module,L"DLSSNR02.dll"))return false;
-    if(cb&&!amd&&m_amdRealHook.callback&&!IsNrModule(module,L"DLSSNR02.dll"))return false;
-    hook={cb,user,cb?module:nullptr};owner.store(cb?module:nullptr,std::memory_order_release);
-    if(!amd)m_nativeNr.store(cb&&IsNrModule(module,L"DLSSNR02.dll"),std::memory_order_release);
-    if(!cb)required.store(false,std::memory_order_release);
-    m_realCount.store((m_realHook.callback?1:0)+(m_amdRealHook.callback?1:0),std::memory_order_release);
+    if(amd) {
+        if(writer||(m_amdRealHook.callback&&m_amdRealHook.module!=module))return false;
+        if(cb&&m_realModule.load()&&!m_nativeNr.load())return false;
+        m_amdRealHook={cb,user,cb?module:nullptr};
+        if(!cb)m_amdRealRequired.store(false);
+        m_amdRealModule.store(cb?module:nullptr);
+        return true;
+    }
+    if(m_realModule.load()&&m_realHook.module!=module)return false;
+    if(!cb&&!writer){ClearRealHook();return true;}
+    const bool native=IsNrModule(module,L"DLSSNR02.dll");
+    if(m_amdRealModule.load()&&!native)return false;
+    m_realHook={cb,user,module};
+    m_writer=writer;
+    m_nativeNr.store(native);
+    m_realModule.store(module);
+    m_realKind.store(writer?RealKind::Writer:RealKind::Legacy);
     return true;
 }
 EamFrameSupport HostImpl::GetRealFrameSupport(){return RealFrameHook::Support();}
@@ -55,7 +75,8 @@ void HostImpl::RequireRealFrameProcessing(bool required) {
     if(m_realModule.load(std::memory_order_acquire)==module)m_realRequired.store(required,std::memory_order_release);
     if(m_amdRealModule.load(std::memory_order_acquire)==module)m_amdRealRequired.store(required,std::memory_order_release);
 }
-bool HostImpl::InvokeRealFrame(const EamRealFrame& frame) {
+bool HostImpl::InvokeRealFrame(const EamRealFrame& frame,void* historyUav,bool* accepted) {
+    if(accepted)*accepted=false;
     auto* ctx=static_cast<ID3D11DeviceContext*>(frame.context);
     Microsoft::WRL::ComPtr<ID3D11Device> device;if(ctx)ctx->GetDevice(&device);
     const auto vendor=SelectRealFrameAdapter(device.Get());
@@ -77,17 +98,26 @@ bool HostImpl::InvokeRealFrame(const EamRealFrame& frame) {
     std::lock_guard<std::mutex> lock(m_realMutex);
     const bool useAmd=vendor==0x1002&&(m_nativeNr.load()||m_amdRealModule.load());
     auto& hook=useAmd?m_amdRealHook:m_realHook;
-    if(!hook.callback)return false;
+    const auto writer=useAmd?nullptr:m_writer;
+    if(!hook.callback&&!writer)return false;
+    if(writer&&!RealFrameRequired())return false;
+    if(!writer&&ctx) {
+        ctx->CopySubresourceRegion(static_cast<ID3D11Texture2D*>(frame.output),0,0,0,0,
+                                   static_cast<ID3D11Texture2D*>(frame.original),0,nullptr);
+    }
     bool applied=false;
+    EamFrameWrite write{historyUav};
     RealFrameHook::CallbackEntering();
-    if(!CallReal(hook.callback,frame,hook.owner,&applied)) {
+    if(!CallReal(hook.callback,writer,frame,write,hook.owner,&applied)) {
         RealFrameHook::CallbackFailed();
         LOG_ERROR("Host","Real-frame transform faulted");
-        // A failed optional transform must not hold LS's render thread hostage.
-        if(useAmd){m_amdRealModule.store(nullptr);m_amdRealRequired.store(false);}
-        else {m_realModule.store(nullptr);m_realRequired.store(false);}
-        hook={};m_realCount.store((m_realHook.callback?1:0)+(m_amdRealHook.callback?1:0),std::memory_order_release);return false;
+        if(useAmd){hook={};m_amdRealModule.store(nullptr);m_amdRealRequired.store(false);}
+        else ClearRealHook();
+        return false;
     }
+    if(write.destination!=EamFrameDestination::Output && write.destination!=EamFrameDestination::Original &&
+       !(historyUav&&write.destination==EamFrameDestination::History))applied=false;
     if(!applied&&RealFrameRequired())RealFrameHook::CallbackFailed();
-    return applied;
+    if(accepted)*accepted=applied;
+    return applied&&write.destination==EamFrameDestination::Output;
 }

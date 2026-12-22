@@ -147,6 +147,12 @@ class ProfileReloadTests(unittest.TestCase):
             profile.addon_config = {"global": {}, "addons": {"FutureAddon": {"gain": "0.8"}}}
             return True
 
+        self.manager.config.lossless_scaling_exe_path = str(Path(self.directory.name) / "LosslessScaling.exe")
+        self.automation.deployment_manager._read_manifest = Mock(return_value={
+            "profile_id": self.profile.id,
+            "files": [{"role": "addon_manager_config", "relative_path": "addons/config.json"}],
+        })
+        self.automation.reshade_profiles.capture_deployed = Mock(return_value=False)
         self.automation.addon_configs.capture = Mock(side_effect=capture)
         self.automation.capture_active_addon_config()
         self.assertTrue(self.automation.profile_reload_pending(self.profile.id))

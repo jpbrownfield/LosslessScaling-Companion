@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Dict, List, Optional
 from uuid import uuid4
 
-from ..core.models import ManagedReshadeProfile
+from ..core.models import ManagedReshadeProfile, Profile
 from ..core.profile_manager import ProfileManager
 from .hdr_display import HdrDisplayDetector
 from .overlay_shortcuts import reshade_key_data
@@ -119,6 +119,7 @@ class ReshadeProfileService:
         self.hdr_display_detector = hdr_display_detector or HdrDisplayDetector()
         self._capture_lock = threading.RLock()
         self._capture_fingerprints = {}
+        self._last_selection = None
 
     @staticmethod
     def _parse_preset(content: str):
@@ -133,14 +134,57 @@ class ReshadeProfileService:
         parser.write(output, space_around_delimiters=False)
         return output.getvalue().removeprefix("[__LSC_PRESET_ROOT__]\n")
 
-    def capture_deployed(self, executable: Optional[str], manifest: Dict) -> bool:
-        """Merge runtime preset edits back into the shared library, including built-ins.
+    @staticmethod
+    def _apply_overrides(parser, owner, preset_id):
+        if owner:
+            for section, options in owner.reshade_overrides.get(preset_id, {}).items():
+                if not parser.has_section(section):
+                    parser.add_section(section)
+                parser[section].update(options)
+        return parser
 
-        Only manifest-owned presets are accepted. The immutable deployment
-        snapshot and capture receipt make this a three-way merge: a stale
-        runtime cannot overwrite a newer library edit or monitor calibration.
-        """
+    def _capture_selection(self, host, owner, deployed_id, transaction):
+        """Recognize only known preset paths. Never import files named by a runtime INI."""
+        if not owner or not owner.reshade or not owner.reshade.enabled:
+            return False
+        current = owner.reshade.managed_profile_id
+        session = (host, owner.id, deployed_id, transaction)
+        if current != deployed_id and self._last_selection != (session, current):
+            return False  # Preserve a newer selection awaiting deployment.
+        ini = host.parent / "ReShade.ini"
+        if not ini.is_file() or ini.resolve() != ini or ini.stat().st_size > 1024 * 1024:
+            return False
+        config = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            config.read(ini, encoding="utf-8-sig")
+            general = config["GENERAL"]
+        except (KeyError, UnicodeError, configparser.Error):
+            return False
+        for key in ("PresetPath", "CurrentPresetPath"):
+            value = general.get(key, "").strip().strip('"')
+            if not value:
+                continue
+            selected = Path(os.path.normpath(host.parent / value))
+            for preset in self.profile_manager.config.reshade_profiles:
+                name = self._preset_filename(preset.name)
+                if selected in (host.parent / self.DEPLOYMENT_ROOT / preset.id / name,
+                                self._folder(preset.id) / name):
+                    if current == preset.id:
+                        return False
+                    self._last_selection = (session, preset.id)
+                    owner.reshade.managed_profile_id = preset.id
+                    self.profile_manager.save_config()
+                    logger.info("Saved ReShade preset selection for %s: %s", owner.name, preset.name)
+                    return True
+            # CurrentPresetPath is a legacy fallback, never override a present PresetPath.
+            return False
+        return False
+
+    def capture_deployed(self, executable: Optional[str], manifest: Dict, *, owner: Optional[Profile] = None) -> bool:
+        """Merge edits against the last deployed preset, preserving calibration and newer edits."""
         if not executable or not isinstance(manifest, dict) or not isinstance(manifest.get("files", []), list):
+            return False
+        if owner and manifest.get("profile_id") != owner.id:
             return False
         from .managed_runtime import assert_managed_executable
         host = Path(executable).resolve()
@@ -168,12 +212,15 @@ class ReshadeProfileService:
                 deployment_hash = entry.get("deployed_sha256") or entry.get("sha256")
                 if not isinstance(deployment_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", deployment_hash):
                     continue
-                stamp = (deployment_hash, runtime.stat().st_mtime_ns, runtime.stat().st_size)
-                identity = str(runtime)
+                transaction = manifest.get("transaction_id")
+                if self._capture_selection(host, owner, profile.id, transaction):
+                    changed = True
+                stamp = (transaction, deployment_hash, runtime.stat().st_mtime_ns, runtime.stat().st_size)
+                identity = str(runtime) + ("|" + owner.id if owner else "")
                 if self._capture_fingerprints.get(identity) == stamp:
                     continue
                 text = runtime.read_text(encoding="utf-8-sig")
-                if (runtime.stat().st_mtime_ns, runtime.stat().st_size) != stamp[1:]:
+                if (runtime.stat().st_mtime_ns, runtime.stat().st_size) != stamp[-2:]:
                     continue
                 try:
                     edited = self._parse_preset(text)
@@ -182,7 +229,7 @@ class ReshadeProfileService:
                     receipt_key = hashlib.sha256(identity.encode()).hexdigest()[:24]
                     receipt_path = folder / f".runtime-capture-{receipt_key}.json"
                     receipt = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.is_file() else {}
-                    if receipt.get("deployment") == deployment_hash:
+                    if receipt.get("deployment") == deployment_hash and receipt.get("transaction") == transaction:
                         baseline_text = receipt["runtimeText"]
                     else:
                         baseline_path = folder / ".resolved" / f"{deployment_hash}.ini"
@@ -192,10 +239,15 @@ class ReshadeProfileService:
                         if hashlib.sha256(baseline_path.read_bytes()).hexdigest() != deployment_hash:
                             continue
                     baseline = self._parse_preset(baseline_text)
-                    current = self._parse_preset(shared.read_text(encoding="utf-8-sig"))
+                    shared_text = shared.read_text(encoding="utf-8-sig")
+                    current = self._apply_overrides(self._parse_preset(shared_text), owner, profile.id)
                 except (ValueError, KeyError, configparser.Error, UnicodeError):
                     continue
                 merged = False
+                overrides = {}
+                if owner:
+                    defaults = self._parse_preset(shared_text)
+                    overrides = {k: dict(v) for k, v in owner.reshade_overrides.get(profile.id, {}).items()}
                 for section in set(baseline.sections()) | set(edited.sections()):
                     before = dict(baseline[section]) if baseline.has_section(section) else {}
                     after = dict(edited[section]) if edited.has_section(section) else {}
@@ -212,24 +264,38 @@ class ReshadeProfileService:
                             continue
                         existing = current.get(section, key, fallback=None)
                         if existing not in (before.get(key), after.get(key)):
-                            logger.warning("Preserved newer shared ReShade setting %s/%s; runtime copy retained in %s",
+                            logger.warning("Preserved newer ReShade setting %s/%s; runtime copy retained in %s",
                                            section, key, receipt_path)
                             continue
-                        if not current.has_section(section):
-                            current.add_section(section)
-                        if key in after:
-                            current[section][key] = after[key]
+                        if existing == after[key]:
+                            continue
+                        if owner:
+                            if defaults.get(section, key, fallback=None) == after[key]:
+                                overrides.get(section, {}).pop(key, None)
+                            else:
+                                overrides.setdefault(section, {})[key] = after[key]
                         else:
-                            current.remove_option(section, key)
+                            if not current.has_section(section):
+                                current.add_section(section)
+                            current[section][key] = after[key]
                         merged = True
-                if merged:
+                if merged and owner:
+                    overrides = {k: v for k, v in overrides.items() if v}
+                    if overrides:
+                        owner.reshade_overrides[profile.id] = overrides
+                    else:
+                        owner.reshade_overrides.pop(profile.id, None)
+                    self.profile_manager.save_config()
+                    logger.info("Saved ReShade tuning for %s (%s)", owner.name, profile.name)
+                    changed = True
+                elif merged:
                     if not current.has_section("LS Companion"):
                         current.add_section("LS Companion")
                     current["LS Companion"]["EffectsInitialized"] = "1"
                     self._atomic_write(shared, self._preset_text(current))
                     logger.info("Saved ReShade shader settings to shared preset '%s'", profile.name)
                     changed = True
-                self._atomic_write(receipt_path, json.dumps({"deployment": deployment_hash, "runtimeText": text}))
+                self._atomic_write(receipt_path, json.dumps({"deployment": deployment_hash, "transaction": transaction, "runtimeText": text}))
                 self._capture_fingerprints[identity] = stamp
             return changed
 
@@ -886,7 +952,7 @@ class ReshadeProfileService:
 
     @_serialized
     def deployment_files(self, profile_id: str, *, monitor_id: Optional[str] = None,
-                         provision: bool = True) -> List[Dict]:
+                         provision: bool = True, owner: Optional[Profile] = None) -> List[Dict]:
         """Return the preset, shaders, includes and textures for LS deployment."""
         profile = next(
             (item for item in self.profile_manager.config.reshade_profiles if item.id == profile_id),
@@ -911,9 +977,10 @@ class ReshadeProfileService:
         folder = self._folder(profile.id)
         preset = folder / self._preset_filename(profile.name)
         content = preset.read_text(encoding="utf-8-sig", errors="ignore")
+        if owner and owner.reshade_overrides.get(profile_id):
+            content = self._preset_text(self._apply_overrides(self._parse_preset(content), owner, profile_id))
         resolved = self._sdr_white_content(content, self._resolved_sdr_white_nits(monitor_id))
-        # Keep an immutable baseline for merging edits made by ReShade back
-        # into the shared preset, including when no monitor override is used.
+        # Snapshot the exact deployed values so only new overlay edits are saved.
         digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()
         resolved_preset = folder / ".resolved" / f"{digest}.ini"
         resolved_preset.parent.mkdir(parents=True, exist_ok=True)
@@ -932,7 +999,8 @@ class ReshadeProfileService:
                 "relative_path": (deployed_folder / relative).as_posix(),
                 "source_path": str(resolved_preset if source == preset else source),
                 "role": "reshade_preset" if source == preset else "shader_bundle",
-                "source_package": f"managed-reshade-profile/{profile.id}",
+                "source_package": f"managed-reshade-profile/{profile.id}" + (
+                    f"/{owner.id}" if owner and source == preset else ""),
             })
         return result
 

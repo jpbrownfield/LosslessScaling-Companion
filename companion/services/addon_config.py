@@ -22,7 +22,26 @@ class AddonConfigService:
         self.profile_manager = profile_manager
         self.root = Path(profile_manager.config_dir) / "addon-configs"
         self._pending_profiles: set[str] = set()
+        self._native_reloads: set[str] = set()
+        self._last_capture = None
         self.available_addon_ids = set(DEFAULT_ADDON_IDS)
+
+    @staticmethod
+    def merge_editor_changes(saved, baseline, submitted):
+        """Apply only the editor's changed keys over newer native overlay values."""
+        if not isinstance(baseline, dict) or not isinstance(submitted, dict):
+            return submitted
+        merged = copy.deepcopy(saved) if isinstance(saved, dict) else {}
+        for key in baseline.keys() - submitted.keys():
+            merged.pop(key, None)
+        for key, value in submitted.items():
+            if key in baseline and baseline[key] == value:
+                continue
+            if isinstance(value, dict) and isinstance(baseline.get(key, {}), dict):
+                value = AddonConfigService.merge_editor_changes(
+                    merged.get(key), baseline.get(key, {}), value)
+            merged[key] = value
+        return merged
 
     def catalog(self, packages=()) -> list[Dict]:
         """Read names from installed manifests; never execute an add-on to edit it."""
@@ -65,11 +84,17 @@ class AddonConfigService:
     def mark_edited(self, profile: Profile) -> None:
         self._pending_profiles.add(profile.id)
 
+    def mark_native_reload(self, profile: Profile) -> None:
+        # A pending reload of overlay edits must still accept later slider changes.
+        self._native_reloads.add(profile.id)
+
     def mark_applied(self, profile: Profile) -> None:
+        self._native_reloads.discard(profile.id)
         self._pending_profiles.discard(profile.id)
+        self._last_capture = None
 
     def has_pending(self, profile: Profile) -> bool:
-        return profile.id in self._pending_profiles
+        return profile.id in self._pending_profiles or profile.id in self._native_reloads
 
     @staticmethod
     def _clean(value: object) -> Dict[str, Any]:
@@ -105,26 +130,52 @@ class AddonConfigService:
     def capture(self, profile: Optional[Profile], lossless_scaling_exe: Optional[str]) -> bool:
         """Capture an atomic host write into the active profile/default snapshot."""
         live = self.live_path(lossless_scaling_exe)
-        if profile is None or self.has_pending(profile) or live is None or not live.is_file():
+        if profile is None or profile.id in self._pending_profiles or live is None or not live.is_file():
             return False
         try:
-            data = self._clean(json.loads(live.read_text(encoding="utf-8")))
-        except (OSError, json.JSONDecodeError):
+            if live.resolve() != live:
+                return False
+            stat = live.stat()
+            stamp = (live, profile.id, stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            if stamp == self._last_capture or not 0 < stat.st_size <= 4 * 1024 * 1024:
+                return False
+            data = json.loads(live.read_text(encoding="utf-8-sig"))
+            after = live.stat()
+            if (after.st_mtime_ns, after.st_size, after.st_ino) != stamp[2:]:
+                return False
+            if (not isinstance(data, dict) or not isinstance(data.get("addons"), dict)
+                    or not isinstance(data.get("global", {}), dict)
+                    or not all(isinstance(section, dict) for section in data["addons"].values())):
+                return False
+            data = self._clean(data)
+        except (OSError, ValueError):
             return False
-        before_settings = dict(profile.native_scaling_settings)
-        self._sync_scaling_alias(profile, data)
+        # Work on a copy until the live file has been validated. Native
+        # selections need the same scaling and NR aliases as dashboard edits.
+        updated = profile.model_copy(deep=True)
+        self._sync_scaling_alias(updated, data)
+        self._set_neural_alias(updated, data)
         config = self.profile_manager.config
-        changed = (profile.addon_config != data
-                   or profile.native_scaling_settings != before_settings
-                   or (profile.is_default and config.default_addon_config != data))
-        if not changed:
+        if (profile.addon_config == data and profile.graphics == updated.graphics
+                and profile.native_scaling_settings == updated.native_scaling_settings
+                and (not profile.is_default or config.default_addon_config == data)):
+            self._last_capture = stamp
             return False
-        if profile.is_default:
-            config.default_addon_config = data
-        profile.addon_config = copy.deepcopy(data)
         self._write(self._snapshot_path(profile), data)
+        if profile.is_default:
+            config.default_addon_config = copy.deepcopy(data)
+        profile.addon_config = data
+        profile.native_scaling_settings = updated.native_scaling_settings
+        profile.graphics.neural_render = updated.graphics.neural_render
         self.profile_manager.save_config()
+        self._last_capture = stamp
         return True
+
+    @staticmethod
+    def _set_neural_alias(profile: Profile, data: Dict[str, Any]) -> None:
+        enabled = data["addons"].get("DLSSNR02", {}).get("_enabled") is True
+        profile.graphics.neural_render.implementation = "lsp_neural_render" if enabled else "disabled"
+        profile.graphics.neural_render.package.enabled = enabled
 
     @staticmethod
     def _sync_scaling_alias(profile: Profile, data: Dict[str, Any]) -> None:
@@ -233,9 +284,7 @@ class AddonConfigService:
         data = self.effective(profile, reshade_enabled=reshade_enabled, hotkey_vk=hotkey_vk, hotkey=hotkey)
         self._sync_scaling_alias(profile, data)
         profile.addon_config = copy.deepcopy(data)
-        neural_enabled = data["addons"]["DLSSNR02"]["_enabled"] is True
-        profile.graphics.neural_render.implementation = "lsp_neural_render" if neural_enabled else "disabled"
-        profile.graphics.neural_render.package.enabled = neural_enabled
+        self._set_neural_alias(profile, data)
         if profile.is_default:
             self.profile_manager.config.default_addon_config = copy.deepcopy(data)
         return self._write(self._snapshot_path(profile), data)

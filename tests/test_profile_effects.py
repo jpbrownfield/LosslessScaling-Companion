@@ -53,7 +53,7 @@ class ProfileEffectsTests(unittest.TestCase):
                 suppress_auto_scale=True)
             content = (root / "ReShade.ini").read_text(encoding="utf-8")
             self.assertIn("KeyOverlay=120,1,1,0", content)
-            editable = next(root.glob(".companion/reshade-presets/*/preset.ini"))
+            editable = next(manager.config_dir.glob("reshade-external/*/preset.ini"))
             self.assertIn(f"PresetPath={editable.resolve()}", content)
 
     def test_external_preset_repairs_disabled_or_stale_menu_key(self):
@@ -1494,10 +1494,26 @@ class ProfileEffectsTests(unittest.TestCase):
 
             AutomationController(manager, AppState()).activate_profile(profile)
 
-            editable = next(lossless_dir.glob(".companion/reshade-presets/*/preset.ini"))
+            editable = next(manager.config_dir.glob("reshade-external/*/preset.ini"))
             self.assertIn(str(editable.resolve()), lossless_ini.read_text(encoding="utf-8"))
             self.assertEqual(editable.read_bytes(), preset.read_bytes())
             self.assertIn("CurrentPresetPath=game.ini", game_ini.read_text(encoding="utf-8"))
+
+    def test_external_preset_edits_follow_game_between_runtime_folders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "original.ini"
+            source.write_text("Strength=1")
+            legacy = ReshadeManager._editable_preset(root, source)
+            legacy.write_text("Strength=2")
+            def deploy(host, game):
+                return ReshadeManager._editable_preset(host, source, profile_id=game, config_dir=root / "config")
+            first = deploy(root, "first")
+            self.assertEqual(first.read_text(), "Strength=2")
+            first.write_text("Strength=3")
+            self.assertEqual(deploy(root, "second").read_text(), "Strength=2")
+            self.assertEqual(deploy(root / "next", "first").read_text(), "Strength=3")
+            self.assertEqual(source.read_text(), "Strength=1")
 
     def test_readonly_reshade_source_and_config_use_writable_private_preset_and_retain_edits(self):
         import stat

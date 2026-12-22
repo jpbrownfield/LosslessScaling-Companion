@@ -258,7 +258,7 @@ class CompanionWebSocketServer:
             await asyncio.shield(self._gpu_calibration_task)
         if self.clean_install_task:
             await asyncio.shield(self.clean_install_task)
-        await self._run_background_thread(self.automation.capture_reshade_settings)
+        await self._run_background_thread(self.automation.capture_overlay_settings)
         if self._reshade_overlay_task:
             self._reshade_overlay_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -343,7 +343,7 @@ class CompanionWebSocketServer:
                     was_open = self.reshade_overlay.active
                     self.reshade_overlay.update(status)
                     if time.monotonic() >= next_capture or (was_open and not self.reshade_overlay.active):
-                        await self._run_background_thread(self.automation.capture_reshade_settings)
+                        await self._run_background_thread(self.automation.capture_overlay_settings)
                         next_capture = time.monotonic() + 1.0
                     self.live_performance.refresh()
                 except Exception:
@@ -581,7 +581,7 @@ class CompanionWebSocketServer:
                 "CLEAN_INSTALL", "GET_CLEAN_INSTALL_STATUS",
                 "TRIM_PROFILE_BACKUPS",
                 "UPDATE_LOSSLESS_PROFILE", "SET_EDITOR_ACTIVITY",
-                "IMPORT_LOSSLESS_PROFILE",
+                "IMPORT_LOSSLESS_PROFILE", "IMPORT_NATIVE_GAMES", "PREVIEW_NATIVE_GAMES",
                 "SET_ACTIVE_PROFILE",
                 "SAVE_PROFILE",
                 "DELETE_PROFILE",
@@ -873,6 +873,10 @@ class CompanionWebSocketServer:
                 if not isinstance(data, dict) or not isinstance(data.get("addons"), dict) or not isinstance(data.get("global"), dict):
                     raise ValueError("Add-on configuration must contain global and addons objects")
                 configs = self.automation.addon_configs
+                if isinstance(msg.get("addonBaseline"), dict):
+                    await asyncio.to_thread(self.automation.capture_overlay_settings)
+                    data = configs.merge_editor_changes(
+                        self._profile_editor_data(profile)["addon_config"], msg["addonBaseline"], data)
                 profile = await asyncio.to_thread(self.automation.save_addon_config, profile.id, data)
                 await websocket.send(json.dumps({
                     "type": "ADDON_CONFIG_SAVED", "profileId": profile.id,
@@ -889,6 +893,32 @@ class CompanionWebSocketServer:
                     "type": "LOSSLESS_SETTINGS",
                     "settings": self.ls_settings.read(),
                 }))
+                return
+
+            if msg_type in {"PREVIEW_NATIVE_GAMES", "IMPORT_NATIVE_GAMES"}:
+                from .managed_runtime import native_settings_path
+                # The working XML can contain Companion-generated entries. Read only
+                # the original LS file or, if absent, the initial private backup.
+                source = native_settings_path()
+                backup = not source.is_file()
+                if backup:
+                    source = self.ls_settings.initial_backup_path
+                snapshot = await asyncio.to_thread(LosslessSettingsXml(str(source)).read)
+                if not snapshot.get("exists") or snapshot.get("error"):
+                    raise ValueError("Could not read Lossless Scaling profiles. Check Settings.xml and try again.")
+                games = snapshot["profiles"]
+                if msg_type == "PREVIEW_NATIVE_GAMES":
+                    missing = self.profile_manager.missing_native_profiles(games)
+                    await websocket.send(json.dumps({
+                        "type": "NATIVE_GAMES_PREVIEW", "backup": backup,
+                        "profiles": [{"title": game["Title"], "path": game.get("Path") or "",
+                                      "hash": self.profile_manager.native_profile_hash(game)} for game in missing],
+                    }))
+                else:
+                    count = await asyncio.to_thread(self.profile_manager.import_native_games,
+                                                    games, selected=msg.get("hashes"))
+                    await websocket.send(json.dumps({"type": "NATIVE_GAMES_IMPORTED", "count": count}))
+                    await self.broadcast_full_data_update()
                 return
 
             if msg_type == "GET_NATIVE_IMPORT_PREVIEW":
@@ -1074,7 +1104,7 @@ class CompanionWebSocketServer:
                 return
 
             if msg_type == "SAVE_RESHADE_PROFILE":
-                await asyncio.to_thread(self.automation.capture_reshade_settings)
+                await asyncio.to_thread(self.automation.capture_overlay_settings)
                 profile = ManagedReshadeProfile.model_validate(msg.get("profile") or {})
                 previous = next((item for item in self.config.reshade_profiles if item.id == profile.id), None)
                 result = await asyncio.to_thread(self.reshade_profiles.save, profile)
@@ -1086,7 +1116,7 @@ class CompanionWebSocketServer:
                 return
 
             if msg_type == "REFRESH_RESHADE_DEFAULT_PRESETS":
-                await asyncio.to_thread(self.automation.capture_reshade_settings)
+                await asyncio.to_thread(self.automation.capture_overlay_settings)
                 payload = await asyncio.to_thread(self.reshade_profiles.refresh_builtin_profiles)
                 await websocket.send(json.dumps({"type": "RESHADE_DEFAULT_PRESETS_REFRESHED", **payload}))
                 return
@@ -1887,6 +1917,11 @@ class CompanionWebSocketServer:
                 if prof_data:
                     prof_data = dict(prof_data)
                     requested_id = str(prof_data.get("id") or "")
+                    # Overlay tuning is server-owned. A previously opened editor
+                    # must not clear it when saving unrelated profile fields.
+                    prof_data.pop("reshade_overrides", None)
+                    if requested_id:
+                        await asyncio.to_thread(self.automation.capture_overlay_settings)
                     active_profile = self.state.current_active_profile
                     if (
                         requested_id
@@ -1898,11 +1933,7 @@ class CompanionWebSocketServer:
                         # The embedded Echo panel writes the live config. Pull
                         # it before validating the browser's autosave payload
                         # so a stale page copy can never overwrite native edits.
-                        await asyncio.to_thread(
-                            self.automation.addon_configs.capture,
-                            active_profile,
-                            self.config.lossless_scaling_exe_path,
-                        )
+                        active_profile = self.profile_manager.get_profile_by_id(requested_id) or active_profile
                         prof_data["addon_config"] = json.loads(
                             json.dumps(active_profile.addon_config)
                         )
@@ -1925,6 +1956,17 @@ class CompanionWebSocketServer:
                         self.profile_manager.get_profile_by_id(requested_id)
                         if requested_id else None
                     )
+                    if existing_requested is not None:
+                        prof_data["reshade_overrides"] = existing_requested.reshade_overrides
+                        if isinstance(msg.get("addonBaseline"), dict) and isinstance(prof_data.get("addon_config"), dict):
+                            prof_data["addon_config"] = self.automation.addon_configs.merge_editor_changes(
+                                self._profile_editor_data(existing_requested)["addon_config"],
+                                msg["addonBaseline"], prof_data["addon_config"])
+                        selection = prof_data.get("reshade") or {}
+                        if (msg.get("reshadeBaseline") and isinstance(selection, dict)
+                                and selection.get("managed_profile_id") == msg["reshadeBaseline"]
+                                and existing_requested.reshade and existing_requested.reshade.enabled):
+                            selection["managed_profile_id"] = existing_requested.reshade.managed_profile_id
                     if existing_requested is None:
                         draft = self.profile_manager.new_profile_from_default(
                             str(prof_data.get("name") or "New Profile"),

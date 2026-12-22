@@ -1,7 +1,7 @@
 # Companion bridge to FriedSnowman's addon manager
 
-The source of truth is `upstream.lock.json`. Current baseline: **build-7**, commit
-`d13c33ed5f3e094812f2258bb95c523d73047ccb`; Companion revision **9**. This replaces
+The source of truth is `upstream.lock.json`. Current baseline: **build-11**, commit
+`72a78cf8e1087ac297b209b0a1ed65dfef5bece0`; Companion revision **1**. This replaces
 Echo's integration. There is no conversion of Echo NR settings or package pins.
 
 ## Reproduce the package
@@ -347,8 +347,15 @@ LUID. A first-device name mismatch while callbacks are absent does not by itself
 prove NR selected the wrong adapter; collect the failing capture trace before
 restarting LS or replacing the failing session with a benchmark.
 
-The capture requirements remain upstream's: verified LS 3.2.2.0, WGC, LSFG 3 or
-FG off, and Scaling Off/NIS when FG is off. NVIDIA rendering is unchanged.
+Build 11 decodes capture API and frame generation values using the verified LS
+runtime. Neural rendering requires WGC on Windows 11 24H2 or later. LS 3.2.2
+supports LSFG 3 and FG off (Scaling Off or NIS). LS 3.3 also supports LSFG 4.
+Managed hosts can scale with DXGI while keeping the neural transform disabled.
+The standalone host retains the upstream WGC requirement.
+
+LSFG 4 observes the input SRV before the history dispatch. LSFG 3 can write
+directly to its verified private history UAV. Only an output destination causes
+the host to copy or substitute a texture. Shutdown uses upstream instance cleanup.
 
 ## Revision 3: automatic AMD NR backend
 

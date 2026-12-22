@@ -1,11 +1,11 @@
 {
   "repository": "FriedSnowman/ls-addon-manager",
-  "tag": "build-7",
-  "commit": "d13c33ed5f3e094812f2258bb95c523d73047ccb",
-  "source_sha256": "6b6635187159e3b4add4819db5fe06b3f16a528eae8c1c0d7948990d1ba44596",
-  "release_sha256": "1a091d1b4aadca9504061614ca32fe8e133fa8e8fedebb4cdcdfa5c44ca6fdb8",
-  "release_asset": "LSAddonManager-build-7-x64.exe",
-  "companion_revision": 18,
-  "version": "build-7-lsc.18",
+  "tag": "build-11",
+  "commit": "72a78cf8e1087ac297b209b0a1ed65dfef5bece0",
+  "source_sha256": "98720f8f0589473fc63d1b3ea417b6ff5d4aaec92f46c5e311d2ac1bcd0b2ced",
+  "release_sha256": "000f314a5a5d6b3b40a561d9115d1b8176bff3c9afab067e263282847e784d73",
+  "release_asset": "LSAddonManager-build-11-x64.exe",
+  "companion_revision": 1,
+  "version": "build-11-lsc.1",
   "bridge_protocol": 1
 }

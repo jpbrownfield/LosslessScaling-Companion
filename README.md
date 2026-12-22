@@ -35,8 +35,8 @@ A Windows companion for **Lossless Scaling (LS)** that activates executable prof
 
 4. **Lossless Scaling ReShade Preset Management:**
    - Sets ReShade's `PresetPath` and `StartupPresetPath` in `ReShade.ini` beside Lossless Scaling, with the legacy `CurrentPresetPath` kept synchronized.
-   - Enables the selected shader techniques when a preset is first created, including all three built-in presets. Later deliberate technique toggles, ordering, shader arguments and preset preprocessor definitions are saved to that named shared preset and reused by every application profile selecting it.
-   - Enables ReShade preset autosave and editable shader parameters. Companion captures runtime preset writes about once per second, on overlay close, at shutdown and before deployment changes. Deployment snapshots and capture receipts preserve newer shared edits; conflicting runtime values remain in the preset's `.runtime-capture-*.json` receipt. The general SDR-white/monitor and HDR-peak controls retain ownership of their luminance values. ReShade's menu/runtime configuration remains managed separately from shader presets.
+   - Enables the selected shader techniques when a preset is first created, including all three built-in presets. Companion saves overlay changes to effect toggles, order, shader arguments and preprocessor definitions per scaling profile and managed preset. Two games can share a preset and shader files while keeping their own tuning. Selecting another recognized managed preset in ReShade updates the game's selection. Unknown file paths are ignored.
+   - Companion checks ReShade and Addon Manager files about once per second, on overlay close, at shutdown and before replacing deployed files. Edits follow the scaling profile that owns the deployed files even if focus changes. The dashboard merges edits with newer overlay settings. The general SDR-white/monitor and HDR-peak controls retain ownership of their luminance values. ReShade's menu/runtime configuration remains managed separately from shader presets.
    - Deployed presets remain writable in the private LS runtime. Legacy external presets use editable private copies, retaining edits across profile switches while leaving their source files untouched. ReShade's child-process base path is pinned to that private runtime.
    - Triggers ReShade reload hotkeys on profile activation.
 
@@ -55,8 +55,8 @@ A Windows companion for **Lossless Scaling (LS)** that activates executable prof
    - Installs a bundled host built from pinned FriedSnowman sources, with unchanged upstream addons and a Companion panel/status bridge. Deployment is transactional; addon-host updates ship with Companion.
    - Saves one complete addon configuration per profile. Built-in controls edit inactive and active profiles; active changes apply through the safe stopped-process reload workflow.
    - Explicitly disables optional add-ons unless enabled for that profile. The editor includes a **Disable all processing** action; the **Overlay toggle** is enabled automatically for ReShade profiles when needed.
-   - While the Overlay toggle is on, a yellow border and an **Overlay active** card identify the interaction mode. Lower-right hints show the actual ReShade menu key and the configured Companion shortcuts: **Delete** opens the current profile, **Insert** opens the advanced addon manager panel, **=** toggles a live application FPS/frame-time graph, and **-** opens Special K when loaded. A custom Special K panel binding takes priority. Configure or disable these shortcuts in **Settings → Overlay**. The graph requires verified PresentMon from Performance & Benchmark and captures only the current application; it stops when the overlay is closed. The addon manager starts hidden and can be opened from the overlay or Add-ons. Scaling selects DLSS, FSR or XeSS automatically; sharpening and DLSS model settings live with Scaling. The basic addon editor keeps DLSS 5 and virtual-display controls, with detailed tuning in the native panel. Panel edits are captured into the active profile.
-   - **Ctrl+Home** opens or closes Companion's overlay immediately while scaling. For ReShade profiles, the same shortcut enables or disables native input passthrough in the background; the menu shows **Preparing ReShade input…** until input is ready. Then use ReShade's menu key to open or close its menu. Opening, closing and Companion action shortcuts do not wait for this confirmation. Profiles without ReShade keep the Companion controls without requiring native interaction telemetry. Alt+Tab temporarily hides the indicators and suspends passthrough and overlay topmost status. Returning to the scaled application or Lossless Scaling restores them automatically if the overlay was left on. Both this binding and ReShade's configuration-menu key (**End** by default) are under **Settings → Overlay**. All overlay shortcuts and the scaling hotkey override use **Set key** buttons to record complete combinations, with no modifier checkboxes; Escape cancels and Clear disables optional shortcuts. ReShade supports Ctrl/Alt/Shift combinations and keeps its menu configuration synchronized with the input handler. External presets receive a seed ReShade configuration on a clean runtime.
+   - While the Overlay toggle is on, a yellow border and an **Overlay active** card identify the interaction mode. Lower-right hints show the actual ReShade menu key and the configured Companion shortcuts: **Delete** opens the current profile, **Insert** opens the advanced addon manager panel, **=** toggles a live application FPS/frame-time graph, and **-** opens Special K when loaded. A custom Special K panel binding takes priority. Configure or disable these shortcuts in **Settings → Overlay**. The graph requires verified PresentMon from Performance & Benchmark and captures only the current application; it stops when the overlay is closed. The addon manager starts hidden and can be opened from the overlay or Add-ons. Scaling selects DLSS, FSR or XeSS automatically; sharpening and DLSS model settings live with Scaling. The profile editor shows Neural Rendering controls and the configured shortcut sequence for Addon Manager. Use the native panel for virtual display and other advanced settings. Panel edits are captured into the active profile.
+   - **Ctrl+Home** opens or closes Companion's overlay immediately while scaling. For ReShade profiles, the same shortcut enables or disables native input passthrough in the background; the menu shows **Preparing ReShade input…** until input is ready. Then use ReShade's menu key to open or close its menu. Opening, closing and Companion action shortcuts do not wait for this confirmation. Profiles without ReShade keep the Companion controls without requiring native interaction telemetry. Alt+Tab temporarily hides the indicators and suspends passthrough and overlay topmost status. Returning to the scaled application or Lossless Scaling restores them automatically if the overlay was left on. Both this binding and ReShade's configuration-menu key (**End** by default) are under **Settings → Overlay**. All overlay shortcuts and the scaling hotkey override use **Set key** buttons to record complete combinations, with no modifier checkboxes; Escape cancels and Clear disables optional shortcuts. ReShade supports Ctrl/Alt/Shift combinations and keeps its menu configuration synchronized with the input handler. Companion stores a writable copy of each legacy external preset per game in `reshade-external`. The original stays untouched.
    - The red scaling-confirmation border lasts three seconds. Closing the overlay dismisses any remaining confirmation border without stopping scaling; it cannot reappear just from Alt+Tab or a late input receipt.
    - Overlay text, cards, hotkey hints and the performance graph scale with the target monitor's resolution: 1080p uses the base size, 1440p uses 1.33× and 4K uses 2×.
    - Profile icons are cached under the settings directory's `icon-cache` folder across Companion and application restarts. Executable updates invalidate cached resources; changing a profile's target requests a new icon.
@@ -74,7 +74,7 @@ A Windows companion for **Lossless Scaling (LS)** that activates executable prof
 7. **Process Lasso Performance Mode Trigger:**
    - Optionally tails new records in Process Lasso's CSV action log.
    - Uses the triggering executable's helper profile, or the default profile when none matches. Restores minimized or hidden application windows and brings the target to the foreground before scaling.
-   - Retries briefly if the application has not created a window yet; background processes without an application window cannot be captured.
+   - Waits up to 90 seconds for a game window. A launcher can hand off to a related foreground game when Companion verifies the parent process and a related executable name or shared profile. Closing Performance Mode cancels the pending start.
    - With the override blank, discovers `/LogFolder=` on running Process Lasso components, the `LogFolder` registry setting, and then current `processlasso.log` or legacy `prolasso.log` locations.
    - Attaches at the end of the log so old launches are never replayed, and handles later log truncation or replacement.
    - Performance Mode ending does not de-scale the application.
@@ -241,6 +241,13 @@ shared private XML when needed. Upgrading ReShade or LS Addon Manager refreshes
 the shared component in each installation when it is next used.
 The source path is remembered separately from the managed executable path.
 
+On first launch, Companion imports the first LS profile as Game Default and
+adds the remaining named game profiles with their settings and executable
+targets. Auto-scale starts off. Existing users can select **Import from LS**
+beside **Add Profile** to choose missing games from the original settings or,
+if unavailable, the first private backup. This leaves existing profiles intact.
+Deleting a profile won't bring it back on the next launch.
+
 Companion imports the existing XML once into
 `runtime\lossless-scaling\data\LocalAppData\Lossless Scaling\Settings.xml`
 under its configuration folder. It disables native auto-start/elevation in that
@@ -295,8 +302,9 @@ On NVIDIA capture GPUs, the Companion Addon Host uses FriedSnowman's `DLSSNR02` 
 NVIDIA Optical Flow, current-frame NR before LSFG, and SDR/scRGB composition.
 Choose **Install bundled host** in Add-ons, import your own x64
 `nvngx_dlssnr.dll`, and enable Neural Rendering in the desired profile. All
-optional processing starts disabled. The supported configuration is LS 3.2.2.0
-(the original DLL hash is checked), WGC, LSFG 3 or FG Off; FG Off requires Scaling
+optional processing starts disabled. Neural rendering requires Windows 11 24H2 or later,
+a verified LS 3.2.2.0 or 3.3.0.0 engine, and WGC. Select LSFG 4 (LS 3.3 only),
+LSFG 3, or FG Off. FG Off requires Scaling
 Off or NIS. Unknown LS builds and model failures can pause capture. Disable NR
 and reload the profile or restart LS to recover.
 Enabling the profile switch selects WGC, upgrades LSFG 1/2 to LSFG 3, and selects
@@ -552,7 +560,7 @@ component folder and `Global` configuration to hide its HUD and startup banner.
 Its explicit injection mode selects D3D11 through the clone's `SpecialK.d3d11`
 marker. Changes require restarting the managed LS process.
 
-The addon host is pinned to FriedSnowman build-7 with Companion overlay revision 4.
+The addon host is pinned to FriedSnowman build-11 with Companion overlay revision 1.
 The build verifies source/release archive digests, compiles the host, and retains
 the release's unchanged NR/upscaler binaries, corresponding source and licences.
 Run `python scripts/build_addon_manager.py` before packaging. Companion's controls
@@ -653,7 +661,7 @@ LosslessProxy by FrankBarretta. The host is MIT; the replacement Neural Renderin
 addon is GPL-3.0-only. Matching NR source and our patched host source ship with
 the package. Other runtimes retain their own licences. See
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and the
-[upstream notice](https://github.com/FriedSnowman/ls-addon-manager/blob/build-7/NOTICE.md).
+[upstream notice](https://github.com/FriedSnowman/ls-addon-manager/blob/build-11/NOTICE.md).
 
 ---
 

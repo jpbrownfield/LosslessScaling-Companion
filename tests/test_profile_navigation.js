@@ -22,6 +22,7 @@ function editor() {
   }
   const panels = ids.map((id, index) => {
     const panel = element(id);
+    if (id === 'profileAddonsPanel') delete panel.open;
     panel.top = index * 300;
     panel.summary = element(`${id}-summary`);
     panel.querySelector = () => panel.summary;
@@ -50,16 +51,16 @@ function editor() {
   return {context, panels, buttons, content, header};
 }
 
-test('header navigation opens a collapsed panel before scrolling and focusing its heading', () => {
+test('header navigation focuses the static Neural Rendering heading without creating a disclosure', () => {
   const {panels, buttons, content} = editor();
-  assert.deepEqual(panels.map(panel => panel.open), [true, true, false, false, false]);
+  assert.deepEqual(panels.map(panel => panel.open), [true, true, undefined, false, false]);
   buttons[2].events.click[0]();
-  assert.equal(panels[2].open, true);
+  assert.equal(panels[2].open, undefined);
   assert.equal(panels[0].open, true);
   assert.equal(panels[2].scrolled.block, 'start');
   assert.equal(panels[2].summary.focused.preventScroll, true);
   assert.equal(buttons[2].attributes['aria-current'], 'location');
-  assert.equal(buttons[2].attributes['aria-expanded'], 'true');
+  assert.equal(buttons[2].attributes['aria-expanded'], undefined);
   assert.equal(buttons[0].attributes['aria-current'], undefined);
   assert.equal(content.properties['--profile-header-height'], '125px');
 });
@@ -72,7 +73,7 @@ test('arrow, Home and End keys move navigation focus without changing panel sett
     assert.ok(buttons[target].focused);
   }
   assert.equal(prevented, 4);
-  assert.deepEqual(panels.map(panel => panel.open), [true, true, false, false, false]);
+  assert.deepEqual(panels.map(panel => panel.open), [true, true, undefined, false, false]);
 });
 
 test('invalid settings reveal all enclosing disclosures and update the navigation', () => {
@@ -106,4 +107,23 @@ test('reopening a profile resets its view without duplicating event handlers', (
   assert.equal(buttons[0].attributes['aria-current'], 'location');
   assert.equal(buttons[0].events.click.length, 1);
   assert.equal(content.events.scroll.length, 1);
+});
+
+test('Game Default skips matching in the editor and keyboard navigation, then restores it for games', () => {
+  const {context, panels, buttons} = editor();
+  context.initializeProfileSections(true);
+  assert.equal(panels[0].hidden, true);
+  assert.equal(buttons[0].hidden, true);
+  assert.equal(buttons[1].attributes['aria-current'], 'location');
+  assert.equal(panels[1].open, true);
+  buttons[4].events.keydown[0]({key: 'Home', preventDefault() {}});
+  assert.ok(buttons[1].focused);
+  buttons[1].events.keydown[0]({key: 'ArrowLeft', preventDefault() {}});
+  assert.ok(buttons[4].focused);
+  context.initializeProfileSections(false);
+  assert.equal(panels[0].hidden, false);
+  assert.equal(buttons[0].hidden, false);
+  assert.equal(buttons[0].attributes['aria-current'], 'location');
+  buttons[3].events.click[0]();
+  assert.equal(panels[3].open, true);
 });

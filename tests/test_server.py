@@ -492,6 +492,50 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(server.config.port, 24892)
         self.assertEqual(json.loads(manager.config_file.read_text())["port"], 24892)
 
+    async def test_editor_preserves_newer_overlay_edits_to_unrelated_fields(self):
+        profile = self.manager.create_profile_from_process("game.exe")
+        profile.addon_config = {"global": {}, "addons": {"FutureAddon": {"gain": 5, "level": 2}}}
+        baseline = self.server._profile_editor_data(profile)["addon_config"]
+        draft = json.loads(json.dumps(baseline))
+        draft["addons"]["FutureAddon"]["level"] = 8
+        profile.addon_config["addons"]["FutureAddon"]["gain"] = 11
+        websocket = self.FakeWebSocket()
+        self.server.client_authority[websocket] = "dashboard"
+        await self.server.process_message(websocket, json.dumps({
+            "type": "SAVE_ADDON_CONFIG", "profileId": profile.id, "generation": 7,
+            "config": draft, "addonBaseline": baseline,
+        }))
+        saved = self.manager.get_profile_by_id(profile.id).addon_config["addons"]["FutureAddon"]
+        self.assertEqual(saved["gain"], 11)
+        self.assertEqual(saved["level"], 8)
+
+    async def test_profile_autosave_preserves_overlay_tuning_and_selection(self):
+        from companion.core.models import ReshadeConfig
+        from companion.services.reshade_profiles import BUILTIN_PROFILES
+
+        self.manager.config.reshade_profiles = list(BUILTIN_PROFILES)
+        first, second = BUILTIN_PROFILES[:2]
+        profile = self.manager.create_profile_from_process("game.exe")
+        profile.reshade = ReshadeConfig(enabled=True, managed_profile_id=first.id)
+        profile.addon_config = {"global": {}, "addons": {"Example": {"gain": 1}}}
+        draft = self.server._profile_editor_data(profile)
+        draft["auto_scale"] = True
+        profile.addon_config["addons"]["Example"]["gain"] = 2
+        profile.reshade.managed_profile_id = second.id
+        profile.reshade_overrides = {first.id: {"Shader.fx": {"Gain": "0.7"}}}
+        websocket = self.FakeWebSocket()
+        self.server.client_authority[websocket] = "dashboard"
+        await self.server.process_message(websocket, json.dumps({
+            "type": "SAVE_PROFILE", "profile": draft, "addonBaseline": draft["addon_config"],
+            "reshadeBaseline": first.id,
+        }))
+        response = next(json.loads(item)["profile"] for item in websocket.messages
+                        if json.loads(item)["type"] == "PROFILE_SAVED")
+        self.assertTrue(response["auto_scale"])
+        self.assertEqual(response["addon_config"]["addons"]["Example"]["gain"], 2)
+        self.assertEqual(response["reshade"]["managed_profile_id"], second.id)
+        self.assertEqual(response["reshade_overrides"], profile.reshade_overrides)
+
     async def test_addon_editor_saves_inactive_profile_without_switching_or_enabling_defaults(self):
         profile = self.manager.create_profile_from_process("game.exe")
         websocket = self.FakeWebSocket()

@@ -314,6 +314,16 @@ class OverlayIndicator:
             self._ensure_pump()
         self.tick()
 
+    def window_title(self, hwnd: Optional[int]) -> str:
+        """Read the caption of the actual toast target, even if focus has moved."""
+        if not hwnd:
+            return ""
+        try:
+            info = self._window_info(int(hwnd))
+            return " ".join(info[2].split()) if info and info[2] else ""
+        except Exception:
+            return ""  # The window may close during a scaling request.
+
     def log(self, text: str, kind: str = "info",
             anchor_hwnd: Optional[int] = None,
             now: Optional[float] = None, *,

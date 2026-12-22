@@ -91,9 +91,22 @@ class ProcessLassoWindowTests(unittest.TestCase):
                 patch.object(ProcessWatcher, 'list_running_executables', return_value=entries) as processes, \
                 patch.object(ProcessWatcher, '_visible_hwnd_for_pid', return_value=99) as windows:
             target = ProcessWatcher.find_window_for_process(process_name='GAME.EXE', pid=4312)
-        processes.assert_called_once_with(visible_windows_only=False, filter_system=False)
+        processes.assert_called_once_with(visible_windows_only=False, filter_system=False, unique_names=False)
         windows.assert_called_once_with(4312, include_hidden=True)
         self.assertEqual((target.pid, target.hwnd, target.title), (4312, 99, 'Game'))
+
+    def test_dashboard_groups_names_but_pid_lookup_includes_all_instances(self):
+        processes = [SimpleNamespace(info={"pid": pid, "name": "Game.exe", "exe": "Game.exe"})
+                     for pid in (9999, 4312)]
+        native = Mock()
+        native.GetWindowTextLengthW.return_value = 4
+        with patch("companion.services.process_watcher.psutil.process_iter", return_value=processes), \
+                patch.object(ProcessWatcher, "get_processes_with_visible_windows", return_value={4312: "Game"}), \
+                patch.object(ProcessWatcher, "_visible_hwnd_for_pid", return_value=99), \
+                patch("companion.services.process_watcher.user32", native):
+            self.assertEqual(len(ProcessWatcher.list_running_executables(False)), 1)
+            window = ProcessWatcher.find_window_for_process(process_name="game.exe", pid=4312)
+            self.assertEqual(window.pid, 4312)
 
     def test_restoration_precedes_foreground_verification(self):
         for minimized, visible in ((True, True), (False, False)):
@@ -143,6 +156,8 @@ class ProcessLassoParserTests(unittest.TestCase):
         self.assertIsNotNone(event)
         self.assertFalse(event.active)
         self.assertEqual(event.pid, 4312)
+        self.assertEqual(event.process_name, "Game.exe")
+        self.assertFalse(event.pid_is_hint)
 
     def test_ignores_unrelated_log_entry(self):
         self.assertIsNone(parse_performance_mode_line('"Game.exe","priority changed"'))
@@ -418,6 +433,69 @@ class ProcessLassoScalingTests(unittest.TestCase):
         self.assertEqual(
             state.scaling_trigger, "process_lasso_performance_mode:4312"
         )
+
+    def _missing_target(self, foreground):
+        state = AppState()
+        default = Profile(name="Game Default", is_default=True, auto_scale=False)
+        manager = SimpleNamespace(config=SimpleNamespace(profiles=[default]),
+                                  match_target_profile=Mock(return_value=None))
+        watcher = Mock()
+        watcher.find_window_for_process.return_value = None
+        watcher.get_foreground_window_info.return_value = foreground
+        watcher.focus_window.return_value = True
+        automation = Mock()
+        automation.activate_profile.side_effect = lambda profile, *a, **kw: setattr(
+            state, "current_active_profile", profile)
+        return ProcessLassoScalingMonitor(manager, state, watcher, automation)
+
+    def test_foreground_same_name_corrects_only_an_unverified_column_for_a_unique_instance(self):
+        window = ProcessInfo(15080, "Hemingway-Win64-Shipping.exe", "", "Game", 99)
+        monitor = self._missing_target(window)
+        event = parse_performance_mode_line('"hemingway-win64-shipping.exe",17,"Performance Mode engaged"')
+        self.assertTrue(event.pid_is_hint)
+        with patch.object(monitor, "_only_named_process", return_value=False):
+            self.assertFalse(monitor._attempt_activation(event))
+        with patch.object(monitor, "_only_named_process", return_value=True):
+            explicit = parse_performance_mode_line('"hemingway-win64-shipping.exe","Performance Mode engaged PID: 17"')
+            self.assertFalse(monitor._attempt_activation(explicit))
+            monitor.automation.activate_profile.assert_not_called()
+            self.assertTrue(monitor._attempt_activation(event))
+        monitor.automation.set_scaling.assert_called_once_with(
+            True, monitor.profile_manager.config.profiles[0], reason="process_lasso_performance_mode:15080",
+            target_pid=15080, target_hwnd=99)
+
+    def test_launcher_handoff_requires_a_verified_parent_and_uses_the_game_profile(self):
+        window = ProcessInfo(14124, "sp26-cod.exe", "C:/Game/sp26-cod.exe", "Game", 900)
+        monitor = self._missing_target(window)
+        game = Profile(name="Actual game", target_process=window.name)
+        monitor.profile_manager.match_target_profile.return_value = game
+        event = parse_performance_mode_line('"cod.exe","Performance Mode engaged PID: 4312"')
+        parent = Mock(pid=4312)
+        parent.name.return_value = "cod.exe"
+        with patch("companion.services.process_lasso_monitor.psutil.Process") as process:
+            process.return_value.parents.return_value = []
+            self.assertFalse(monitor._attempt_activation(event))
+            parent.pid = 234
+            process.return_value.parents.return_value = [parent]
+            self.assertFalse(monitor._attempt_activation(event))
+            monitor.automation.set_scaling.assert_not_called()
+            parent.pid = 4312
+            self.assertTrue(monitor._attempt_activation(event))
+        monitor.process_watcher.focus_window.assert_called_once_with(window, restore_hidden=True)
+        monitor.automation.set_scaling.assert_called_once_with(
+            True, game, reason="process_lasso_performance_mode:4312", target_pid=14124, target_hwnd=900)
+
+    def test_slow_game_does_not_scale_an_unrelated_foreground_and_can_start_after_15_seconds(self):
+        monitor = self._missing_target(ProcessInfo(101, "browser.exe", "", "Browser", 900))
+        event = self.make_event()
+        with patch("companion.services.process_lasso_monitor.time.monotonic", return_value=100):
+            monitor._handle_event(event)
+        monitor.automation.activate_profile.assert_not_called()
+        monitor.process_watcher.get_foreground_window_info.return_value = ProcessInfo(4312, "Game.exe", "", "Game", 77)
+        with patch("companion.services.process_lasso_monitor.time.monotonic", return_value=155):
+            monitor._retry_pending_events()
+        monitor.automation.set_scaling.assert_called_once()
+        self.assertFalse(monitor._pending_events)
 
     def test_performance_mode_exit_cancels_pending_start(self):
         manager = SimpleNamespace(

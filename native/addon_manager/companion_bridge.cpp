@@ -177,7 +177,7 @@ json Snapshot(eam::AddonManager* manager, const std::string& startupError) {
     const auto d=RealFrameHook::GetDiagnostics();
     const char* support=EamSupportText(RealFrameHook::Support());
     result["capture"]={{"support",support ? support : "Ready"},{"runtimeVersion",d.runtimeVersion},
-        {"runtimeVerified",d.runtimeVerified},{"adapter",d.adapter},{"hookError",d.hookError},
+        {"runtimeVerified",d.runtime!=EamLsRuntime::Unknown},{"adapter",d.adapter},{"hookError",d.hookError},
         {"error",d.captureError},{"width",d.width},{"height",d.height},{"captures",d.captures},
         {"lastCaptureTick",d.lastCapture},{"configured",d.configured},{"dispatches",d.dispatches},
         {"lastDispatchTick",d.lastDispatch},{"settingsAppliedTick",d.settingsAt},

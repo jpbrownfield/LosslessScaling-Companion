@@ -101,6 +101,11 @@ class CompanionApplication:
         self._settings_backup_ready = bool(self.ls_settings.ensure_initial_backup())
         if not self.profile_manager.repair_session:
             self.profile_manager.ensure_lossless_default_profile(self.ls_settings.get_profile())
+            if not self.simulation_mode and self.profile_manager.config.native_profile_import_pending:
+                snapshot = self.ls_settings.read()
+                if snapshot.get("exists") and not snapshot.get("error"):
+                    count = self.profile_manager.import_native_games(snapshot["profiles"], first_launch=True)
+                    logger.info("Imported %d Lossless Scaling game profiles on first launch", count)
         self._next_settings_backup_check = 0.0
         self.ls_inspector = LosslessScalingInspector(
             settings_xml_path=self.profile_manager.config.lossless_settings_xml_path,

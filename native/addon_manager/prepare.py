@@ -27,17 +27,6 @@ def patch_managed_startup(main):
         'eam::GuiManager::StartGuiThread(manager); }' + setup + '))\n        ' + before)
 
 
-def patch_capture_variants(capture: Path):
-    replace_once(capture,
-                 'constexpr char kNis[] = "fc8f0300fec6f80250b8ec605265ba91c80f1d897fe799004f2cb95e14ca3d02";',
-                 'constexpr char kNis[] = "fc8f0300fec6f80250b8ec605265ba91c80f1d897fe799004f2cb95e14ca3d02";\n'
-                 'constexpr char kNisHdr[] = "706e76dcb5b725b0dc3c0368fac0135e2fffab60357277ddfe05c37c0ade657a";\n'
-                 'constexpr char kNis256[] = "90600dc728c3dae6daf0878c183e374508d77e4d6eb11124d817a5d6e132fa71";\n'
-                 'constexpr char kNisHdr256[] = "aff36a75a5ad505db6512744d6f4249b843cc0cc06b023b4b216e9a2614de89a";')
-    replace_once(capture, 'fg==0&&Match(sha,scaler==0?kCopy:kNis)',
-                 'fg==0&&(scaler==0?Match(sha,kCopy):(Match(sha,kNis)||Match(sha,kNisHdr)||Match(sha,kNis256)||Match(sha,kNisHdr256)))')
-
-
 def patch_capture_diagnostics(capture: Path):
     header = capture.with_suffix(".h")
     replace_once(header, 'void ObserveDevice(ID3D11Device*);',
@@ -63,11 +52,12 @@ def patch_capture_diagnostics(capture: Path):
     replace_once(capture, '    { std::lock_guard<std::mutex> lock(diagnosticMutex);diagnostic.captureError=detail; }',
                  '    captureTrace.Count(CaptureStep::Unsupported);\n'
                  '    { std::lock_guard<std::mutex> lock(diagnosticMutex);diagnostic.captureError=detail; }')
-    replace_once(capture, '    return host->InvokeRealFrame(frame);',
+    replace_once(capture, '    return host->InvokeRealFrame(frame, history);',
                  '    captureTrace.Count(CaptureStep::HandoffAttempt);\n'
-                 '    const bool accepted=host->InvokeRealFrame(frame);\n'
+                 '    bool accepted=false;\n'
+                 '    const bool substitute=host->InvokeRealFrame(frame, history, &accepted);\n'
                  '    captureTrace.Count(accepted?CaptureStep::HandoffAccepted:CaptureStep::HandoffDeclined);\n'
-                 '    return accepted;')
+                 '    return substitute;')
     replace_once(capture, 'dispatches=0;captures=0;lastDispatch=0;lastCapture=0;settingsAt=GetTickCount64();',
                  'dispatches=0;captures=0;lastDispatch=0;lastCapture=0;settingsAt=GetTickCount64();\n'
                  '    captureTrace.Reset();')
@@ -77,37 +67,25 @@ def patch_capture_diagnostics(capture: Path):
     replace_once(capture, 'd.lastDispatch=lastDispatch;d.lastCapture=lastCapture;d.settingsAt=settingsAt;return d;',
                  'd.lastDispatch=lastDispatch;d.lastCapture=lastCapture;d.settingsAt=settingsAt;\n'
                  '    d.trace=captureTrace.Snapshot();return d;')
-    replace_once(capture, '    if(!host->HasRealFrameCallback())return;',
-                 '    if(!host->HasRealFrameCallback()){captureTrace.Count(CaptureStep::NoCallback);return;}\n'
-                 '    captureTrace.Count(CaptureStep::WithCallback);')
-    replace_once(capture, '        support=problem;',
-                 '        captureTrace.Count(CaptureStep::ProfileWait);\n        support=problem;')
-    replace_once(capture, '    if(!eam::ReadShaderSha256(cs.Get(),sha)){',
-                 '    if(!eam::ReadShaderSha256(cs.Get(),sha)){\n'
-                 '        captureTrace.Count(CaptureStep::MissingIdentity);')
-    replace_once(capture, '    if(fg==1&&Match(sha,kCapture)) {',
-                 '    captureTrace.Sample(sha,x,y,z);\n'
-                 '    if(fg==1&&Match(sha,kCapture)) {\n'
-                 '        captureTrace.Count(CaptureStep::CaptureMatched);')
-    replace_once(capture, '        ctx->CSGetShaderResources(0,1,&state.savedView);auto t=Texture(state.savedView.Get());',
-                 '        captureTrace.Count(CaptureStep::ScalerMatched);\n'
-                 '        ctx->CSGetShaderResources(0,1,&state.savedView);auto t=Texture(state.savedView.Get());')
-    replace_once(capture,
-                 '            ID3D11ShaderResourceView* v=state.transformedView.Get();ctx->CSSetShaderResources(0,1,&v);state.replace=true;\n'
-                 '        }\n    }\n}',
-                 '            ID3D11ShaderResourceView* v=state.transformedView.Get();ctx->CSSetShaderResources(0,1,&v);state.replace=true;\n'
-                 '        }\n    } else captureTrace.Count(CaptureStep::UnmatchedShader);\n}')
-    replace_once(capture, '    if(!executed||!state.candidate)return;',
-                 '    if(!state.candidate)return;\n'
-                 '    if(!executed){captureTrace.Count(CaptureStep::CaptureSkipped);return;}')
+
+
+def check_capture_contract(text):
+    # Our observer replaces Before/After. Require review if upstream changes
+    # the shader identities, writer contract or LSFG 4 history validation.
+    for anchor in ("sha!=eam::ls::Lsfg3Capture", "sha!=eam::ls::Lsfg4Capture",
+                   "sha!=eam::ls::Nis && sha!=eam::ls::NisHdr",
+                   "x!=(d.Width+63)/64", "writable ? uav.Get() : nullptr"):
+        if text.count(anchor) != 1:
+            raise RuntimeError(f"Upstream drift in real-frame capture: {anchor}")
 
 
 def patch_capture_observer(capture: Path):
     header = capture.with_suffix(".h")
     replace_once(header, 'void SettingsChanging();',
                  'void SettingsChanging();\nvoid EnableCaptureObservation(bool);\nbool CaptureObservationEnabled();\n'
-                 '#ifdef LSC_CAPTURE_OBSERVER_TEST\nvoid VerifyCaptureFixture();\n#endif')
+                 '#ifdef LSC_CAPTURE_OBSERVER_TEST\nvoid VerifyCaptureFixture(EamLsRuntime version=EamLsRuntime::V322);\n#endif')
     text = capture.read_text(encoding="utf-8")
+    check_capture_contract(text)
     begin = text.index('void Before(eam::HostImpl*')
     end = text.index('void Shutdown()', begin)
     replace_once(capture, text[begin:end], '#include "capture_observer.inc"\n')
@@ -248,6 +226,9 @@ def prepare(source: Path):
     host_h = manager / "src/host/host_impl.h"
     host_cpp = manager / "src/host/host_impl.cpp"
     replace_once(host_h, 'private:\n', 'private:\n    friend struct CompanionRoutingTest;\n')
+    # A writer can handle a frame directly without requesting a copy.
+    replace_once(host_h, 'bool InvokeRealFrame(const EamRealFrame&, void* historyUav = nullptr);',
+                 'bool InvokeRealFrame(const EamRealFrame&, void* historyUav = nullptr, bool* accepted = nullptr);')
     replace_once(host_h, 'bool RealFrameRequired() const { return m_realRequired.load(std::memory_order_acquire); }',
                  'bool RealFrameRequired() const;\n    unsigned SelectRealFrameAdapter(void* device);')
     replace_once(host_h, 'Hook<EamRealFrameCallback> m_realHook{};',
@@ -268,35 +249,37 @@ def prepare(source: Path):
                  '    for (auto& hook : m_preHooks) {\n        if(!lsc::AllowDispatchModule(hook.module))continue;')
     replace_once(host_cpp, '        if (!CallPost(hook.callback, x, y, z, hook.owner))',
                  '        if (lsc::AllowDispatchModule(hook.module) && !CallPost(hook.callback, x, y, z, hook.owner))')
-    replace_once(host_cpp, 'm_realHook = {}; m_realModule.store(nullptr); m_realRequired.store(false); m_realCount.store(0);',
-                 'm_realHook = {}; m_realModule.store(nullptr); m_realRequired.store(false); m_realCount.store(m_amdRealHook.callback ? 1 : 0);')
     replace_once(host_cpp, '    return removed;\n}',
-                 '    {\n        std::lock_guard<std::mutex> lock(m_realMutex);\n'
+                 '    const auto amd = reinterpret_cast<uintptr_t>(m_amdRealModule.load());\n'
+                 '    if (amd >= begin && amd < end) {\n'
+                 '        std::lock_guard<std::mutex> lock(m_realMutex);\n'
                  '        if (inside(m_amdRealHook)) {\n'
-                 '            m_amdRealHook={};m_amdRealModule.store(nullptr);m_amdRealRequired.store(false);\n'
-                 '            m_realCount.store(m_realHook.callback ? 1 : 0);++removed;\n'
+                 '            m_amdRealHook={};m_amdRealModule.store(nullptr);m_amdRealRequired.store(false);++removed;\n'
                  '        }\n    }\n    return removed;\n}')
-    # Resolve from the dispatching context before the upstream required-NR gate.
-    # Cache per thread/context: no adapter enumeration on every compute pass.
+    replace_once(host_cpp, 'm_postHooks.size() + HasRealFrameCallback();',
+                 'm_postHooks.size() + (m_realKind.load()!=RealKind::None) + (m_amdRealModule.load()!=nullptr);')
+    replace_once(host_h, 'return m_realKind.load() != RealKind::None;',
+                 'return m_realKind.load() != RealKind::None || m_amdRealModule.load();')
+    replace_once(host_h, '        const auto kind = m_realKind.load(std::memory_order_acquire);',
+                 '        if (m_amdRealModule.load() && m_realVendor.load()==0x1002) return true;\n'
+                 '        const auto kind = m_realKind.load(std::memory_order_acquire);')
     capture = manager / "src/core/real_frame_hook.cpp"
-    patch_capture_variants(capture)
-    replace_once(capture, '    if(!host->HasRealFrameCallback())return;',
-                 '    if(!host->HasRealFrameCallback())return;\n'
-                 '    thread_local Microsoft::WRL::ComPtr<ID3D11DeviceContext> routedContext;\n'
-                 '    thread_local ComPtr<ID3D11Device> routedDevice;\n'
-                 '    if(routedContext.Get()!=ctx) {\n'
-                 '        ctx->GetDevice(routedDevice.ReleaseAndGetAddressOf());routedContext=ctx;\n    }\n'
-                 '    host->SelectRealFrameAdapter(routedDevice.Get());')
     main = manager / "src/core/main.cpp"
     replace_once(main, '#include "../gui/gui_manager.h"',
                  '#include "../gui/gui_manager.h"\n#include "companion_bridge.h"')
     patch_managed_startup(main)
-    replace_once(main, 'DWORD reason, LPVOID)', 'DWORD reason, LPVOID reserved)')
-    replace_once(main, 'g_manager->Stop();\n        g_manager.reset();',
-                 '// Managed modules are pinned. Process teardown must not join workers\n'
-                 '        // or destroy GPU resources while Windows holds the loader lock.\n'
-                 '        if (reserved && lsc::IsManagedHost()) { g_manager.release(); return TRUE; }\n'
-                 '        g_manager->Stop();\n        g_manager.reset();')
+    # Keep managed DXGI scaling available. Forward the actual capture value to
+    # LS and the real-frame observer. EamProfileSupport still rejects DXGI NR.
+    gate = manager / "src/core/scaling_gate.h"
+    replace_once(gate, "bool Apply(int capture, Forward forward)",
+                 "bool Apply(int capture, Forward forward, bool managed = false)")
+    replace_once(gate, "if (EamDecodeCapture(runtime_, capture) != EamLsCapture::Wgc) {",
+                 "const auto api = EamDecodeCapture(runtime_, capture);\n"
+                 "        if (api != EamLsCapture::Wgc && !(managed && api == EamLsCapture::Dxgi)) {")
+    replace_once(main, "RealFrameHook::SetSettings(frameGenType, captureApi, scalingType, hdrSupport != 0);\n    })) {",
+                 "RealFrameHook::SetSettings(frameGenType, captureApi, scalingType, hdrSupport != 0);\n"
+                 "    }, lsc::IsManagedHost())) {")
+    # Build 11's instance::Detach already avoids calling into add-ons on exit.
     # Companion shows the existing HWND from its own shortcuts. Keep the GUI's
     # hidden flag in sync so an external ShowWindow wakes its blocked render loop.
     replace_once(manager / "src/gui/gui_manager.cpp", '    case WM_SIZE:',
@@ -331,8 +314,8 @@ def prepare(source: Path):
     probe = manager / "tools/capture_probe.cpp"
     replace_once(probe, '#include "src/core/real_frame_hook.h"',
                  '#include "src/core/real_frame_hook.h"\n#include "src/core/hdr_probe.h"')
-    replace_once(probe, 'D3D11Hook::Initialize(&host);D3D11Hook::InstallDispatchHooks();',
-                 'D3D11Hook::Initialize(&host);D3D11Hook::InstallDispatchHooks();\n'
+    replace_once(probe, 'D3D11Hook::Initialize(&host,ls);D3D11Hook::InstallDispatchHooks();',
+                 'D3D11Hook::Initialize(&host,ls);D3D11Hook::InstallDispatchHooks();\n'
                  '    const bool lsPacing=getenv("EAM_PROBE_LS_PACING")!=nullptr;\n'
                  '    if(lsPacing)lsc::StartHdrProbe();')
     replace_once(probe, '    stop();',

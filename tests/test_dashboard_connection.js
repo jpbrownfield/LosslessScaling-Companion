@@ -34,13 +34,14 @@ test('RTSS suggestions follow fixed multipliers and never overwrite the manual c
   assert.equal(nodes.applyRtssSuggestion.dataset.limit, '82');
 });
 
-test('host settings omit runtime details while keeping the enabled toggle and advanced panel action', () => {
+test('live diagnostics and advanced settings stay on the Add-ons page outside the profile editor', () => {
   const host = html.slice(html.indexOf('<section class="addon-card addon-card-wide addon-host-card">'),
     html.indexOf('<section class="addon-package-section"'));
-  assert.doesNotMatch(host, /addonRuntimeStatus|addon-host-runtime|Runtime status/);
+  assert.match(host, /Live diagnostics for the active profile/);
   assert.match(host, /id="addonManagerEnabled"[^>]*checked/);
   assert.match(host, /id="openProxyMenuBtn"/);
-  assert.match(html, /id="profileAddonRuntimeStatus"/);
+  assert.match(host, /id="addonRuntimeStatus"/);
+  assert.doesNotMatch(html, /profileAddonRuntimeStatus/);
 });
 
 test('display settings omit routing diagnostics and clean install has a decorative recycle icon', () => {

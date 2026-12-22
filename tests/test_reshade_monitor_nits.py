@@ -64,7 +64,7 @@ class ReShadeMonitorNitsTests(unittest.TestCase):
             manager = ProfileManager(config_dir=Path(directory))
             manager.config.reshade_sdr_white.monitors = {"monitor-a": 500}
             controller = AutomationController.__new__(AutomationController)
-            controller.capture_reshade_settings = Mock(return_value=False)
+            controller.capture_overlay_settings = Mock(return_value=False)
             controller.profile_manager = manager
             controller.state = AppState()
             controller.asset_store = SimpleNamespace(list_packages=lambda: [])
@@ -80,4 +80,4 @@ class ReShadeMonitorNitsTests(unittest.TestCase):
             profile = Profile(name="Game", reshade={"enabled": True, "managed_profile_id": "shared"})
             controller.resolve_deployment_files(profile, target_hwnd=123)
             controller._desired_gpu_route.assert_called_once_with(profile, 123, refresh_selections=False)
-            controller.reshade_profiles.deployment_files.assert_called_once_with("shared", monitor_id="monitor-a")
+            controller.reshade_profiles.deployment_files.assert_called_once_with("shared", monitor_id="monitor-a", owner=profile)

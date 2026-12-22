@@ -217,7 +217,10 @@ class ProcessWatcher:
         visible_windows_only: bool = False,
     ) -> Optional[ProcessInfo]:
         requested_name = process_name.casefold() if process_name else None
-        for item in cls.list_running_executables(visible_windows_only=visible_windows_only, filter_system=False):
+        # The dashboard groups identical names. Window lookup must see every
+        # instance, including a second instance with the requested PID.
+        for item in cls.list_running_executables(visible_windows_only=visible_windows_only,
+                                                 filter_system=False, unique_names=False):
             if pid is not None and item["pid"] != pid:
                 continue
             if requested_name and item["name"].casefold() != requested_name:
@@ -371,7 +374,8 @@ class ProcessWatcher:
         self._last_foreground_hwnd = None
 
     @classmethod
-    def list_running_executables(cls, visible_windows_only: bool = True, filter_system: bool = True) -> List[Dict]:
+    def list_running_executables(cls, visible_windows_only: bool = True, filter_system: bool = True,
+                                 *, unique_names: bool = True) -> List[Dict]:
         """
         Lists interactive running processes for user profile selection.
         If visible_windows_only=True, only includes processes with real visible GUI windows.
@@ -405,7 +409,7 @@ class ProcessWatcher:
                 if visible_windows_only and not has_window:
                     continue
 
-                if name_lower in seen_names:
+                if unique_names and name_lower in seen_names:
                     continue
 
                 exe = p.info.get('exe') or ""

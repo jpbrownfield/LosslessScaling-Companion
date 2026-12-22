@@ -3,6 +3,7 @@
 #include "d3d11_hook.h"
 #include "context_identity.h"
 #include "eam/shader_identity.h"
+#include "eam/ls_shaders.h"
 #include <d3dcompiler.h>
 #include <dxgi.h>
 #include <windows.h>
@@ -74,7 +75,7 @@ static void TestDispatchIdentity(const wchar_t* reshade) {
     Expect(!lsc::NativeDispatchContext(&invalid),"Unrelated COM object is not a context");
     Expect(!lsc::NativeDispatchContext(nullptr),"Null context is rejected");
     eam::HostImpl host;
-    D3D11Hook::Initialize(&host);
+    D3D11Hook::Initialize(&host,GetModuleHandleW(nullptr));
     Expect(D3D11Hook::InstallDispatchHooks()>0,"Runtime Dispatch hooks install");
     host.SetPreDispatchCallback(CountDispatch,nullptr);
     ComPtr<ID3DBlob> code,error;
@@ -116,6 +117,37 @@ int wmain(int argc,wchar_t** argv){try {
         Expect(!result.get(),"Failed NR preserves original");nv.fail(false);nv.remove();
         Expect(returned,"Required NR failure must not block render thread");
         Expect(RealFrameHook::Support()==EamFrameSupport::CallbackFailed,"NR failure remains visible");
+    }
+    {
+        eam::HostImpl host;
+        auto writer=[](const EamRealFrame&,EamFrameWrite& write,void* owner) {
+            ++*static_cast<unsigned*>(owner);
+            if(write.historyUav)write.destination=EamFrameDestination::History;
+            return true;
+        };
+        unsigned calls=0;
+        Expect(host.SetRealFrameWriter(writer,&calls),"Register Build 11 writer");
+        EamRealFrame frame{};
+        Expect(!host.RealFrameActive()&&!host.InvokeRealFrame(frame)&&calls==0,"Disabled writer stays idle");
+        host.RequireRealFrameProcessing(true);
+        Expect(host.RealFrameActive()&&host.InvokeRealFrame(frame),"Writer publishes output");
+        bool accepted=false;
+        Expect(!host.InvokeRealFrame(frame,&calls,&accepted)&&accepted&&calls==2,
+               "Direct history write counts as processed without an output copy");
+        Expect(host.SetRealFrameWriter(nullptr,nullptr)&&!host.HasRealFrameCallback(),"Clear writer");
+    }
+    for(auto version:{EamLsRuntime::V322,EamLsRuntime::V330}) {
+        eam::ScalingGate gate;
+        gate.Initialize(version,26100,true);
+        const int dxgi=version==EamLsRuntime::V330?1:0;
+        int forwards=0;
+        auto forward=[&]{++forwards;};
+        Expect(!gate.Apply(dxgi,forward),"Standalone upstream still requires WGC");
+        Expect(gate.Apply(dxgi,forward,true)&&!gate.StartError(),"Companion DXGI can scale");
+        Expect(EamProfileSupport(version,true,1,dxgi,0)==EamFrameSupport::UnsupportedCapture,
+               "Neural rendering still requires WGC");
+        Expect(gate.Apply(1-dxgi,forward,true),"Managed WGC");
+        Expect(!gate.Apply(256+dxgi,forward,true)&&forwards==2,"Reject unknown capture IDs");
     }
     TestDispatchIdentity(argc>1?argv[1]:nullptr);
     TestCaptureObservation();

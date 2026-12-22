@@ -167,13 +167,16 @@ class NativeProfileEditorContractTests(unittest.TestCase):
         )
         self.assertIn("implementation: dlss5Enabled ? 'lsp_neural_render' : 'disabled'", self.html)
 
-    def test_major_profile_panels_have_native_disclosures_and_header_navigation(self):
+    def test_profile_navigation_covers_disclosures_and_static_neural_rendering_controls(self):
         panels = re.findall(r'<details id="(profile\w+Panel)" class="settings-group profile-settings-group profile-major-panel"', self.html)
-        self.assertEqual(len(panels), 6)
-        for panel_id in panels:
+        self.assertEqual(len(panels), 5)
+        self.assertNotIn("profileAddonsPanel", panels)
+        self.assertIn('<section id="profileAddonsPanel"', self.html)
+        for panel_id in [*panels, "profileAddonsPanel"]:
             self.assertIn(f'data-profile-section-link="{panel_id}" aria-controls="{panel_id}"', self.html)
         self.assertIn('<summary class="settings-group-title">Lossless Scaling Profile Settings</summary>', self.html)
-        self.assertIn('<summary class="settings-group-title">Add-ons for this profile</summary>', self.html)
+        self.assertIn('id="neuralRenderingTitle" class="settings-group-title" tabindex="-1">Neural Rendering</h3>', self.html)
+        self.assertIn("initializeProfileSections(nativeDefaultAlias)", self.html)
         self.assertIn('aria-label="Profile settings sections"', self.html)
         self.assertIn('revealProfileSetting(node)', self.html)
 

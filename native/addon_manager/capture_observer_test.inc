@@ -46,6 +46,27 @@ static void TestCaptureObservation() {
     Expect(RealFrameHook::GetDiagnostics().captures==1,"Known capture observation does not inherit NR capture-API restrictions");
     RealFrameHook::EnableCaptureObservation(false);dispatch();
     Expect(RealFrameHook::GetDiagnostics().captures==1,"Monitoring off stops independent capture collection");
+    // LS 3.3 reuses FG value 1 for LSFG 4. The intake is now t0, not u0.
+    RealFrameHook::VerifyCaptureFixture(EamLsRuntime::V330);
+    RealFrameHook::SetSettings(1,0,0,false);
+    RealFrameHook::EnableCaptureObservation(true);
+    dispatch();
+    Expect(RealFrameHook::GetDiagnostics().captures==0,"LSFG 4 rejects the LSFG 3 shader");
+    desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;desc.Width=63;
+    ComPtr<ID3D11Texture2D> input;ComPtr<ID3D11ShaderResourceView> inputView;
+    Expect(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&input)),"LSFG 4 input");
+    Expect(SUCCEEDED(device->CreateShaderResourceView(input.Get(),nullptr,&inputView)),"LSFG 4 SRV");
+    auto* srv=inputView.Get();context->CSSetShaderResources(0,1,&srv);
+    const auto fg4=eam::ls::Lsfg4Capture;
+    shader->SetPrivateData(eam::kShaderSha256,UINT(fg4.size()),fg4.data());
+    dispatch();
+    Expect(RealFrameHook::GetDiagnostics().captures==0,"Reject unrelated LSFG 4 dispatch dimensions");
+    RealFrameHook::Before(&host,context.Get(),1,1,1);
+    context->Dispatch(1,1,1);
+    RealFrameHook::After(&host,context.Get(),1,1,1,true);
+    auto fg4Sample=RealFrameHook::GetDiagnostics();
+    Expect(fg4Sample.captures==1&&fg4Sample.width==63,"LSFG 4 observes input size during resize");
+    RealFrameHook::EnableCaptureObservation(false);
     RealFrameHook::Shutdown();
     std::cout<<"Capture observation passed (NR off, adapter identity, skipped/untagged dispatch, reset, no handoff).\n";
 }

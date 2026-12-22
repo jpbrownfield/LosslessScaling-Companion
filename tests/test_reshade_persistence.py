@@ -195,6 +195,61 @@ class ReShadePersistenceTests(unittest.TestCase):
             parser["__LSC_PRESET_ROOT__"]["Techniques"] = ""
         preset.write_text(self.service._preset_text(parser), encoding="utf-8")
 
+    def test_two_games_share_shader_files_but_restore_their_own_tuning(self):
+        from companion.core.models import ReshadeConfig
+        preset = self.manager.config.reshade_profiles[0]
+        games = [self.manager.create_profile_from_process(name) for name in ("one.exe", "two.exe")]
+        for game in games:
+            game.reshade = ReshadeConfig(enabled=True, managed_profile_id=preset.id)
+        self.manager.save_config()
+        original = self.shared(preset).read_bytes()
+
+        def deploy(game):
+            files = self.service.deployment_files(preset.id, owner=game)
+            manifest = self.deployment.apply(profile_id=game.id, lossless_scaling_exe=str(self.host), files=files)
+            entry = next(item for item in files if item["role"] == "reshade_preset")
+            return manifest, self.host.parent / entry["relative_path"]
+
+        for index, game in enumerate(games):
+            manifest, live = deploy(game)
+            self.assertNotIn("Strength=0.42", live.read_text())
+            self.edit(live, ("0.42", "0.85")[index], disable=not index)
+            self.assertFalse(self.service.capture_deployed(str(self.host), manifest, owner=games[1-index]))
+            self.assertTrue(self.service.capture_deployed(str(self.host), manifest, owner=game))
+            self.assertFalse(self.service.capture_deployed(str(self.host), manifest, owner=game))
+            self.assertEqual(self.shared(preset).read_bytes(), original)
+
+        restored = ProfileManager(self.manager.config_dir)
+        self.service = ReshadeProfileService(restored)
+        self.service._catalog = []
+        for index, game in enumerate(games):
+            saved = restored.get_profile_by_id(game.id)
+            manifest, live = deploy(saved)
+            content = self.service._parse_preset(live.read_text())
+            self.assertEqual(content["Shader.fx"]["Strength"], ("0.42", "0.85")[index])
+            self.assertEqual(bool(content["__LSC_PRESET_ROOT__"]["Techniques"]), bool(index))
+            self.assertFalse(self.service.capture_deployed(str(self.host), manifest, owner=saved))
+
+    def test_only_known_reshade_selections_are_written_back(self):
+        from companion.core.models import ReshadeConfig
+        one, two = self.manager.config.reshade_profiles[:2]
+        game = self.manager.create_profile_from_process("game.exe")
+        game.reshade = ReshadeConfig(enabled=True, managed_profile_id=one.id)
+        manifest, live = self.deploy(one)
+        manifest["profile_id"] = game.id
+        ini = self.host.parent / "ReShade.ini"
+        ini.write_text("[GENERAL]\nPresetPath=../unknown.ini\n")
+        self.assertFalse(self.service.capture_deployed(str(self.host), manifest, owner=game))
+        ini.write_text(f"[GENERAL]\nPresetPath={self.shared(two)}\n")
+        self.assertTrue(self.service.capture_deployed(str(self.host), manifest, owner=game))
+        restored = ProfileManager(self.manager.config_dir)
+        self.assertEqual(restored.get_profile_by_id(game.id).reshade.managed_profile_id, two.id)
+        ini.write_text(f"[GENERAL]\nPresetPath={live}\nCurrentPresetPath={self.shared(two)}\n")
+        self.assertTrue(self.service.capture_deployed(str(self.host), manifest, owner=game))
+        self.assertEqual(game.reshade.managed_profile_id, one.id)
+        game.reshade.managed_profile_id = self.manager.config.reshade_profiles[2].id
+        self.assertFalse(self.service.capture_deployed(str(self.host), manifest, owner=game))
+
     def test_all_three_builtins_start_enabled_and_keep_runtime_tuning_across_restart_and_redeploy(self):
         for profile in self.manager.config.reshade_profiles:
             with self.subTest(profile=profile.id):

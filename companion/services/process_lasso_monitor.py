@@ -39,6 +39,7 @@ class PerformanceModeEvent:
     process_name: str
     pid: Optional[int]
     raw_line: str
+    pid_is_hint: bool = False
 
     @property
     def key(self) -> str:
@@ -75,7 +76,11 @@ def parse_performance_mode_line(line: str) -> Optional[PerformanceModeEvent]:
     candidate_field_indexes = []
     for index, field in enumerate(fields):
         for match in _PROCESS_RE.finditer(field):
-            name = Path(match.group(1).strip()).name
+            name = match.group(1).strip()
+            # A message-only row may say "Performance Mode engaged for Game.exe".
+            # Keep spaces in executable names, but discard the action text.
+            if "performance mode" in name.casefold():
+                name = re.split(r"(?i)\b(?:for|by|process)\s+", name)[-1].strip()
             if name.casefold() not in _IGNORED_PROCESSES:
                 candidates.append(name)
                 candidate_field_indexes.append(index)
@@ -94,7 +99,8 @@ def parse_performance_mode_line(line: str) -> Optional[PerformanceModeEvent]:
                     pid = value
                     break
 
-    return PerformanceModeEvent(active, candidates[0], pid, line.rstrip())
+    return PerformanceModeEvent(active, candidates[0], pid, line.rstrip(),
+                                pid_is_hint=pid is not None and not pid_match)
 
 
 class ProcessLassoLogTailer:
@@ -269,7 +275,7 @@ class ProcessLassoScalingMonitor:
     """Resolve log events to application windows, falling back to the default profile."""
 
     TRIGGER_PREFIX = "process_lasso_performance_mode:"
-    PENDING_TTL_SECONDS = 15.0
+    PENDING_TTL_SECONDS = 90.0
     RETRY_INTERVAL_SECONDS = 0.25
 
     def __init__(self, profile_manager, state, process_watcher, automation):
@@ -298,10 +304,12 @@ class ProcessLassoScalingMonitor:
             self._owned_triggers.pop(process_key, None)
             self._cancel_pending_event(event)
             logger.info(
-                "Process Lasso Performance Mode ended for %s; scaling remains active",
+                "Process Lasso Performance Mode ended for %s; pending start cancelled if present",
                 event.process_name,
             )
             return
+        logger.info("Process Lasso start for %s (PID=%s, source=%s)", event.process_name,
+                    event.pid, "adjacent column" if event.pid_is_hint else "explicit" if event.pid else "none")
         if self._attempt_activation(event):
             self._pending_events.pop(event.key, None)
             return
@@ -318,7 +326,7 @@ class ProcessLassoScalingMonitor:
             same_process = (
                 pending.event.process_name.casefold() == event.process_name.casefold()
             )
-            same_pid = event.pid is None or pending.event.pid == event.pid
+            same_pid = event.pid is None or pending.event.pid in (None, event.pid)
             if same_process and same_pid:
                 self._pending_events.pop(key, None)
 
@@ -327,8 +335,8 @@ class ProcessLassoScalingMonitor:
         for key, pending in list(self._pending_events.items()):
             if now >= pending.expires_at:
                 logger.warning(
-                    "Process Lasso activation window expired for %s",
-                    pending.event.process_name,
+                    "Process Lasso activation expired for %s (PID=%s, foreground=%s)",
+                    pending.event.process_name, pending.event.pid, self.state.current_foreground_process,
                 )
                 self._pending_events.pop(key, None)
                 continue
@@ -338,6 +346,56 @@ class ProcessLassoScalingMonitor:
                 self._pending_events.pop(key, None)
             else:
                 pending.retry_at = now + self.RETRY_INTERVAL_SECONDS
+
+    @staticmethod
+    def _only_named_process(name: str, pid: int) -> bool:
+        """An adjacent number may be an event code. Never guess between instances."""
+        return {p.info["pid"] for p in psutil.process_iter(["pid", "name"])
+                if (p.info.get("name") or "").casefold() == name} == {pid}
+
+    def _foreground_target(self, event: PerformanceModeEvent):
+        """Accept a proven foreground match without redirecting to arbitrary focused apps."""
+        foreground = self.process_watcher.get_foreground_window_info()
+        if not foreground or not foreground.hwnd or not isinstance(foreground.name, str):
+            return None
+        name = event.process_name.casefold()
+        if foreground.name.casefold() == name:
+            if event.pid is None or event.pid == foreground.pid:
+                return foreground
+            if event.pid_is_hint and self._only_named_process(name, foreground.pid):
+                logger.info("Process Lasso column %s did not match the sole foreground %s (PID=%s)",
+                            event.pid, foreground.name, foreground.pid)
+                return foreground
+            return None
+
+        # Some launchers (e.g. Game.exe -> Game-Win64-Shipping.exe) own no
+        # window. Require a process relationship as well as a related name
+        # or an explicit profile which groups the two executables.
+        source = Path(name).stem
+        target = Path(foreground.name.casefold()).stem
+        related = target.startswith(source + "-") or target.endswith("-" + source)
+        if not related:
+            launcher = self.profile_manager.match_target_profile(process_name=event.process_name)
+            if not launcher or launcher.is_default:
+                return None
+            game = self.profile_manager.match_target_profile(
+                process_name=foreground.name, executable_path=foreground.exe_path)
+            if not game or game.id != launcher.id:
+                return None
+        try:
+            for parent in psutil.Process(foreground.pid).parents():
+                if event.pid is not None and not event.pid_is_hint and event.pid != parent.pid:
+                    continue
+                if parent.name().casefold() != name:
+                    continue
+                if event.pid_is_hint and event.pid != parent.pid and not self._only_named_process(name, parent.pid):
+                    continue
+                logger.info("Process Lasso launcher %s (PID=%s) handed off to %s (PID=%s)",
+                            event.process_name, parent.pid, foreground.name, foreground.pid)
+                return foreground
+        except (psutil.Error, OSError):
+            pass
+        return None
 
     def _attempt_activation(self, event: PerformanceModeEvent) -> bool:
         """Try one ordered activation; return False only for transient conditions."""
@@ -352,11 +410,13 @@ class ProcessLassoScalingMonitor:
             pid=event.pid,
         )
         if not window:
-            logger.info(
-                "Waiting for Process Lasso target %s to create an application window",
-                event.process_name,
-            )
+            window = self._foreground_target(event)
+        if not window:
+            logger.debug("Waiting for Process Lasso target %s (PID=%s) to create a window",
+                         event.process_name, event.pid)
             return False
+        if event.pid_is_hint and event.pid != window.pid:
+            trigger = f"{self.TRIGGER_PREFIX}{window.pid}"
         profile = self.profile_manager.match_target_profile(
             process_name=window.name,
             executable_path=window.exe_path,

@@ -51,7 +51,7 @@ class NativeProfileHandoffTests(unittest.TestCase):
         self.owner.resolve_deployment_files = Mock(return_value=[])
         self.owner._runtime_providers = Mock(return_value=[])
         self.owner._desired_gpu_route = Mock(return_value={'lsGpuId': 1, 'lsDisplayId': 0})
-        self.owner.capture_reshade_settings = Mock(return_value=False)
+        self.owner.capture_overlay_settings = Mock(return_value=False)
         self.owner.addon_configs = Mock()
         self.owner.addon_configs.has_pending.return_value = False
         self.owner.deployment_manager = Mock()

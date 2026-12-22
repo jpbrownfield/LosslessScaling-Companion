@@ -219,15 +219,12 @@
     body.profile-editor-open { overflow: hidden; }
     body.profile-editor-open > .app-sidebar, body.profile-editor-open > .app-main, body.profile-editor-open > .runtime-status, body.profile-editor-open > #notificationPopover { visibility: hidden; }
     .profile-editor-content { width: calc(100vw - 48px); max-width: none; contain: layout paint; overscroll-behavior: contain; }
-    .addon-editor-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:12px; margin-top:12px; }
     .addon-editor-heading { display:flex; justify-content:space-between; gap:16px; align-items:center; }
-    .addon-editor-heading h5 { margin:0; color:var(--accent); font-size:14px; }
     .addon-editor-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; padding-top:12px; }
     .addon-editor-fields .form-group { margin:0; min-width:0; }
     .addon-editor-fields fieldset { grid-column:1/-1; border:1px solid var(--card-border); border-radius:6px; padding:12px; }
     .addon-editor-actions { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:12px; }
     .profile-basics-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-areas: "name name name auto" "type path path path"; gap: 12px 18px; align-items: end; }
-    .profile-basics-grid.native-default-profile { display: none; }
     .profile-basics-grid > .form-group { min-width: 0; margin: 0; }
     .profile-name-field { grid-area: name; }
     .profile-target-type-field { grid-area: type; }
@@ -493,8 +490,8 @@
     .addon-host-runtime { display:flex; flex-direction:column; gap:12px; padding:24px; border-left:1px solid var(--card-border); background:rgba(10,15,22,.3); }
     .addon-runtime-title { display:flex; align-items:center; gap:8px; font-size:12px; font-weight:650; }
     .addon-runtime-title::before { content:''; width:7px; height:7px; border-radius:50%; background:var(--text-muted); }
-    #addonRuntimeStatus, #profileAddonRuntimeStatus { white-space:pre-line; overflow-wrap:anywhere; font-size:12px; line-height:1.75; }
-    #addonRuntimeStatus[data-state="error"], #profileAddonRuntimeStatus[data-state="error"] { color:#fca5a5; }
+    #addonRuntimeStatus { white-space:pre-line; overflow-wrap:anywhere; font-size:12px; line-height:1.75; }
+    #addonRuntimeStatus[data-state="error"] { color:#fca5a5; }
     .addon-host-toggle { display:flex; align-items:center; justify-content:space-between; gap:20px; padding:13px 15px; border:1px solid var(--card-border); border-radius:9px; background:var(--surface-bg); }
     .addon-host-toggle strong { display:block; font-size:13px; font-weight:600; }
     .addon-host-toggle p { color:var(--text-muted); font-size:12px; margin-top:2px; }
@@ -511,17 +508,10 @@
     .addon-notes > summary { cursor:pointer; width:fit-content; color:#b7c5d6; font-size:12px; }
     .addon-notes > p { margin-top:9px; line-height:1.7; overflow-wrap:anywhere; }
     .addon-notes a { color:var(--accent); }
-    .addon-profile-intro { display:flex; justify-content:space-between; align-items:start; gap:18px; margin-bottom:18px; }
-    .addon-profile-intro p { max-width:720px; color:var(--text-muted); font-size:12px; line-height:1.65; }
-    .addon-profile-toolbar { display:flex; gap:16px; align-items:center; justify-content:space-between; }
-    .addon-profile-toolbar input[type="search"] { width:min(100%,380px); min-height:38px; background:var(--input-bg); border:1px solid var(--card-border); color:var(--text); border-radius:7px; padding:9px 12px; font-size:12px; }
-    .addon-editor-summary { color:var(--text-muted); font-size:12px; text-align:right; }
     .addon-editor-status { display:block; margin-top:12px; color:var(--text-muted); font-size:12px; }
-    .addon-editor-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:14px; align-items:start; }
-    .addon-editor-card { min-width:0; border:1px solid var(--card-border); border-radius:10px; background:var(--card-bg); overflow:hidden; }
-    .addon-editor-card.is-expanded { grid-column:1/-1; }
-    .addon-editor-card.is-enabled { border-color:#3e5968; }
-    .addon-editor-card .ls-switch input:checked + .ls-switch-track,
+    .addon-shortcut-hint { margin:16px 0 0; padding-top:14px; border-top:1px solid var(--card-border); font-size:13px; line-height:1.7; color:var(--text-muted); }
+    .addon-shortcut-hint kbd { display:inline-block; padding:1px 7px; border:1px solid var(--card-border); border-radius:5px; background:var(--input-bg); color:var(--text); font-family:inherit; font-weight:600; font-size:12px; white-space:nowrap; }
+    #addonEditorCards .ls-switch input:checked + .ls-switch-track,
     .addon-host-toggle .ls-switch input:checked + .ls-switch-track { background:var(--primary); }
     #profileModal .profile-settings-group { scroll-margin-top:calc(var(--profile-header-height, 130px) + 16px); }
     .profile-major-panel > summary { list-style:none; cursor:pointer; gap:10px; user-select:none; }
@@ -530,29 +520,15 @@
     .profile-major-panel[open] > summary::before { transform:rotate(90deg); }
     .profile-major-panel[open] > summary { border-bottom:1px solid var(--card-border); }
     .profile-major-panel > .profile-addon-section, .profile-major-panel > .integration-section { margin:0; padding:20px; border:0; border-radius:0; background:transparent; }
-    .addon-editor-heading { padding:16px 18px; gap:20px; align-items:flex-start; }
-    .addon-editor-title { display:flex; min-width:0; flex:1; gap:12px; padding:0; border:0; border-radius:3px; background:none; color:var(--text); text-align:left; cursor:pointer; }
-    .addon-editor-title::before { content:'›'; flex:0 0 12px; margin-top:14px; color:var(--text-muted); font-size:23px; line-height:1; transition:transform .15s; }
-    .is-expanded > .addon-editor-heading .addon-editor-title::before { transform:rotate(90deg); }
-    .addon-editor-title-copy { display:grid; gap:4px; min-width:0; }
-    .addon-editor-name { font-size:14px; font-weight:650; color:var(--text); }
-    .addon-editor-category { color:var(--text-muted); font-size:9px; font-weight:700; text-transform:uppercase; letter-spacing:1px; }
-    .addon-editor-title .addon-description { font-size:12px; line-height:1.55; }
-    .addon-editor-toggle { display:flex; align-items:center; gap:10px; padding-top:4px; flex:0 0 auto; }
-    .addon-editor-state { color:var(--text-muted); font-size:11px; white-space:nowrap; }
-    .is-enabled .addon-editor-state { color:#7dd3c0; }
-    .addon-editor-state.is-unavailable, .is-enabled .addon-editor-state.is-unavailable { color:#fbbf24; }
-    .addon-editor-body { min-width:0; margin:0; padding:0 20px 20px; border:0; border-top:1px solid var(--card-border); }
+    .addon-editor-heading .addon-description { margin-top:4px; }
+    .addon-editor-heading .ls-switch { flex-shrink:0; }
     fieldset.addon-editor-fields { min-width:0; margin:0; padding:12px 0 0; border:0; }
-    .addon-editor-body.addon-editor-fields { padding:16px 20px 20px; }
-    .addon-editor-body > .addon-field-help { grid-column:1/-1; }
     #addonScalingFields { grid-template-columns:minmax(0,1fr); }
     fieldset.addon-card { margin:0; min-inline-size:0; }
     .addon-vendor-note { color:var(--text-muted); font-size:12px; margin:8px 0; }
     .vendor-settings { min-width:0; border:0; margin:0; padding:0; }
     .vendor-settings[aria-disabled="true"] label { opacity:.5; }
     .addon-card[aria-disabled="true"] > :not(.addon-vendor-note),
-    .addon-editor-card[aria-disabled="true"] .addon-editor-heading,
     .addon-field-group[aria-disabled="true"] > summary { opacity:.5; filter:grayscale(1); }
     .addon-field-group { margin-top:16px; }
     .addon-field-group > h6, .addon-field-group > summary { color:#d7e0eb; font-size:12px; font-weight:600; }
@@ -585,19 +561,10 @@
       .addon-editor-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
     }
     @media(max-width:700px) {
-      .addon-package-grid, .addon-editor-grid, .addon-editor-fields, .reshade-preferences-grid { grid-template-columns:minmax(0,1fr); }
-      .addon-page-intro, .addon-profile-intro { align-items:stretch; flex-direction:column; gap:12px; }
-      .addon-profile-toolbar { align-items:stretch; flex-direction:column; gap:8px; }
-      .addon-profile-toolbar input[type="search"] { width:100%; }
-      .addon-editor-summary { text-align:left; }
+      .addon-package-grid, .addon-editor-fields, .reshade-preferences-grid { grid-template-columns:minmax(0,1fr); }
+      .addon-page-intro { align-items:stretch; flex-direction:column; gap:12px; }
       .addon-host-main, .addon-host-runtime { padding:18px; }
-      .addon-editor-heading { padding:14px; gap:12px; }
-      .addon-editor-toggle { gap:7px; flex-direction:column-reverse; padding-top:2px; }
-      .addon-editor-state { max-width:80px; white-space:normal; text-align:center; font-size:10px; }
-      .addon-editor-body { padding:0 14px 14px; }
-      .addon-profile-intro .btn { align-self:flex-start; }
     }
-    @media(prefers-reduced-motion:reduce) { .addon-editor-title::before { transition:none; } }
   </style>
 </head>
 <body>
@@ -683,7 +650,10 @@
     <section id="profilesPanel" class="dashboard-section profiles-panel" data-collapsible-id="profiles" aria-labelledby="profilesPanelTitle">
       <div class="section-heading">
         <div><h1 id="profilesPanelTitle">Profiles</h1><p>Manage scaling, frame generation, and add-ons for each app or browser.</p></div>
-        <button id="addProfileBtn" class="btn btn-primary" type="button"><span aria-hidden="true">+</span> Add Profile</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="importNativeGamesBtn" class="btn btn-secondary" type="button" title="Choose profiles from your original Lossless Scaling settings">Import from LS</button>
+          <button id="addProfileBtn" class="btn btn-primary" type="button"><span aria-hidden="true">+</span> Add Profile</button>
+        </div>
       </div>
       <div class="settings-content">
         <div class="profiles-toolbar"><label class="profile-search-wrap"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input type="search" id="profileSearch" class="search-input" aria-label="Search profiles" placeholder="Search by name, application, or domain..."></label><span id="profileCount" class="profile-count" aria-live="polite">Your profiles</span></div>
@@ -829,6 +799,9 @@
             <div class="addon-status" data-addon-status="ls-addon-manager">Checking installed version...</div>
             <div class="addon-actions"><button class="btn btn-primary" type="button" data-addon-install="ls-addon-manager">Install bundled host</button><button class="btn btn-secondary" type="button" data-addon-check="ls-addon-manager">Check version</button><button id="openProxyMenuBtn" class="btn btn-secondary" type="button" aria-label="Open advanced add-on panel">Open advanced panel</button></div>
             <p id="proxyMenuStatus" class="addon-description" role="status" hidden></p>
+            <details class="addon-notes"><summary>Live diagnostics for the active profile</summary>
+              <p id="addonRuntimeStatus" role="status">Checking Lossless Scaling...</p>
+            </details>
             <details class="addon-notes"><summary>About the host &amp; updates</summary><p>Runs inside Lossless Scaling. Its advanced panel starts hidden; open it while scaling from here or with the overlay shortcut. The suite updates together with Companion. By <a href="https://github.com/FriedSnowman/ls-addon-manager" target="_blank" rel="noopener noreferrer">FriedSnowman</a>, based on FrankBarretta's LosslessProxy. MIT host; GPL-3.0-only Neural Rendering. <a id="addonHostReleaseLink" href="https://github.com/FriedSnowman/ls-addon-manager/releases" target="_blank" rel="noopener noreferrer">Bundled upstream release &amp; notices</a>.</p></details>
           </div>
         </div>
@@ -1070,7 +1043,7 @@
         <nav id="profileSectionNav" class="profile-section-nav" aria-label="Profile settings sections">
           <button type="button" data-profile-section-link="profileBasicsPanel" aria-controls="profileBasicsPanel">Profile</button>
           <button type="button" data-profile-section-link="profileScalingPanel" aria-controls="profileScalingPanel">Lossless Scaling</button>
-          <button type="button" data-profile-section-link="profileAddonsPanel" aria-controls="profileAddonsPanel">Add-ons</button>
+          <button type="button" data-profile-section-link="profileAddonsPanel" aria-controls="profileAddonsPanel">Neural Rendering</button>
           <button type="button" data-profile-section-link="profileReshadePanel" aria-controls="profileReshadePanel">ReShade</button>
           <button type="button" data-profile-section-link="profileRtssPanel" aria-controls="profileRtssPanel">RTSS</button>
           <button type="button" data-profile-section-link="profileSpecialKPanel" aria-controls="profileSpecialKPanel">Special K</button>
@@ -1210,23 +1183,20 @@
           </div>
         </details>
 
-        <details id="profileAddonsPanel" class="settings-group profile-settings-group profile-major-panel">
-          <summary class="settings-group-title">Add-ons for this profile</summary>
+        <section id="profileAddonsPanel" class="settings-group profile-settings-group profile-major-panel" aria-labelledby="neuralRenderingTitle">
+          <h3 id="neuralRenderingTitle" class="settings-group-title" tabindex="-1">Neural Rendering</h3>
           <div class="settings-group-content">
-            <div class="addon-profile-intro"><p>Choose upscalers in Scaling above. Enable extra features here; detailed tuning is available in the advanced panel while scaling. Panel edits are saved to the active profile. Profile changes apply on the next scaling start.</p><button id="openProfileAddonPanelBtn" class="btn btn-secondary" type="button">Advanced panel (active profile)</button></div>
-            <div class="addon-runtime-profile"><strong>Live runtime (active profile)</strong><p id="profileAddonRuntimeStatus" class="addon-description" role="status">Checking the running Lossless Scaling instance. This reports the active profile, including when you are editing another profile.</p></div>
-            <p id="addonHostNotice" class="profile-warning" hidden>The addon host is disabled. Enable it in Add-ons to run these settings.</p>
-            <div class="addon-profile-toolbar"><input id="addonEditorSearch" type="search" placeholder="Find an extra feature..." aria-label="Find an extra feature" autocomplete="off"><span id="addonEditorSummary" class="addon-editor-summary"></span></div>
-            <span id="addonEditorStatus" class="addon-editor-status" role="status" aria-live="polite">Loading add-on settings...</span>
-            <div id="addonEditorCards" class="addon-editor-grid"></div>
-            <div id="addonManagerFields" hidden></div>
+            <p id="addonHostNotice" class="profile-warning" hidden>Enable the add-on host in Add-ons to use Neural Rendering.</p>
+            <div id="addonEditorCards"></div>
+            <span id="addonEditorStatus" class="addon-editor-status" role="status" aria-live="polite"></span>
+            <p id="addonShortcutHint" class="addon-shortcut-hint"></p>
           </div>
-        </details>
+        </section>
 
         <details id="profileReshadePanel" class="settings-group profile-settings-group profile-major-panel">
           <summary class="settings-group-title">ReShade</summary>
         <div class="profile-addon-section profile-reshade-section">
-          <p class="profile-reshade-help">Apply a shared shader preset to this profile. ReShade edits are saved back to that preset, including the three built-ins. Create and manage presets in Add-ons.</p>
+          <p class="profile-reshade-help">Choose a shared preset. ReShade overlay edits are saved separately for this scaling profile. Manage presets in Add-ons.</p>
           <div class="profile-reshade-picker"><select id="reshadeManagedProfile" aria-label="ReShade profile"><option value="">Disabled</option></select><button id="newProfileReshadeBtn" class="btn btn-primary" type="button" title="Create and select a new managed ReShade profile">New</button><button id="browseReshadePresetBtn" class="btn btn-secondary" type="button" title="Import an existing ReShade preset INI">Browse</button></div>
           <p class="item-sub" style="white-space:normal;margin-top:5px">Menu input is enabled automatically when a preset is selected.</p>
           <p class="item-sub" style="white-space:normal">SDR-to-HDR presets require an SDR source, Windows HDR and LS HDR support. Use one SDR-to-HDR converter at a time. Captured SDR white is configured globally in Add-ons / ReShade / HDR display &amp; menu settings, with a 400-nit default and optional monitor overrides.</p>
@@ -1374,6 +1344,7 @@
     let profileSaveQueued = false;
     let activeProfileSaveRequestId = null;
     let activeProfileSaveAddonGeneration = null;
+    let activeProfileSaveReshade = null;
     let reshadeAutosaveTimer = null;
     let reshadeSaveInFlight = false;
     let reshadeSaveQueued = false;
@@ -1547,7 +1518,7 @@
           }
         });
       }
-      for (const id of ['scaleNowBtn', 'addProfileBtn', 'calibrateGpusBtn']) { const node = document.getElementById(id); if (node) node.disabled = !!state.repairSession || node.dataset.running === 'true'; }
+      for (const id of ['scaleNowBtn', 'addProfileBtn', 'importNativeGamesBtn', 'calibrateGpusBtn']) { const node = document.getElementById(id); if (node) node.disabled = !!state.repairSession || node.dataset.running === 'true'; }
       renderNotificationBell(); renderProfileIssues();
     }
 
@@ -1879,6 +1850,12 @@
               controlSettings = msg.controlSettings || controlSettings;
               renderControlSettings();
             }
+          } else if (msg.type === 'NATIVE_GAMES_PREVIEW') {
+            chooseNativeGames(msg);
+          } else if (msg.type === 'NATIVE_GAMES_IMPORTED') {
+            invalidateProfileDetails();
+            noticeDialog('Imported ' + msg.count + (msg.count === 1 ? ' profile.' : ' profiles.') +
+              ' Auto-scale is off for new profiles.', 'Import complete');
           } else if (msg.type === 'PROFILE_SAVED') {
             operationIssues.delete(`profile:${document.getElementById('profileId').value}`);
             operationIssues.delete(`profile:${msg.profile.id}`);
@@ -1886,9 +1863,15 @@
             if (!msg.requestId || msg.requestId === activeProfileSaveRequestId) {
               profileSaveInFlight = false;
               activeProfileSaveRequestId = null;
+              const savedPreset = msg.profile.reshade?.managed_profile_id || '';
+              if (document.getElementById('reshadeManagedProfile').value === activeProfileSaveReshade
+                  && savedPreset !== activeProfileSaveReshade) {
+                renderReshadeProfileChoices(savedPreset);
+              }
               editingOriginalProfile = JSON.parse(JSON.stringify(msg.profile));
-              editingOriginalProfile.addon_config = structuredClone(addonEditorDraft);
+              editingOriginalProfile.addonBaseline = structuredClone(msg.profile.addon_config);
               if (activeProfileSaveAddonGeneration === addonEditorGeneration) {
+                addonEditorDraft = structuredClone(msg.profile.addon_config || addonEditorDraft);
                 addonScalingSavePending = false;
                 addonEditorUnsaved = false;
               }
@@ -1928,6 +1911,7 @@
               addonEditorDraft = structuredClone(msg.config || addonEditorDraft);
               if (editingOriginalProfile) {
                 editingOriginalProfile.addon_config = structuredClone(addonEditorDraft);
+                editingOriginalProfile.addonBaseline = structuredClone(addonEditorDraft);
                 if (msg.neuralRender) {
                   editingOriginalProfile.graphics ||= {};
                   editingOriginalProfile.graphics.neural_render = structuredClone(msg.neuralRender);
@@ -2249,12 +2233,6 @@
       if (!button) return;
       button.hidden = !(runtimeScalingActive && (!controlSettings || controlSettings.addonManagerEnabled !== false));
       button.title = 'Show the advanced add-on panel for the active profile.';
-      const profileButton = document.getElementById('openProfileAddonPanelBtn');
-      if (profileButton) {
-        const profileId = document.getElementById('profileId')?.value;
-        profileButton.disabled = button.hidden || !profileId || profileId !== runtimeActiveProfile?.id;
-        profileButton.title = profileButton.disabled ? 'Activate and scale this profile to open its advanced panel.' : button.title;
-      }
     }
 
     function renderUpdatePreferences() {
@@ -2294,6 +2272,7 @@
       document.getElementById('gloamHdrEnabled').checked = controlSettings.gloamHdrEnabled === true;
       document.getElementById('gloamHdrStatus').textContent = controlSettings.gloamHdrStatus?.message || 'Gloam HDR integration is off.';
       renderProxyMenuAction();
+      renderAddonShortcutHint();
       renderOverrideHotkeySettings();
       document.getElementById('snapNearFullscreenWindowsToMonitor').checked = controlSettings.snapNearFullscreenWindowsToMonitor !== false;
       document.getElementById('automaticDisplayCalibration').checked = controlSettings.automaticDisplayCalibration !== false;
@@ -3537,9 +3516,9 @@
       const picture = {...values};
       if (picture.sharpen != null && !picture.sharpenScale) picture.sharpen = String(Number(picture.sharpen) / 1.6);
       const sharpen = specs.get('sharpen') || {key: 'sharpen', label: 'Sharpening', type: 'number', min: 0, max: 1, step: 0.05, default: '0.5'};
-      addonSettingField(host, values, 'sharpen', {...sharpen, displayValue: picture.sharpen}, `addons.${id}.sharpen`);
+      addonSettingField(host, id, 'sharpen', {...sharpen, displayValue: picture.sharpen});
       if (id === 'DLSS4DLAA') ['dlaaPreset', 'companionSm86Mode'].forEach(key => {
-        if (specs.has(key)) addonSettingField(host, values, key, specs.get(key), `addons.${id}.${key}`);
+        if (specs.has(key)) addonSettingField(host, id, key, specs.get(key));
       });
     }
 
@@ -3596,13 +3575,15 @@
       }
       if (addonScalingSavePending) { scheduleProfileAutosave(0); return; }
       ws.send(JSON.stringify({ type: 'SAVE_ADDON_CONFIG', profileId,
-        config: addonEditorDraft, generation: addonEditorGeneration }));
+        config: addonEditorDraft, generation: addonEditorGeneration,
+        addonBaseline: editingOriginalProfile?.addonBaseline }));
     }
 
-    function addonSettingField(container, object, key, spec = {}, path = '') {
+    function addonSettingField(container, addonId, key, spec) {
+      const path = 'addons.' + addonId + '.' + key;
       if (spec.hidden) return;
       if (['__proto__', 'constructor', 'prototype'].includes(key)) return;
-      const current = object[key];
+      const current = addonEditorDraft.addons[addonId][key];
       const displayed = spec.displayValue !== undefined ? spec.displayValue : current;
       const group = document.createElement('div');
       group.className = 'form-group addon-field';
@@ -3632,13 +3613,15 @@
         ['min', 'max', 'step'].forEach(name => { if (spec[name] !== undefined) input[name] = spec[name]; });
         if (kind === 'number' && !spec.step) input.step = 'any';
       }
-      input.disabled = ['global.auto_load', 'global.ui.open_on_start', 'global.companion.headless', 'global.companion.managed', 'global.companion.cursor_cache_recovery'].includes(path);
-      if (path === 'addons.DLSS4DLAA.dlaaPreset' && ['L-INT8', 'M-INT8'].includes(object.companionSm86Mode)) {
+      input.disabled = false;
+      if (path === 'addons.DLSS4DLAA.dlaaPreset' && ['L-INT8', 'M-INT8'].includes(addonEditorDraft.addons[addonId].companionSm86Mode)) {
         input.disabled = true;
         input.title = 'The selected SM86 mode pins this preset.';
       }
       input.addEventListener('change', () => {
         if (!input.checkValidity()) { input.reportValidity(); return; }
+        // A save response can replace the draft without rebuilding focused controls.
+        const object = addonEditorDraft.addons[addonId] ||= {};
         if (kind !== 'checkbox' && input.value === '' && spec.key) delete object[key];
         else object[key] = kind === 'checkbox'
           ? (typeof current === 'boolean' ? input.checked : input.checked ? '1' : '0')
@@ -3667,176 +3650,151 @@
       container.appendChild(group);
     }
 
-    function addonSavedFields(container, object, prefix, excluded = new Set()) {
-      Object.entries(object || {}).forEach(([key, value]) => {
-        if (excluded.has(key) || ['__proto__', 'constructor', 'prototype'].includes(key)) return;
-        const path = `${prefix}.${key}`;
-        if (['global.auto_load', 'global.ui.open_on_start', 'global.companion.headless', 'global.companion.managed', 'global.companion.cursor_cache_recovery'].includes(path)) return;
-        if (value && typeof value === 'object') {
-          const nested = document.createElement('fieldset');
-          const legend = document.createElement('legend');
-          legend.textContent = key;
-          nested.appendChild(legend);
-          addonSavedFields(nested, value, path);
-          if (nested.children.length > 1) container.appendChild(nested);
-        } else addonSettingField(container, object, key, {}, path);
-      });
+    function renderAddonRuntimeStatus(status) {
+      const output = document.getElementById('addonRuntimeStatus');
+      if (!output) return;
+      if (!status.available) {
+        output.setAttribute('data-state', 'unavailable');
+        output.textContent = status.reason || 'Addon host is not running.';
+        return;
+      }
+      const backend = status.neuralBackend || 'waiting';
+      const neuralId = backend === 'AMD' || backend === 'unsupported' ? 'LSC-AMDNR' : 'DLSSNR02';
+      const neural = (status.addons || []).find(addon => addon.id === neuralId);
+      const times = status.metrics && status.metrics[neuralId] || {};
+      const total = ['prepare_ms', 'flow_ms', 'model_ms', 'composition_ms']
+        .reduce((sum, key) => sum + (Number.isFinite(times[key]) ? times[key] : 0), 0);
+      const loadError = neural?.enabled && (neural.faulted || neural.loaded === false)
+        ? 'Neural Rendering is enabled but its backend did not load. Check the host installation and runtime error.' : '';
+      const state = status.startupError || neural?.error || loadError || neural?.status
+        || (neural ? neural.enabled ? 'Waiting for runtime status' : 'Neural Rendering is disabled'
+          : 'No Neural Rendering status reported');
+      output.setAttribute('data-state', status.startupError || neural?.error || loadError || neural?.level >= 2 ? 'error' : 'available');
+      output.textContent = `${status.hostVersion} | ${backend === 'waiting' ? 'Waiting for capture GPU' : backend}\n${state}`;
+      if (backend === 'NVIDIA' && neural?.enabled) output.textContent += total > 0
+        ? `\nLast completed NR GPU stages: ${total.toFixed(2)} ms`
+        : '\nNo completed NR GPU stages reported recently';
+      if (backend === 'AMD') {
+        if (Number.isFinite(times.compute_device)) output.textContent += `\nCompute device ${times.compute_device}`;
+        const results = Number.isFinite(times.results) ? times.results : 0;
+        output.textContent += results > 0
+          ? `\n${Number(times.inference_fps || 0).toFixed(1)} NR evaluations/s, result age ${times.result_age || 0} frames, flow ${Number(times.flow_ms || 0).toFixed(2)} ms`
+          : '\nNo inference result confirmed';
+      }
+      if (status.capture && status.capture.support && status.capture.support !== 'Ready') {
+        output.textContent += `\nCapture: ${status.capture.error || status.capture.hookError || status.capture.support}`;
+      }
+      const capture = status.capture || {};
+      const ls330 = capture.runtimeVersion === '3.3.0.0';
+      if (capture.configured === false) output.textContent += '\nNo applied LS capture settings observed. Restart scaling from Companion with the intended profile.';
+      else if (Number.isFinite(capture.dispatches) && Number.isFinite(capture.captures)) {
+        output.textContent += `\nCapture: ${capture.captures} frames / ${capture.dispatches} compute dispatches`;
+        if (!capture.dispatches) output.textContent += '\nNo LS compute work observed. Check that scaling is active in this Lossless Scaling instance.';
+        else if (!capture.captures) output.textContent += `\nLS is rendering, but no supported capture matched. Use WGC with ${ls330 ? 'LSFG 4 or LSFG 3' : 'LSFG 3'}, or FG Off with Scaling Off/NIS. Collect Debug diagnostics if this persists.`;
+      }
+      if (capture.configured === true) {
+        const apis = ls330 ? ['WGC', 'DXGI'] : ['DXGI', 'WGC'];
+        const modes = ls330 ? ['Off', 'LSFG 4', 'LSFG 3'] : ['Off', 'LSFG 3'];
+        const api = apis[capture.captureApi] || `API ${capture.captureApi}`;
+        const fg = modes[capture.frameGeneration] || `mode ${capture.frameGeneration}`;
+        const scaler = {0: 'Off', 3: 'NIS'}[capture.scaler] || `type ${capture.scaler}`;
+        output.textContent += `\nApplied capture: ${api}; FG ${fg}; Scaling ${scaler}; LS ${capture.runtimeVersion || 'unknown'}`;
+      }
+      const sr = status.sm86Sr;
+      if (sr && sr.mode !== 'Off') output.textContent += `\nSM86 ${sr.mode}: ${sr.error ||
+        (sr.gateAllowed ? 'device gate accepted; frame inference unverified' : sr.loaderReady ? 'proxy loaded; awaiting device gate' : 'proxy not loaded')}`;
+      const upscaler = (status.addons || []).find(addon => addon.id === 'DLSS4DLAA');
+      if (sr && sr.mode !== 'Off' && upscaler && (upscaler.error || upscaler.status)) {
+        output.textContent += `\nDLSS upscaler: ${upscaler.error || upscaler.status}`;
+      }
     }
 
-    function renderAddonRuntimeStatus(status) {
-      const outputs = ['addonRuntimeStatus', 'profileAddonRuntimeStatus']
-        .map(id => document.getElementById(id)).filter(Boolean);
-      outputs.forEach(output => {
-        if (!status.available) {
-          output.setAttribute('data-state', 'unavailable');
-          output.textContent = status.reason || 'Addon host is not running.';
-          return;
-        }
-        const backend = status.neuralBackend || 'waiting';
-        const neuralId = backend === 'AMD' || backend === 'unsupported' ? 'LSC-AMDNR' : 'DLSSNR02';
-        const neural = (status.addons || []).find(addon => addon.id === neuralId);
-        const times = status.metrics && status.metrics[neuralId] || {};
-        const total = ['prepare_ms', 'flow_ms', 'model_ms', 'composition_ms']
-          .reduce((sum, key) => sum + (Number.isFinite(times[key]) ? times[key] : 0), 0);
-        const loadError = neural?.enabled && (neural.faulted || neural.loaded === false)
-          ? 'Neural Rendering is enabled but its backend did not load. Check the host installation and runtime error.' : '';
-        const state = status.startupError || neural?.error || loadError || neural?.status
-          || (neural ? neural.enabled ? 'Waiting for runtime status' : 'Neural Rendering is disabled'
-            : 'No Neural Rendering status reported');
-        output.setAttribute('data-state', status.startupError || neural?.error || loadError || neural?.level >= 2 ? 'error' : 'available');
-        output.textContent = `${status.hostVersion} | ${backend === 'waiting' ? 'Waiting for capture GPU' : backend}\n${state}`;
-        if (backend === 'NVIDIA' && neural?.enabled) output.textContent += total > 0
-          ? `\nLast completed NR GPU stages: ${total.toFixed(2)} ms`
-          : '\nNo completed NR GPU stages reported recently';
-        if (backend === 'AMD') {
-          if (Number.isFinite(times.compute_device)) output.textContent += `\nCompute device ${times.compute_device}`;
-          const results = Number.isFinite(times.results) ? times.results : 0;
-          output.textContent += results > 0
-            ? `\n${Number(times.inference_fps || 0).toFixed(1)} NR evaluations/s, result age ${times.result_age || 0} frames, flow ${Number(times.flow_ms || 0).toFixed(2)} ms`
-            : '\nNo inference result confirmed';
-        }
-        if (status.capture && status.capture.support && status.capture.support !== 'Ready') {
-          output.textContent += `\nCapture: ${status.capture.error || status.capture.hookError || status.capture.support}`;
-        }
-        const capture = status.capture || {};
-        const ls330 = capture.runtimeVersion === '3.3.0.0';
-        if (capture.configured === false) output.textContent += '\nNo applied LS capture settings observed. Restart scaling from Companion with the intended profile.';
-        else if (Number.isFinite(capture.dispatches) && Number.isFinite(capture.captures)) {
-          output.textContent += `\nCapture: ${capture.captures} frames / ${capture.dispatches} compute dispatches`;
-          if (!capture.dispatches) output.textContent += '\nNo LS compute work observed. Check that scaling is active in this Lossless Scaling instance.';
-          else if (!capture.captures) output.textContent += `\nLS is rendering, but no supported capture matched. Use WGC with ${ls330 ? 'LSFG 4 or LSFG 3' : 'LSFG 3'}, or FG Off with Scaling Off/NIS. Collect Debug diagnostics if this persists.`;
-        }
-        if (capture.configured === true) {
-          const apis = ls330 ? ['WGC', 'DXGI'] : ['DXGI', 'WGC'];
-          const modes = ls330 ? ['Off', 'LSFG 4', 'LSFG 3'] : ['Off', 'LSFG 3'];
-          const api = apis[capture.captureApi] || `API ${capture.captureApi}`;
-          const fg = modes[capture.frameGeneration] || `mode ${capture.frameGeneration}`;
-          const scaler = {0: 'Off', 3: 'NIS'}[capture.scaler] || `type ${capture.scaler}`;
-          output.textContent += `\nApplied capture: ${api}; FG ${fg}; Scaling ${scaler}; LS ${capture.runtimeVersion || 'unknown'}`;
-        }
-        const sr = status.sm86Sr;
-        if (sr && sr.mode !== 'Off') output.textContent += `\nSM86 ${sr.mode}: ${sr.error ||
-          (sr.gateAllowed ? 'device gate accepted; frame inference unverified' : sr.loaderReady ? 'proxy loaded; awaiting device gate' : 'proxy not loaded')}`;
-        const upscaler = (status.addons || []).find(addon => addon.id === 'DLSS4DLAA');
-        if (sr && sr.mode !== 'Off' && upscaler && (upscaler.error || upscaler.status)) {
-          output.textContent += `\nDLSS upscaler: ${upscaler.error || upscaler.status}`;
-        }
-      });
+    function renderAddonShortcutHint() {
+      const hint = document.getElementById('addonShortcutHint');
+      if (!hint) return;
+      const bindings = controlSettings?.overlayHotkeys;
+      const overlay = bindings?.overlay_toggle ?? 'ctrl+home';
+      const manager = bindings?.addon_manager ?? 'insert';
+      hint.replaceChildren();
+      if (controlSettings?.addonManagerEnabled === false) {
+        hint.textContent = 'Turn on the add-on host in Add-ons to access more settings in Addon Manager.';
+      } else if (controlSettings?.overlayIndicatorEnabled === false || !overlay || !manager) {
+        const missing = [];
+        if (controlSettings?.overlayIndicatorEnabled === false) missing.push('enable Show Overlay');
+        if (!overlay) missing.push('set a Companion overlay shortcut');
+        if (!manager) missing.push('set an Advanced add-on panel shortcut');
+        hint.textContent = 'For more Addon Manager settings while scaling, ' + missing.join(' and ') + ' in Settings > Overlay.';
+      } else {
+        const keycap = binding => {
+          const key = document.createElement('kbd');
+          const labels = {pageup: 'Page Up', pagedown: 'Page Down', capslock: 'Caps Lock',
+            printscreen: 'Print Screen', scrolllock: 'Scroll Lock', numlock: 'Num Lock', oem102: 'ISO key'};
+          key.textContent = binding.split('+').map(part => {
+            const name = part.trim().toLowerCase();
+            const label = name.charAt(0).toUpperCase() + name.slice(1);
+            return labels[name] || (['add', 'subtract', 'multiply', 'divide', 'decimal', 'separator'].includes(name)
+              ? 'Numpad ' + label : label);
+          }).join('+');
+          return key;
+        };
+        hint.append('While scaling, press ', keycap(overlay), ' to open the overlay, then ',
+          keycap(manager), ' to open Addon Manager for more settings.');
+      }
     }
 
     function renderAddonEditor() {
       const host = document.getElementById('addonEditorCards');
       if (!host) return;
       host.replaceChildren();
-      const query = (document.getElementById('addonEditorSearch')?.value || '').trim().toLowerCase();
-      const view = renderAddonEditor.view || (renderAddonEditor.view = new Map());
-      const basic = {DLSSNR02: ['scalePercent', 'preset', 'intensity'], WindowedMode: []};
       const passthrough = addonEditorDraft.addons.ReShadePassthrough ||= {};
-      passthrough._enabled = !!(document.getElementById('reshadeManagedProfile').value
-        );
-      let enabledCount = 0;
-      let visibleCount = 0;
-      addonEditorCatalog.filter(addon => Object.hasOwn(basic, addon.id)).forEach(addon => {
-        const values = addonEditorDraft.addons[addon.id] ||= {};
+      passthrough._enabled = !!document.getElementById('reshadeManagedProfile').value;
+      const addon = addonEditorCatalog.find(item => item.id === 'DLSSNR02');
+      if (addon) {
+        const values = addonEditorDraft.addons.DLSSNR02 ||= {};
         if (typeof values._enabled !== 'boolean') values._enabled = false;
-        if (values._enabled) enabledCount++;
-        const fields = (addon.fields || []).filter(spec => basic[addon.id].includes(spec.key) && !spec.hidden);
-        if (query && ![addon.name, addon.summary, ...fields.map(spec => spec.label)].filter(Boolean).join(' ').toLowerCase().includes(query)) return;
-        visibleCount++;
-        const expanded = !!query || (view.has(addon.id) ? view.get(addon.id) : values._enabled);
-        const card = document.createElement('section');
-        card.className = `addon-editor-card${values._enabled ? ' is-enabled' : ''}${expanded ? ' is-expanded' : ''}`;
         const heading = document.createElement('div');
         heading.className = 'addon-editor-heading';
-        const title = document.createElement('button');
-        title.type = 'button';
-        title.className = 'addon-editor-title';
-        title.setAttribute('aria-label', `Configure ${addon.name}`);
-        title.setAttribute('aria-expanded', String(expanded));
-        const copy = document.createElement('span');
-        copy.className = 'addon-editor-title-copy';
-        const name = document.createElement('span');
-        name.className = 'addon-editor-name';
+        const copy = document.createElement('div');
+        const name = document.createElement('strong');
         name.textContent = addon.name;
-        const description = document.createElement('span');
+        const description = document.createElement('p');
         description.className = 'addon-description';
-        description.textContent = addon.id === 'DLSSNR02'
-          ? 'Enhance captured frames before frame generation. The capture GPU selects the backend automatically.'
-          : 'Virtual display and output positioning. Configure the layout in the advanced panel.';
+        description.textContent = 'Enhance captured frames before frame generation. Enabling Neural Rendering selects WGC capture.';
         copy.append(name, description);
-        title.appendChild(copy);
         const toggle = document.createElement('label');
         toggle.className = 'ls-switch';
         const enabled = document.createElement('input');
         enabled.type = 'checkbox';
-        enabled.id = `addon-toggle-${addon.id}`;
+        enabled.id = 'addon-toggle-DLSSNR02';
         enabled.checked = values._enabled;
         enabled.disabled = addon.installed === false && !values._enabled;
-        enabled.setAttribute('aria-label', `Enable ${addon.name}`);
+        enabled.setAttribute('aria-label', 'Enable ' + addon.name);
         const track = document.createElement('span');
         track.className = 'ls-switch-track';
         toggle.append(enabled, track);
-        heading.append(title, toggle);
-        const settings = document.createElement('fieldset');
-        settings.className = 'addon-editor-body addon-editor-fields';
-        settings.id = `addon-settings-${addon.id}`;
-        settings.hidden = !expanded;
-        title.setAttribute('aria-controls', settings.id);
-        title.addEventListener('click', () => {
-          settings.hidden = !settings.hidden;
-          view.set(addon.id, !settings.hidden);
-          card.className = `addon-editor-card${values._enabled ? ' is-enabled' : ''}${settings.hidden ? '' : ' is-expanded'}`;
-          title.setAttribute('aria-expanded', String(!settings.hidden));
-        });
+        heading.append(copy, toggle);
         enabled.addEventListener('change', () => {
-          values._enabled = enabled.checked;
-          view.set(addon.id, enabled.checked);
-          if (addon.id === 'DLSSNR02' && enabled.checked) configureNeuralCapture();
+          (addonEditorDraft.addons.DLSSNR02 ||= {})._enabled = enabled.checked;
+          if (enabled.checked) configureNeuralCapture();
           else addonEditorChanged();
-          renderAddonEditor();
-          document.getElementById(enabled.id)?.focus?.({preventScroll: true});
+          enabled.disabled = addon.installed === false && !enabled.checked;
         });
-        fields.forEach(spec => addonSettingField(settings, values, spec.key, spec, `addons.${addon.id}.${spec.key}`));
-        const note = document.createElement('p');
-        note.className = 'addon-field-help';
-        note.textContent = 'More settings are available in the advanced add-on panel for the active profile.';
-        settings.appendChild(note);
-        card.append(heading, settings);
-        host.appendChild(card);
-      });
-      if (!visibleCount) {
-        const empty = document.createElement('p');
-        empty.className = 'addon-editor-empty';
-        empty.textContent = 'No add-ons match. Upscalers are configured in Scaling above.';
-        host.appendChild(empty);
+        const settings = document.createElement('fieldset');
+        settings.className = 'addon-editor-fields';
+        settings.setAttribute('aria-label', 'Neural Rendering settings');
+        for (const spec of addon.fields || []) {
+          if (!spec.hidden && ['scalePercent', 'preset', 'intensity'].includes(spec.key)) {
+            addonSettingField(settings, addon.id, spec.key, spec);
+          }
+        }
+        host.append(heading, settings);
+      } else {
+        host.textContent = addonEditorCatalog.length ? 'Neural Rendering is unavailable.' : 'Loading Neural Rendering settings...';
       }
-      const summary = document.getElementById('addonEditorSummary');
-      if (summary) summary.textContent = `${enabledCount} enabled${query ? ` · ${visibleCount} matching` : ' for this profile'}`;
       const hostNotice = document.getElementById('addonHostNotice');
       if (hostNotice) hostNotice.hidden = controlSettings?.addonManagerEnabled !== false;
-      document.getElementById('addonManagerFields')?.replaceChildren();
+      renderAddonShortcutHint();
       renderProfileScalingChoice();
-      renderProxyMenuAction();
       applyAddonVendorAvailability();
     }
 
@@ -4066,7 +4024,7 @@
       const nav = document.getElementById('profileSectionNav');
       nav.querySelectorAll('[data-profile-section-link]').forEach(button => {
         const panel = document.getElementById(button.dataset.profileSectionLink);
-        button.setAttribute('aria-expanded', String(panel.open));
+        if ('open' in panel) button.setAttribute('aria-expanded', String(panel.open));
         if (panel.id === id) {
           button.setAttribute('aria-current', 'location');
           const bounds = button.getBoundingClientRect();
@@ -4085,10 +4043,10 @@
     function navigateProfileSection(id) {
       const panel = document.getElementById(id);
       if (!panel || panel.hidden) return;
-      panel.open = true;
+      if ('open' in panel) panel.open = true;
       measureProfileHeader();
       panel.scrollIntoView({block: 'start', behavior: 'instant'});
-      panel.querySelector(':scope > summary').focus({preventScroll: true});
+      panel.querySelector(':scope > summary, :scope > h3').focus({preventScroll: true});
       setActiveProfileSection(id);
     }
 
@@ -4099,11 +4057,15 @@
       }
     }
 
-    function initializeProfileSections() {
+    function initializeProfileSections(isDefault = false) {
       const content = document.querySelector('#profileModal .profile-editor-content');
       const panels = [...content.querySelectorAll('.profile-major-panel')];
       const nav = document.getElementById('profileSectionNav');
       const buttons = [...nav.querySelectorAll('[data-profile-section-link]')];
+      document.getElementById('profileBasicsPanel').hidden = isDefault;
+      for (const button of buttons) {
+        button.hidden = document.getElementById(button.dataset.profileSectionLink).hidden;
+      }
       if (!initializeProfileSections.bound) {
         initializeProfileSections.bound = true;
         const update = () => {
@@ -4111,7 +4073,7 @@
           const edge = content.querySelector('.modal-header').getBoundingClientRect().bottom + 24;
           const visible = panels.filter(panel => !panel.hidden);
           const atEnd = content.scrollTop > 0 && content.scrollTop + content.clientHeight >= content.scrollHeight - 2;
-          const lastOpen = visible.filter(panel => panel.open && panel.getBoundingClientRect().bottom > edge).at(-1);
+          const lastOpen = visible.filter(panel => panel.open !== false && panel.getBoundingClientRect().bottom > edge).at(-1);
           const current = atEnd && lastOpen ? lastOpen
             : visible.filter(panel => panel.getBoundingClientRect().top <= edge).at(-1) || visible[0];
           if (current) setActiveProfileSection(current.id);
@@ -4123,13 +4085,15 @@
           requestAnimationFrame(() => { pending = false; update(); });
         }, {passive: true});
         panels.forEach(panel => panel.addEventListener('toggle', update));
-        buttons.forEach((button, index) => {
+        buttons.forEach(button => {
           button.addEventListener('click', () => navigateProfileSection(button.dataset.profileSectionLink));
           button.addEventListener('keydown', event => {
-            const next = event.key === 'ArrowRight' ? (index + 1) % buttons.length
-              : event.key === 'ArrowLeft' ? (index + buttons.length - 1) % buttons.length
-              : event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : -1;
-            if (next >= 0) { event.preventDefault(); buttons[next].focus(); }
+            const visible = buttons.filter(item => !item.hidden);
+            const index = visible.indexOf(button);
+            const next = event.key === 'ArrowRight' ? (index + 1) % visible.length
+              : event.key === 'ArrowLeft' ? (index + visible.length - 1) % visible.length
+              : event.key === 'Home' ? 0 : event.key === 'End' ? visible.length - 1 : -1;
+            if (next >= 0) { event.preventDefault(); visible[next].focus(); }
           });
         });
         if (typeof ResizeObserver !== 'undefined') {
@@ -4140,10 +4104,12 @@
       }
       // Begin each profile at its identity and primary scaling controls. Further
       // disclosures are view state only and survive saves and add-on redraws.
-      panels.forEach(panel => { panel.open = ['profileBasicsPanel', 'profileScalingPanel'].includes(panel.id); });
+      panels.forEach(panel => {
+        if ('open' in panel) panel.open = !panel.hidden && ['profileBasicsPanel', 'profileScalingPanel'].includes(panel.id);
+      });
       content.scrollTop = 0;
       measureProfileHeader();
-      setActiveProfileSection('profileBasicsPanel');
+      setActiveProfileSection(isDefault ? 'profileScalingPanel' : 'profileBasicsPanel');
     }
 
     function openModal(profile = null, autosave = false) {
@@ -4193,22 +4159,20 @@
       addonEditorUnsaved = false;
       addonScalingSavePending = false;
       addonEditorDraft = structuredClone(profile && profile.addon_config || { global: {}, addons: {} });
-      renderAddonEditor.view = new Map();
-      document.getElementById('addonEditorSearch').value = '';
+      if (editingOriginalProfile) editingOriginalProfile.addonBaseline = structuredClone(addonEditorDraft);
       if (!addonEditorDraft.global || typeof addonEditorDraft.global !== 'object') addonEditorDraft.global = {};
       if (!addonEditorDraft.addons || typeof addonEditorDraft.addons !== 'object') addonEditorDraft.addons = {};
       renderNativeSettings(profile);
 
       const nativeDefaultAlias = !!(profile && profile.is_default);
       document.getElementById('profileAutoScaleControl').hidden = nativeDefaultAlias;
-      document.querySelector('.profile-basics-grid').classList.toggle('native-default-profile', nativeDefaultAlias);
       document.getElementById('profileName').readOnly = nativeDefaultAlias;
       document.getElementById('targetType').disabled = nativeDefaultAlias;
       document.getElementById('targetValue').readOnly = nativeDefaultAlias;
       document.getElementById('autoScale').disabled = nativeDefaultAlias;
 
       if (profile) {
-        document.getElementById('modalTitle').textContent = creating ? 'Create Profile' : 'Edit Profile';
+        document.getElementById('modalTitle').textContent = nativeDefaultAlias ? profile.name : creating ? 'Create Profile' : 'Edit Profile';
         document.getElementById('profileId').value = profile.id;
         document.getElementById('profileName').value = profile.name;
         const targetType = profile.target_domain ? 'web_domain' : 'program';
@@ -4262,7 +4226,7 @@
         : 'Changes save automatically.';
       autosaveStatus.classList.remove('error');
       setProfileEditorOpen(true);
-      initializeProfileSections();
+      initializeProfileSections(nativeDefaultAlias);
       if (requestedProfileSection === 'addons') {
         requestedProfileSection = null;
         navigateProfileSection('profileAddonsPanel');
@@ -4661,6 +4625,45 @@
       publishEditorActivity();
     }
 
+    async function chooseNativeGames(msg) {
+      const title = 'Import from Lossless Scaling';
+      if (!msg.profiles.length) {
+        return noticeDialog('No new game profiles found. Game Default and existing targets are kept as they are.', title);
+      }
+      const result = confirmDialog((msg.backup ? 'Using your first LS settings backup. ' : '') +
+        'Choose game profiles to add. Existing profiles stay unchanged. Auto-scale starts off.', {title, okLabel: 'Import selected'});
+      const list = document.createElement('span');
+      list.style.cssText = 'display:block;max-height:42vh;overflow:auto;margin-top:12px';
+      const choices = msg.profiles.map(profile => {
+        const row = document.createElement('label');
+        row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 0;cursor:pointer';
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.checked = true;
+        const name = document.createElement('span');
+        name.style.cssText = 'overflow-wrap:anywhere;white-space:pre-line';
+        name.textContent = profile.title + (profile.path ? '\n' + profile.path : '');
+        row.append(check, name);
+        list.appendChild(row);
+        return check;
+      });
+      document.getElementById('confirmModalMessage').appendChild(list);
+      const ok = document.getElementById('confirmModalOkBtn');
+      list.onchange = () => { ok.disabled = !choices.some(box => box.checked); };
+      const accepted = await result;
+      ok.disabled = false;
+      list.remove();
+      if (!accepted) return;
+      const hashes = msg.profiles.filter((_, i) => choices[i].checked).map(p => p.hash);
+      if (hashes.length && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: 'IMPORT_NATIVE_GAMES', hashes}));
+      }
+    }
+
+    document.getElementById('importNativeGamesBtn').onclick = () => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'PREVIEW_NATIVE_GAMES'}));
+    };
+
     document.getElementById('addProfileBtn').onclick = () => {
       processModal.classList.add('active');
       requestProcesses();
@@ -4966,7 +4969,6 @@
       renderRtssModeSettings();
       renderDefaultRtssModeSettings();
     };
-    document.getElementById('addonEditorSearch').addEventListener('input', renderAddonEditor);
     document.getElementById('specialKEnabled').onchange = renderSpecialKSettings;
     document.getElementById('specialKSdrToHdr').onchange = renderSpecialKSettings;
     document.getElementById('targetType').onchange = () => {
@@ -4975,7 +4977,7 @@
     };
     ['input', 'change'].forEach(eventName => {
       document.getElementById('profileForm').addEventListener(eventName, event => {
-        if (!event.target.closest('#addonEditorCards, #addonManagerFields')) scheduleProfileAutosave();
+        if (!event.target.closest('#addonEditorCards')) scheduleProfileAutosave();
       });
     });
     document.getElementById('reshadeManagedProfile').addEventListener('change', renderAddonEditor);
@@ -5300,7 +5302,6 @@
       ws.send(JSON.stringify({ type: 'OPEN_PROXY_MENU' }));
     }
     document.getElementById('openProxyMenuBtn').onclick = openAdvancedAddonPanel;
-    document.getElementById('openProfileAddonPanelBtn').onclick = openAdvancedAddonPanel;
     function downloadBenchmarkTool(provider, button) {
       button.disabled = true;
       document.getElementById('performanceBenchmarkStatus').textContent = 'Downloading and verifying release asset...';
@@ -5438,6 +5439,8 @@
       const payload = {
         type: 'SAVE_PROFILE',
         requestId,
+        addonBaseline: id ? editingOriginalProfile?.addonBaseline : undefined,
+        reshadeBaseline: id ? (editingOriginalProfile?.reshade?.managed_profile_id || null) : undefined,
         profile: {
           id: id || undefined,
           name: profileName,
@@ -5529,6 +5532,7 @@
         profileSaveInFlight = true;
         activeProfileSaveRequestId = requestId;
         activeProfileSaveAddonGeneration = addonGeneration;
+        activeProfileSaveReshade = managedReshadeProfile;
         const status = document.getElementById('profileAutosaveStatus');
         status.textContent = 'Saving…';
         status.classList.remove('error');
@@ -5573,8 +5577,7 @@
     window.addEventListener('beforeunload', () => { if (addonEditorTimer) saveAddonEditor(); });
     setInterval(() => {
       if (!document.hidden && ws && ws.readyState === WebSocket.OPEN
-          && (document.getElementById('profileModal').classList.contains('active')
-              || !document.getElementById('losslessAddonsPanel').hidden)) {
+          && !document.getElementById('losslessAddonsPanel').hidden) {
         ws.send(JSON.stringify({ type: 'GET_ADDON_RUNTIME_STATUS' }));
       }
     }, 2000);

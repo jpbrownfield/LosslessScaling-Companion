@@ -18,7 +18,7 @@ from companion.services.addon_host import (
 from companion.services.automatic_updates import newer_addon_version
 from companion.services.release_providers import BundledAddonManagerReleaseProvider, ReleaseManager, ProviderRegistry
 from companion.services.asset_store import AssetStore
-from native.addon_manager.prepare import patch_capture_variants
+from native.addon_manager.prepare import check_capture_contract
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -120,26 +120,17 @@ class NativeCaptureVariantTests(unittest.TestCase):
 
 class AddonHostTests(unittest.TestCase):
     def test_capture_patch_accepts_all_nis_variants_without_removing_shader_gates(self):
-        source = ('constexpr char kNis[] = "fc8f0300fec6f80250b8ec605265ba91c80f1d897fe799004f2cb95e14ca3d02";\n'
-                  'if(fg==1&&Match(sha,kCapture)) {}\n'
-                  'else if(fg==0&&Match(sha,scaler==0?kCopy:kNis)) {}\n')
-        with tempfile.TemporaryDirectory() as directory:
-            capture = Path(directory) / "real_frame_hook.cpp"
-            capture.write_text(source, encoding="utf-8")
-            patch_capture_variants(capture)
-            patched = capture.read_text(encoding="utf-8")
-        self.assertIn('kNisHdr[] = "706e76dcb5b725b0dc3c0368fac0135e2fffab60357277ddfe05c37c0ade657a"', patched)
-        self.assertIn('kNis256[] = "90600dc728c3dae6daf0878c183e374508d77e4d6eb11124d817a5d6e132fa71"', patched)
-        self.assertIn('kNisHdr256[] = "aff36a75a5ad505db6512744d6f4249b843cc0cc06b023b4b216e9a2614de89a"', patched)
-        self.assertIn('fg==1&&Match(sha,kCapture)', patched)
-        self.assertIn('scaler==0?Match(sha,kCopy):(Match(sha,kNis)||Match(sha,kNisHdr)||Match(sha,kNis256)||Match(sha,kNisHdr256))', patched)
+        observer = (Path(__file__).resolve().parents[1] / "native/addon_manager/capture_observer.inc").read_text()
+        for name in ("Nis", "NisHdr", "Copy", "Lsfg3Capture", "Lsfg4Capture"):
+            self.assertIn("sha==eam::ls::" + name, observer)
+        self.assertIn("sha==nis256", observer)
+        self.assertIn("sha==nisHdr256", observer)
+        self.assertIn("EamDecodeFg(version,rawFg)", observer)
+        self.assertIn("writable?uav.Get():nullptr", observer)
 
     def test_capture_patch_refuses_upstream_shader_gate_drift(self):
-        with tempfile.TemporaryDirectory() as directory:
-            capture = Path(directory) / "real_frame_hook.cpp"
-            capture.write_text("unknown upstream shader matcher", encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "Upstream drift"):
-                patch_capture_variants(capture)
+        with self.assertRaisesRegex(RuntimeError, "Upstream drift"):
+            check_capture_contract("unknown upstream shader matcher")
 
     def sample(self, **changes):
         return {"schema": 1, "pid": 123, "createdAt": 900.0, "sampledAt": 1000.0,
@@ -353,15 +344,32 @@ class AddonHostTests(unittest.TestCase):
 @unittest.skipUnless(os.name == "nt" and os.environ.get("LSC_TEST_ADDON_HOST") == "1",
                      "Set LSC_TEST_ADDON_HOST=1 after building the real native host")
 class NativeAddonHostTests(unittest.TestCase):
+    def test_supplied_ls330_is_recognized_by_the_managed_host(self):
+        import hashlib
+        archive = ROOT / "ls.zip"
+        if not archive.is_file():
+            self.skipTest("Optional private LS 3.3 archive unavailable")
+        with zipfile.ZipFile(archive) as bundle:
+            match = next((name for name in bundle.namelist() if Path(name).name == "Lossless.dll"), None)
+            if not match:
+                self.skipTest("No original engine in private LS archive")
+            engine = bundle.read(match)
+        if hashlib.sha256(engine).hexdigest() != "91bf76c28891de37b93ebf34c21b4f195da518a0a6f69e9f5dd642e04bb0d540":
+            self.skipTest("Private LS archive does not contain the verified LS 3.3 engine")
+        self._check_real_engine(engine, version="3.3.0.0")
+
     def test_cursor_guard_installs_on_the_supplied_real_ls_engine(self):
-        import psutil
         engine = ROOT / "build/overlay-input-ls/Lossless.dll"
         if not engine.is_file():
             self.skipTest("Extract the supplied ls.zip to build/overlay-input-ls for the real-engine cursor check")
+        self._check_real_engine(engine.read_bytes())
+
+    def _check_real_engine(self, engine, version=None):
+        import psutil
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             shutil.copy2(ROOT / "build/native/addon-host-smoke/lsc_headless_smoke.exe", root / "LosslessScaling.exe")
-            shutil.copy2(engine, root / "Lossless_original.dll")
+            (root / "Lossless_original.dll").write_bytes(engine)
             with zipfile.ZipFile(ROOT / "build/native" / MANAGED_HOST_ARCHIVE) as bundle:
                 (root / "Lossless.dll").write_bytes(bundle.read("Lossless.dll"))
             (root / "addons").mkdir()
@@ -387,6 +395,8 @@ class NativeAddonHostTests(unittest.TestCase):
                 self.assertEqual(observed["cursor"]["guardError"], 0)
                 self.assertGreaterEqual(observed["cursor"]["selfReplacementsPrevented"], 0)
                 self.assertTrue(observed["capture"]["runtimeVerified"])
+                if version:
+                    self.assertEqual(observed["capture"]["runtimeVersion"], version)
                 self.assertEqual(observed["capture"]["traceVersion"], 1)
                 self.assertIn("callbackInvocations", observed["capture"]["progress"])
                 self.assertLessEqual(len(observed["capture"]["shaderSamples"]), 8)

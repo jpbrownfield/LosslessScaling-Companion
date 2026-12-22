@@ -46,7 +46,7 @@ class RuntimeVariantTests(unittest.TestCase):
         self.owner = AutomationController(self.manager, AppState(), asset_store=self.store,
                                          lossless_settings=LosslessSettingsXml(str(self.runtime.settings)))
         self.addCleanup(self.owner.profile_preparation.stop)
-        self.owner.capture_reshade_settings = Mock(return_value=False)
+        self.owner.capture_overlay_settings = Mock(return_value=False)
         self.owner.runtime_reset_callback = Mock()
         self.binary = self.root / "shared.dll"
         self.binary.write_bytes(b"shared")
@@ -69,6 +69,54 @@ class RuntimeVariantTests(unittest.TestCase):
         self.assertEqual((exe.parent / "addons/config.json").read_bytes(), config.read_bytes())
         self.assertEqual(self.owner.lossless_settings.get_profile()["LSFG3Multiplier"], str(index + 2))
         return exe
+
+    def test_overlay_edits_follow_deployed_profile_through_idle_focus_and_shutdown(self):
+        self.cfg.addon_manager_enabled = True
+        first, second = self.cfg.profiles[:2]
+        host = self.activate(0, [self.addon])
+        del self.owner.capture_overlay_settings
+        self.owner.state.current_active_profile = second
+        live = host.parent / "addons/config.json"
+
+        def change(value):
+            live.write_text(json.dumps({"global": {}, "addons": {"FutureAddon": {"gain": value}}}))
+
+        change(12)
+        self.assertTrue(self.owner.capture_overlay_settings())
+        self.assertFalse(self.owner.capture_overlay_settings())
+        self.assertEqual(first.addon_config["addons"]["FutureAddon"]["gain"], 12)
+        self.assertFalse(second.addon_config)
+        self.assertIs(self.owner.state.current_active_profile, second)
+        for partial in ('{"addons":', '{"global":{}}', '{"addons":{"FutureAddon":123}}'):
+            live.write_text(partial)
+            self.assertFalse(self.owner.capture_overlay_settings())
+            self.assertEqual(first.addon_config["addons"]["FutureAddon"]["gain"], 12)
+
+        change(345)
+        self.owner.shutdown()
+        restored = ProfileManager(self.manager.config_dir)
+        self.assertEqual(restored.get_profile_by_id(first.id).addon_config["addons"]["FutureAddon"]["gain"], 345)
+        self.assertFalse(restored.get_profile_by_id(second.id).addon_config)
+
+    def test_overlay_keeps_saving_while_native_reload_pending_but_protects_dashboard_edits(self):
+        self.cfg.addon_manager_enabled = True
+        first = self.cfg.profiles[0]
+        host = self.activate(0, [self.addon])
+        del self.owner.capture_overlay_settings
+        self.owner.state.current_active_profile = first
+        self.owner.state.is_scaling_active = True
+        live = host.parent / "addons/config.json"
+        live.write_text('{"addons":{"FutureAddon":{"gain":1}}}')
+        with patch.object(self.owner, "_queue_profile_restart") as restart:
+            self.assertTrue(self.owner.capture_active_addon_config())
+            restart.assert_called_once()
+            live.write_text('{"addons":{"FutureAddon":{"gain":22}}}')
+            self.assertTrue(self.owner.capture_overlay_settings())
+            restart.assert_called_once()
+        self.owner.addon_configs.mark_edited(first)
+        live.write_text('{"addons":{"FutureAddon":{"gain":333}}}')
+        self.assertFalse(self.owner.capture_overlay_settings())
+        self.assertEqual(first.addon_config["addons"]["FutureAddon"]["gain"], 22)
 
     def test_settings_reuse_dll_and_switch_back_keeps_warm_installations_until_unreferenced(self):
         first = self.activate(0, [self.addon])
