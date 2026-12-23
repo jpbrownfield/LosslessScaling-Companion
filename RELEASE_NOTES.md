@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v1.0.1-beta
+
+**Start Menu.** Reinstalling or updating LS Companion now restores a missing shortcut if you selected it during setup. If you opted out, the shortcut stays off.
+
 ## v1.0.0
 
 **Display calibration.** Calibration uses a lighter benchmark and shorter frame checks. It reuses the running Lossless Scaling instance when the first route already matches. Automatic checks now require a recent GPU or display mismatch and desktop activity.

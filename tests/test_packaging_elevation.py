@@ -60,6 +60,20 @@ class PackagingElevationTests(unittest.TestCase):
                 self.assertEqual((data / ".uninstall-request").read_text(), str(os.getpid()))
                 self.assertTrue((data / "settings.json").is_file())
 
+    def test_start_menu_shortcut_defaults_and_release_check(self):
+        script = (ROOT / "installer/LosslessCompanion.iss").read_text(encoding="utf-8")
+        tasks = script.split("[Tasks]")[1].split("[Icons]")[0].splitlines()
+        start = next(line for line in tasks if line.startswith('Name: "startmenuicon"'))
+        self.assertNotIn("checkedonce", start)
+        self.assertNotIn("unchecked", start)
+        self.assertIn("unchecked", next(line for line in tasks if line.startswith('Name: "desktopicon"')))
+        self.assertIn(r'Name: "{autoprograms}\LS Companion"; Filename: "{app}\LosslessCompanion.exe"', script)
+        self.assertIn("if not WizardIsTaskSelected('startmenuicon') then exit", script)
+        smoke = (ROOT / "scripts/test_signed_installer.ps1").read_text(encoding="utf-8")
+        self.assertIn('MERGETASKS="startmenuicon,!desktopicon"', smoke)
+        self.assertIn("$shortcut.TargetPath -ne $application", smoke)
+        self.assertEqual(smoke.splitlines().count("    Assert-StartMenuShortcut"), 2)
+
     def test_installer_and_postinstall_launch_are_elevated(self):
         script = (ROOT / "installer" / "LosslessCompanion.iss").read_text(encoding="utf-8")
 

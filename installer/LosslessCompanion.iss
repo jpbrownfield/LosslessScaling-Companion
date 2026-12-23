@@ -30,11 +30,11 @@ Source: "..\dist\LosslessCompanion\*"; DestDir: "{app}"; Flags: ignoreversion re
 Source: "..\build\package\MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
 
 [Tasks]
-Name: "startmenuicon"; Description: "Create a Start Menu shortcut"; GroupDescription: "Shortcuts:"; Flags: checkedonce
+Name: "startmenuicon"; Description: "Create a Start Menu shortcut"; GroupDescription: "Shortcuts:"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
 [Icons]
-Name: "{autoprograms}\LS Companion"; Filename: "{app}\LosslessCompanion.exe"; Tasks: startmenuicon
+Name: "{autoprograms}\LS Companion"; Filename: "{app}\LosslessCompanion.exe"; WorkingDir: "{app}"; Comment: "Manage Lossless Scaling profiles"; Tasks: startmenuicon
 Name: "{autodesktop}\LS Companion"; Filename: "{app}\LosslessCompanion.exe"; Tasks: desktopicon
 
 [Run]
@@ -42,8 +42,15 @@ Filename: "{app}\LosslessCompanion.exe"; Description: "Launch LS Companion as ad
 Filename: "{app}\LosslessCompanion.exe"; Parameters: "{code:UpdateLaunchParameters}"; Flags: nowait runascurrentuser; Check: IsAutomaticUpdate
 
 [Code]
+const
+  SHCNE_UPDATEDIR = $00001000;
+  SHCNF_PATHW = $0005;
+
 var
   AutomaticUpdateSucceeded: Boolean;
+
+procedure SHChangeNotify(EventId: Integer; Flags: Cardinal; Path: String; Unused: Integer);
+  external 'SHChangeNotify@shell32.dll stdcall';
 
 function OpenProcess(Access: LongWord; InheritHandle: Boolean; ProcessId: LongWord): THandle;
   external 'OpenProcess@kernel32.dll stdcall';
@@ -92,8 +99,26 @@ begin
     Result := 'The dashboard requires Microsoft Edge WebView2 Runtime. Connect to the internet and retry, or install the Runtime from Microsoft before continuing.';
 end;
 
+procedure CheckStartMenuShortcut;
+var
+  Shortcut: String;
+begin
+  if not WizardIsTaskSelected('startmenuicon') then exit;
+  Shortcut := ExpandConstant('{autoprograms}\LS Companion.lnk');
+  if FileExists(Shortcut) then begin
+    Log('Start Menu shortcut verified: ' + Shortcut);
+    SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, ExtractFileDir(Shortcut), 0);
+  end else begin
+    Log('Selected Start Menu shortcut is missing: ' + Shortcut);
+    if not WizardSilent then
+      MsgBox('Setup could not create the Start Menu shortcut. You can open LS Companion from ' +
+        ExpandConstant('{app}\LosslessCompanion.exe') + '.', mbInformation, MB_OK);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssPostInstall then CheckStartMenuShortcut;
   if CurStep = ssDone then AutomaticUpdateSucceeded := True;
 end;
 
