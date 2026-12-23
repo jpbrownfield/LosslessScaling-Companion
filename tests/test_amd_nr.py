@@ -17,6 +17,7 @@ from companion.services import amd_nr
 from companion.services.addon_config import AddonConfigService
 from companion.services.addon_host import MANAGED_HOST_VERSION
 from companion.services.asset_store import AssetStore
+from companion.services.graphics_resolver import GraphicsResolver
 from companion.services.release_providers import ProviderRegistry
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +58,29 @@ class AmdNrTests(unittest.TestCase):
                    "archive_sha256": amd_nr.ARCHIVE_SHA256, "payload_path": str(payload)}
         profile = Profile(name="AMD", addon_config={"addons": {"DLSSNR02": {"_enabled": True}}})
         return store, payload, files, package, profile
+
+    def test_bundled_amd_plugin_requires_separate_download_in_deployment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store, root, files, package, profile = self.fixture(Path(folder))
+            resolver = GraphicsResolver(store)
+            host = {"provider": "ls-addon-manager", "version": MANAGED_HOST_VERSION,
+                    "archive_sha256": "test", "payload_path": str(root),
+                    "files": [{"relative_path": "lossless-scaling-deployment.json"}]}
+            paths = ["Lossless.dll", "addons/DLSSNR02/addon.json",
+                     "addons/LSC-AMDNR/addon.json", r"addons\LSC-AMDNR\LSC_AMDNR.dll",
+                     "addons/LSC-AMDNR/runtime/dlss5nr_runtime.dll"]
+            (root / "lossless-scaling-deployment.json").write_text(json.dumps({
+                "schema_version": 1, "files": [{"source": "LICENSE", "destination": path} for path in paths]}))
+            (root / "LICENSE").write_text("fixture")
+            with patch.object(resolver, "_lossless_original", return_value=root / "Lossless.dll"), \
+                    patch.object(resolver, "select_neural_runtime", return_value=root / "nvngx_dlssnr.dll"), \
+                    patch.object(amd_nr, "FILES", files):
+                for extra, expected in [([], False), ([dict(package, archive_sha256="stale")], False),
+                                        ([package], True)]:
+                    plan = resolver.resolve(profile, addon_manager_enabled=True, packages=[host, *extra])
+                    deployed = {item["relative_path"] for item in plan}
+                    self.assertTrue(set(paths[:2]) <= deployed)
+                    self.assertEqual(set(paths[2:]) & deployed, set(paths[2:]) if expected else set())
 
     def test_plan_is_private_and_only_emits_verified_runtime_files(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -110,7 +134,14 @@ class AmdNrTests(unittest.TestCase):
             manifest.write_text('{"name":"Internal AMD"}')
             manager = SimpleNamespace(config_dir=str(root), config=SimpleNamespace(default_addon_config={}))
             service = AddonConfigService(manager)
-            catalog = service.catalog([{"provider": "ls-addon-manager", "payload_path": str(root), "files": [{"relative_path": "addons/LSC-AMDNR/addon.json"}]}])
+            host = {"provider": "ls-addon-manager", "payload_path": str(root),
+                    "files": [{"relative_path": "addons/LSC-AMDNR/addon.json"}]}
+            service.catalog([host])
+            self.assertNotIn("LSC-AMDNR", service.available_addon_ids)
+            profile = Profile(name="Game", addon_config={"addons": {"LSC-AMDNR": {"_enabled": True}}})
+            self.assertNotIn("LSC-AMDNR", service.effective(profile, reshade_enabled=False)["addons"])
+            catalog = service.catalog([host, {"provider": amd_nr.PROVIDER, "version": amd_nr.VERSION,
+                                              "archive_sha256": amd_nr.ARCHIVE_SHA256}])
             self.assertIn("LSC-AMDNR", service.available_addon_ids)
             self.assertNotIn("LSC-AMDNR", {a["id"] for a in catalog})
             nr = next(a for a in catalog if a["id"] == "DLSSNR02")

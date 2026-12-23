@@ -252,6 +252,21 @@ class AddonConfigServiceTests(unittest.TestCase):
         self.assertFalse(neural["_enabled"])
         self.assertEqual(neural["workingScale"], "0.7")
 
+    def test_turning_neural_rendering_off_in_overlay_clears_editor_and_package_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = SimpleNamespace(config_dir=directory, config=SimpleNamespace(default_addon_config={}), save_config=Mock())
+            service = AddonConfigService(manager)
+            executable = Path(directory) / "LosslessScaling.exe"
+            live = service.live_path(str(executable))
+            live.parent.mkdir()
+            profile = Profile(name="Game")
+            for value in (True, False):
+                live.write_text(json.dumps({"addons": {"DLSSNR02": {"_enabled": value}}}), encoding="utf-8")
+                self.assertTrue(service.capture(profile, str(executable)))
+                self.assertEqual(service.effective(profile, reshade_enabled=False)["addons"]["DLSSNR02"]["_enabled"], value)
+                self.assertEqual(profile.graphics.neural_render.package.enabled, value)
+            self.assertEqual(profile.graphics.neural_render.implementation, "disabled")
+
     def test_pending_editor_changes_are_not_overwritten_by_live_capture(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = SimpleNamespace(config_dir=directory, config=SimpleNamespace(default_addon_config={}), save_config=Mock())

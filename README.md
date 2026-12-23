@@ -15,16 +15,16 @@ Closing the dashboard leaves Companion running in the tray. Updates are availabl
 
 ## Profiles and add-ons
 
-Each profile can use a different capture method, scaling algorithm, frame generation setting, rendering GPU and output display. Automatic display calibration is on by default.
+Each profile can use a different capture method, scaling algorithm, frame generation setting, rendering GPU and output display. Automatic calibration is on by default. It runs only after a detected GPU or output mismatch, once scaling has stopped and while you are using the PC. You can also start calibration manually in Settings.
 
 Companion uses private copies of Lossless Scaling under `%LOCALAPPDATA%\LSCompanion`. Profiles with the same program files share one installation. Switching profiles loads the saved settings, including ReShade presets and Addon Manager options. Companion saves overlay edits back to the active profile and leaves game folders alone.
 
-Open **Add-ons** to install ReShade, Addon Manager or optional components. NVIDIA Neural Rendering requires WGC. You can download the model with Addon Manager or add it later. DXGI capture works with Neural Rendering off.
+Open **Add-ons** to install ReShade, Addon Manager or optional components. NVIDIA Neural Rendering requires WGC. You can download the model with Addon Manager or add it later. DXGI capture works with Neural Rendering off. Companion installs the AMD plug-in only if you download the AMD Neural Rendering runtime.
 
 ## Frame limiting and monitoring
 
 - **RTSS** limits the game's frame rate. Set a fixed cap or use dynamic mode to leave GPU capacity for Lossless Scaling.
-- **Debug** shows source and scaled FPS, RTSS adjustments, the rendering GPU and the output display. Each GPU has a separate graph for the game and Lossless Scaling. The graphs cover one minute and collect samples only while Debug is visible.
+- **Debug** shows source and scaled FPS, RTSS adjustments, the rendering GPU and the output display. Only GPUs in use by the game or Lossless Scaling appear in the graphs. The graphs cover one minute and collect samples only while Debug is visible.
 - **Benchmark** compares frame rates and pacing across configurations. Install PresentMon from the benchmark page to enable FPS measurements. GPU usage comes from Windows GPU engine counters.
 
 If scaling fails, check the log in **Debug**. It shows the target window and the result of the last scaling request.

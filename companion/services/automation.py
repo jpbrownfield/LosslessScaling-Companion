@@ -84,6 +84,7 @@ class AutomationController:
         self._last_confirmation_wrong_target_pid: Optional[int] = None
         self._scaling_confirmation_failed = False
         self._output_route_error: Optional[str] = None
+        self.display_calibration_error_at: Optional[float] = None
         self._failed_scaling_expected_active: Optional[bool] = None
         self._pending_scaling_target: Optional[tuple[int, int]] = None
         self._consecutive_failed_starts = 0
@@ -942,8 +943,12 @@ class AutomationController:
                 if self.process_watcher:
                     self.process_watcher.invalidate_foreground_cache()
             if active and not self._verifying_route:
+                # A fresh activation supersedes any mismatch from a prior one.
+                self.display_calibration_error_at = None
                 try:
                     gpu_verification = self._verify_gpu_after_scaling(selected, target_hwnd)
+                    if gpu_verification == "failed":
+                        self._note_display_error()
                     if gpu_verification in {"failed", "cancelled"}:
                         return False
                 except Exception:
@@ -963,6 +968,7 @@ class AutomationController:
                         if expected_display and actual_display.casefold() != expected_display.casefold():
                             message = "Lossless Scaling is presenting on the wrong monitor; recalibrate GPU/display routing"
                             self._output_route_error = message
+                            self._note_display_error()
                             if self.profile_manager.config.ls_display_calibration_fingerprint:
                                 self.profile_manager.config.ls_display_calibration_fingerprint = None
                                 self.profile_manager.save_config()
@@ -2203,7 +2209,7 @@ class AutomationController:
         key = self.state.current_gpu_route_key
         return bool(key) and key != self._last_verified_route_key
 
-    def _verify_active_route(self) -> Optional[bool]:
+    def _verify_active_route(self, *, quick=False) -> Optional[bool]:
         """Capture a few seconds of LS output; True=flowing, False=starved."""
         try:
             executable = self.presentmon_provider()
@@ -2225,16 +2231,18 @@ class AutomationController:
                 run_dir = Path(tmp)
                 capture = PresentMonCapture(Path(str(executable)), run_dir)
                 try:
-                    capture.start(["LosslessScaling.exe"],
-                                  max(1.0, float(self.route_verify_seconds)))
-                    capture.wait(timeout=float(self.route_verify_seconds) + 30)
+                    seconds = max(1.0, float(self.route_verify_seconds))
+                    if quick:
+                        seconds = min(seconds, 1.5)
+                    capture.start(["LosslessScaling.exe"], seconds)
+                    capture.wait(timeout=seconds + 30)
                 finally:
                     try:
                         capture.stop()
                     except Exception:
                         pass
                 summaries = summarize_presentmon_files(
-                    sorted(run_dir.glob("presentmon*.csv")), warmup_seconds=1.0,
+                    sorted(run_dir.glob("presentmon*.csv")), warmup_seconds=0.25 if quick else 1.0,
                     process_id=instance[0])
                 if self._adapter_report_process() != instance:
                     return None
@@ -2387,7 +2395,12 @@ class AutomationController:
                 logger.exception("Scaling attempt failed for %s", reason)
                 return False
             try:
-                flowing = self._verify_active_route()
+                # A healthy route needs only a short sample. Retain the full
+                # measurement on retry for slow first frames and cold drivers.
+                if reason == "gpu_calibration" and attempt == "initial":
+                    flowing = self._verify_active_route(quick=True)
+                else:
+                    flowing = self._verify_active_route()
             except Exception:
                 logger.debug("Route verification check failed for %s",
                              reason, exc_info=True)
@@ -2559,6 +2572,12 @@ class AutomationController:
         logger.info("Route repair verified LS GPU %s display %s for %s",
                     ls_gpu, ls_display, window_device or "the target")
 
+    def _note_display_error(self):
+        # Only a live route mismatch may request the interactive benchmark.
+        if (self.profile_manager.config.automatic_display_calibration
+                and not self.state.benchmark_mode_active and not self._verifying_route):
+            self.display_calibration_error_at = time.monotonic()
+
     def _calibration_report(self):
         """Ask the active device first, since LS can replace its startup device."""
         from . import adapter_report
@@ -2683,6 +2702,9 @@ class AutomationController:
         workload = None
         mapped: Dict[str, int] = {}
         mapped_displays: Dict[str, int] = {}
+        observed_outputs = {}
+        observed_gpus = {}
+        missing_outputs = 0
         missing_device_report = False
         missing_output_report = False
         missing_reports = 0
@@ -2711,8 +2733,11 @@ class AutomationController:
         try:
             notify("starting",
                    f"Probing {len(gpus)} GPUs and {len(displays)} displays with {workload_path.name}")
+            # Keep a single light, paced target for the entire sweep. We
+            # need stable frame delivery here, not a GPU stress test.
             workload = subprocess.Popen(
-                [str(workload_path)], cwd=str(workload_path.parent))
+                [str(workload_path), "--width", "640", "--height", "360",
+                 "--shader-load", "16", "--vsync"], cwd=str(workload_path.parent))
             hwnd = find_largest_window(workload.pid, timeout=window_timeout)
             if not hwnd or not focus_window(hwnd):
                 raise RuntimeError("The benchmark window could not take foreground")
@@ -2762,14 +2787,21 @@ class AutomationController:
                 # display map can render on the 5050 while presenting on the
                 # 3090 monitor. Try the current recipe first, then other outputs.
                 display_ids = list(dict.fromkeys([ls_display, *range(1, len(displays) + 2)]))
+                # Prefer slots seen on this output during earlier probes. Keep
+                # fallback candidates because a driver can change the routing.
+                display_ids.sort(key=lambda i: (observed_outputs.get(i) != window_device.casefold(),
+                                                i in observed_outputs))
                 # One GPU map is shared by its displays. Preserve a GPU slot
                 # already proven on an earlier output while finding each
                 # display's own output slot.
                 proven_gpu = mapped.get(pci)
                 target_budget = min(budget, tried + attempt_budget)
                 slots = self._calibration_slots(gpu, adapter_report, ordered_ids)
+                slots.sort(key=lambda i: (not adapter_report_module.same_device(pci, observed_gpus.get(i)),
+                                          i in observed_gpus))
+                wrong_slots = set()
                 for ls_gpu, ls_display in ((slot, output) for output in display_ids for slot in slots):
-                    if proven_gpu is not None and ls_gpu != proven_gpu:
+                    if ls_gpu in wrong_slots or (proven_gpu is not None and ls_gpu != proven_gpu):
                         continue
                     if tried >= target_budget:
                         break
@@ -2778,16 +2810,22 @@ class AutomationController:
                            f"{gpu_name}: trying LS GPU {ls_gpu} display "
                            f"{ls_display} ({tried}/{budget})")
                     try:
-                        if self.process_watcher.check_is_lossless_scaling_running():
-                            if not self.process_watcher.stop_lossless_scaling():
+                        running = self.process_watcher.check_is_lossless_scaling_running()
+                        # The prepared default profile may already have the
+                        # right route. Still verify the live device and output.
+                        reuse = (tried == 1 and running and
+                                 self._settings_route(title, include_auto=True) == (ls_gpu, ls_display))
+                        if not reuse:
+                            if running:
+                                if not self.process_watcher.stop_lossless_scaling():
+                                    continue
+                                self._last_gpu_route_relaunch_at = time.monotonic()
+                            if (not self.lossless_settings.update_gpu_route(title, ls_gpu, ls_display)
+                                    and self._settings_route(title, include_auto=True) != (ls_gpu, ls_display)):
                                 continue
-                            self._last_gpu_route_relaunch_at = time.monotonic()
-                        if (not self.lossless_settings.update_gpu_route(title, ls_gpu, ls_display)
-                                and self._settings_route(title, include_auto=True) != (ls_gpu, ls_display)):
-                            continue
-                        if not self.process_watcher.launch_lossless_scaling(force=True):
-                            continue
-                        if not self._wait_for_ls_ready():
+                            if not self.process_watcher.launch_lossless_scaling(force=True):
+                                continue
+                        if not self._wait_for_ls_ready(min_uptime_seconds=1.5):
                             notify("unverified", f"{gpu_name}: Lossless Scaling startup timed out")
                             continue
                         generation = getattr(self.process_watcher, "lossless_launch_generation", None)
@@ -2834,6 +2872,10 @@ class AutomationController:
                         missing_device_report = True
                     if healthy and not output_device:
                         missing_output_report = True
+                    if output_device:
+                        observed_outputs[ls_display] = output_device.casefold()
+                    if rendered_gpu:
+                        observed_gpus[ls_gpu] = rendered_gpu
                     try:
                         if self.state.is_scaling_active:
                             self.set_scaling(
@@ -2848,11 +2890,19 @@ class AutomationController:
                         notify("unverified", "PresentMon could not verify the running Lossless Scaling process twice.")
                         break
                     if healthy:
+                        missing_outputs = 0 if output_device else missing_outputs + 1
+                        if missing_outputs >= 2:
+                            notify("unverified", "Two running probes returned no output monitor.")
+                            break
                         missing_reports = 0 if rendered_gpu else missing_reports + 1
                         if missing_reports >= 2:
                             notify("unverified", "Two running probes returned no GPU identity. Check the Adapter Report add-on.")
                             break
                         if not rendered_gpu or not adapter_report_module.same_device(pci, rendered_gpu):
+                            # A different output can force an adapter fallback.
+                            # Exclude the slot only on the requested monitor.
+                            if rendered_gpu and output_device and output_device.casefold() == window_device.casefold():
+                                wrong_slots.add(ls_gpu)
                             notify("unverified", f"{gpu_name}: LS GPU {ls_gpu} produced frames "
                                    f"but rendered on {rendered_gpu or 'an unknown GPU'}; selection not saved")
                             continue
@@ -2868,7 +2918,7 @@ class AutomationController:
                         notify("verified",
                                f"{gpu_name} uses LS GPU {ls_gpu}, output {ls_display}")
                         break
-                if tried >= budget or missing_reports >= 2 or capture_unavailable >= 2:
+                if tried >= budget or missing_reports >= 2 or missing_outputs >= 2 or capture_unavailable >= 2:
                     break
             if mapped:
                 self.refresh_gpu_selections()

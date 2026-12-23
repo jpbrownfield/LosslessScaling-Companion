@@ -432,3 +432,27 @@ test('automatic AMD backend stays internal and runtime status uses its inference
   context.renderAddonRuntimeStatus({available: true, hostVersion: 'build-5-lsc.3', neuralBackend: 'AMD', addons: [], metrics: {}});
   assert.match(nodes.addonRuntimeStatus.textContent, /No inference result confirmed/);
 });
+
+test('overlay NR toggles update the visible profile and preserve unsaved edits', () => {
+  const {context, find, nodes} = editor();
+  const id = nodes.profileId.value;
+  context.editingOriginalProfile = {id, name: 'Game'};
+  context.addonEditorUnsaved = context.profileSaveInFlight = false;
+  const profile = {id, addon_config: {global: {}, addons: {DLSSNR02: {_enabled: true}}},
+    graphics: {neural_render: {implementation: 'lsp_neural_render'}}};
+  context.refreshOverlayEditor(profile);
+  assert.equal(find('Enable DLSS 5').checked, true);
+  const off = {id, addon_config: {global: {}, addons: {DLSSNR02: {_enabled: false}}},
+    graphics: {neural_render: {implementation: 'disabled'}}};
+  context.refreshOverlayEditor({...off, id: 'other'});
+  assert.equal(find('Enable DLSS 5').checked, true);
+  context.addonEditorUnsaved = true;
+  context.refreshOverlayEditor(off);
+  assert.equal(find('Enable DLSS 5').checked, true);
+  context.addonEditorUnsaved = false;
+  context.refreshOverlayEditor(off);
+  assert.equal(find('Enable DLSS 5').checked, false);
+  assert.equal(context.editingOriginalProfile.addonBaseline.addons.DLSSNR02._enabled, false);
+  assert.equal(context.editingOriginalProfile.graphics.neural_render.implementation, 'disabled');
+  assert.equal(context.editingOriginalProfile.name, 'Game');
+});

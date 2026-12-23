@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## v1.0.0
+
+**Display calibration.** Calibration uses a lighter benchmark and shorter frame checks. It reuses the running Lossless Scaling instance when the first route already matches. Automatic checks now require a recent GPU or display mismatch and desktop activity.
+
+**Live profiling.** Debug shows a graph only for GPUs that the game or Lossless Scaling is using.
+
+**Overlay settings.** An open profile editor now reflects changes made in Addon Manager, including turning Neural Rendering off.
+
+**AMD Neural Rendering.** The AMD plug-in appears in Addon Manager only after you download the AMD runtime.
+
 ## v0.14.0
 
 **Live profiling.** Open Debug to see source and scaled FPS, the rendering GPU, output display and RTSS cap changes. Each GPU has a graph showing how much the game and Lossless Scaling use it. The graphs keep the last minute on screen and stop recording when you leave Debug.

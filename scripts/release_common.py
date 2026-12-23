@@ -50,8 +50,15 @@ def version_tuple(value: str) -> tuple[int, int, int]:
     return tuple(map(int, value.split(".")))
 
 
-def next_version(value: str, *, channel="beta") -> str:
+def next_version(value: str, *, channel="beta", version: str | None = None) -> str:
     major, minor, patch = version_tuple(value)
+    if version is not None:
+        requested = version_tuple(version)
+        if channel != "full" or requested[2] != 0 or version != ".".join(map(str, requested)):
+            raise ReleaseError("Explicit versions require a full release in X.Y.0 format.")
+        if requested <= (major, minor, patch):
+            raise ReleaseError(f"Requested version {version} must be newer than {value}.")
+        return version
     if channel == "beta":
         return f"{major}.{minor}.{patch + 1}"
     if channel == "full":
@@ -105,7 +112,7 @@ def latest_version(history: str, local_tags: str, remote_refs: str) -> str:
     return max(versions, key=version_tuple)
 
 
-def release(root: Path, *, remote="origin", message="Release", dry_run=False, channel="beta") -> str:
+def release(root: Path, *, remote="origin", message="Release", dry_run=False, channel="beta", version=None) -> str:
     root = Path(git(root, "rev-parse", "--show-toplevel"))
     if git(root, "branch", "--show-current") != "main":
         raise ReleaseError("Switch to main first; the release workflow only publishes branch releases from main.")
@@ -134,7 +141,7 @@ def release(root: Path, *, remote="origin", message="Release", dry_run=False, ch
     except ReleaseError as error:
         raise ReleaseError("Remote main is ahead, diverged, or unknown locally. Fetch/pull and reconcile main first.") from error
     current = latest_version(git(root, "log", "--format=%B"), git(root, "tag", "--list"), refs)
-    upcoming = next_version(current, channel=channel)
+    upcoming = next_version(current, channel=channel, version=version)
     tag = release_tag(upcoming, channel=channel)
     notes_path = root / NOTES_FILE
     original = notes_path.read_text(encoding="utf-8")
@@ -174,6 +181,8 @@ def release(root: Path, *, remote="origin", message="Release", dry_run=False, ch
 
 def main(channel: str, argv=None) -> int:
     parser = argparse.ArgumentParser(description=f"Stage all non-ignored changes, commit and push a {channel} release without confirmation.")
+    if channel == "full":
+        parser.add_argument("--version", help="Use a newer X.Y.0 version instead of the next minor release")
     parser.add_argument("--message", default="Release", help="Commit description after the automatic @version marker")
     parser.add_argument("--remote", default="origin", help="Git remote (default: origin)")
     parser.add_argument("--dry-run", action="store_true", help="Read-only preview; still checks remote refs")

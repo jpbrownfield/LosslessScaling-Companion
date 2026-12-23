@@ -384,7 +384,7 @@ when a device is selected, so normal dispatch filtering uses atomic comparisons.
 The startup-only SR path remains unchanged when automatic NR is off. SM86 JSON
 is mutex-protected because deferred initialization can overlap pipe snapshots.
 
-Companion mirrors the logical DLSSNR02 opt-in to internal LSC-AMDNR and writes
+Only when the optional AMD runtime is installed, Companion deploys LSC-AMDNR, mirrors the DLSSNR02 opt-in and writes
 its user-data cache path. That addon is hidden from the editor; AMD-only timing,
 history, freshness and blend controls live on the common NR card. Optional
 provider `amd-neural-render-runtime` stages a separate pinned download and never

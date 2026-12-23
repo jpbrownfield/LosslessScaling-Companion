@@ -330,6 +330,11 @@ class GraphicsResolver:
                 raise GraphicsResolutionError(
                     "Companion Addon Host package has no Lossless.dll deployment entry"
                 )
+            # The host archive contains the AMD plug-in, but deploying its
+            # manifest would also expose it in the native overlay on NVIDIA.
+            if amd_nr.installed(packages) is None:
+                manager_files = [item for item in manager_files if not
+                                 item["relative_path"].replace("\\", "/").casefold().startswith("addons/lsc-amdnr/")]
             files.extend(manager_files)
             files.extend(sm86_sr.deployment_files(self.store, profile, host_version=manager_package["version"], packages=packages))
             files.extend(amd_nr.deployment_files(self.store, profile, host_version=manager_package["version"], packages=packages))

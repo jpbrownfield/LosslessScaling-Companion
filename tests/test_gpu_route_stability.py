@@ -450,6 +450,12 @@ class RouteVerifyRepairTests(unittest.TestCase):
              patch("companion.services.benchmark_metrics.summarize_presentmon_files",
                    return_value=[summary]):
             self.assertTrue(automation._verify_active_route())
+        with patch("companion.services.performance_benchmark.PresentMonCapture") as capture, \
+             patch("companion.services.benchmark_metrics.summarize_presentmon_files",
+                   return_value=[summary]) as summarize:
+            self.assertTrue(automation._verify_active_route(quick=True))
+            self.assertLessEqual(capture.return_value.start.call_args.args[1], 1.5)
+            self.assertEqual(summarize.call_args.kwargs["warmup_seconds"], 0.25)
         summary["metrics"]["displayed_fps"]["median"] = 2.0
         with patch("companion.services.performance_benchmark.PresentMonCapture"), \
              patch("companion.services.benchmark_metrics.summarize_presentmon_files",

@@ -97,6 +97,7 @@ class PostScaleVerificationTests(unittest.TestCase):
             target_pid=42, target_hwnd=82))
         self.assertEqual(state.scaling_control_status['state'], 'error')
         self.assertIn('wrong monitor', state.scaling_control_status['message'])
+        self.assertIsNotNone(automation.display_calibration_error_at)
         # The live session remains owned and stoppable by the normal hotkey.
         self.assertTrue(state.is_scaling_active)
         self.assertEqual(state.scaling_target_hwnd, 82)

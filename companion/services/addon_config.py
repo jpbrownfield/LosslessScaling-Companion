@@ -47,6 +47,8 @@ class AddonConfigService:
         """Read names from installed manifests; never execute an add-on to edit it."""
         self.available_addon_ids = set(DEFAULT_ADDON_IDS)
         entries = {item["id"]: dict(item, installed=item["id"] in {"WindowedMode", "ReShadePassthrough"}) for item in ADDONS}
+        packages = list(packages)
+        amd_installed = amd_nr.installed(packages) is not None
         manifests = []
         for package in packages:
             if package.get("provider") != "ls-addon-manager":
@@ -66,6 +68,8 @@ class AddonConfigService:
                 if not isinstance(metadata, dict):
                     continue
                 addon_id = path.parent.name
+                if addon_id.casefold() == "lsc-amdnr" and not amd_installed:
+                    continue
                 self.available_addon_ids.add(addon_id)
                 if addon_id not in entries:
                     continue  # Internal routing evidence, not an optional image processor.
@@ -256,6 +260,8 @@ class AddonConfigService:
                 "_enabled": amd_nr.enabled(data),
                 "dataPath": str(amd_nr.cache_path(self.profile_manager.config_dir)),
             }
+        else:
+            data["addons"].pop("LSC-AMDNR", None)
         # The host saves its resolved default beside the running LS executable.
         # Managed clones change after updates: retain the default's meaning,
         # rather than pinning a profile to a retired clone's absolute filename.

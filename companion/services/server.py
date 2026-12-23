@@ -147,7 +147,7 @@ class CompanionWebSocketServer:
         self._benchmark_previous_profile: Optional[Profile] = None
         self._gpu_calibration_task: Optional[asyncio.Task] = None
         self._gpu_calibration_status = None
-        self._last_auto_calibration = None
+        self._auto_calibration_retry_after = None
         self._last_benchmark_result: Optional[Dict] = None
         self._last_benchmark_report_path: Optional[Path] = None
         self._detected_presentmon_path: Optional[Path] = None
@@ -348,6 +348,8 @@ class CompanionWebSocketServer:
                     if time.monotonic() >= next_capture or (was_open and not self.reshade_overlay.active):
                         await self._run_background_thread(self.automation.capture_overlay_settings)
                         next_capture = time.monotonic() + 1.0
+                        if self.automation.display_calibration_error_at is not None:
+                            await self._maybe_calibrate_displays()
                     self.live_performance.refresh()
                 except Exception:
                     logger.exception("Could not refresh ReShade overlay status")
@@ -2749,55 +2751,68 @@ class CompanionWebSocketServer:
         await asyncio.sleep(5)
         while True:
             await self._run_background_thread(self.gpu_index_refresh.check)
-            if self.config.automatic_display_calibration:
-                try:
-                    await self._maybe_calibrate_displays()
-                except Exception:
-                    logger.exception("Could not check automatic display calibration")
             await asyncio.sleep(30)
 
-    async def _maybe_calibrate_displays(self) -> None:
-        def candidate():
-            if (not self.process_watcher or self.state.simulation_mode or self.gpu_index_refresh.stopping.is_set()
-                    or not Path(self.config.lossless_scaling_exe_path or "").is_file()
-                    or not self.gpu_index_refresh.idle()):
-                return None
-            status = self.automation.gpu_map_status()
-            fingerprint = status["liveFingerprint"]
-            if (status["state"] == "unnecessary" or (status["state"] == "ok"
-                    and fingerprint == self.config.ls_display_calibration_fingerprint)):
-                return None
-            if self._last_auto_calibration:
-                previous, retry_at = self._last_auto_calibration
-                if previous == fingerprint and time.monotonic() < retry_at:
-                    return None
-            workload = self._embedded_benchmark_executable()
-            if workload and self._presentmon_executable():
-                return workload, fingerprint
-            return None
+    @staticmethod
+    def _recent_desktop_input() -> bool:
+        """Require recent input in this Windows session before taking focus."""
+        if os.name != "nt":
+            return False
+        import ctypes
+        from ctypes import wintypes
 
-        if not self.config.automatic_display_calibration:
+        class LastInput(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+        info = LastInput()
+        info.cbSize = ctypes.sizeof(info)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+            return False
+        return ((ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xffffffff) < 60_000
+
+    async def _maybe_calibrate_displays(self) -> None:
+        # Only a recent, observed mismatch can launch the interactive workload.
+        # Never queue an unattended benchmark for startup or a topology change.
+        detected = self.automation.display_calibration_error_at
+        if detected is None:
             return
-        selected = await self._run_background_thread(candidate)
-        if not selected or not self.automation._lock.acquire(blocking=False):
+        if (not self.config.automatic_display_calibration or self.state.simulation_mode
+                or self.gpu_index_refresh.stopping.is_set() or not self.process_watcher
+                or (self._auto_calibration_retry_after and detected < self._auto_calibration_retry_after)
+                or time.monotonic() - detected >= 60 or not self._recent_desktop_input()):
+            self.automation.display_calibration_error_at = None
+            return
+        if self.state.is_scaling_active or self.state.benchmark_mode_active:
+            return
+
+        def candidate():
+            if not self.gpu_index_refresh.idle():
+                return None
+            workload = self._embedded_benchmark_executable()
+            return workload if workload and self._presentmon_executable() else None
+
+        workload = await self._run_background_thread(candidate)
+        if not workload or not self.automation._lock.acquire(blocking=False):
             return
         try:
-            # A game, editor or maintenance job may have started while the
-            # worker checked hardware. Claim the idle slot before yielding.
             maintenance = (self.clean_install_task, self.clone_rebuild_task, self.profile_backup_trim_task,
                            self.diagnostics_task, self.benchmark_task, self._gpu_calibration_task)
             if (not self.config.automatic_display_calibration or self.gpu_index_refresh.stopping.is_set()
                     or self.automation._storage_busy() or self._editing_clients or self._active_requests
                     or self.component_install_lock.locked() or any(task and not task.done() for task in maintenance)):
                 return
-            workload, fingerprint = selected
-            self._last_auto_calibration = (fingerprint, time.monotonic() + 3600)
+            if (self.automation.display_calibration_error_at != detected
+                    or time.monotonic() - detected >= 60 or not self._recent_desktop_input()):
+                return
+            self.automation.display_calibration_error_at = None
+            self._auto_calibration_retry_after = time.monotonic() + 3600
             self.state.benchmark_mode_active = True
             self._start_gpu_calibration(workload)
         finally:
             self.automation._lock.release()
 
     def _start_gpu_calibration(self, workload: Path) -> None:
+        self.automation.display_calibration_error_at = None
         self._gpu_calibration_status = {"running": True, "stage": "starting", "detail": ""}
         self._gpu_calibration_task = asyncio.create_task(self._run_gpu_calibration(workload))
 
@@ -3197,7 +3212,7 @@ class CompanionWebSocketServer:
                 self.automation.calibrate_gpu_map, workload, progress=progress
             )
             if result.get("state") in ("ok", "unnecessary"):
-                self._last_auto_calibration = None
+                self._auto_calibration_retry_after = None
         except Exception as error:
             error_message = str(error)
             logger.exception("GPU calibration failed")

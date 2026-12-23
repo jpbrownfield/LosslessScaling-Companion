@@ -752,7 +752,7 @@
               </div>
               <p class="item-sub">Auto uses the GPU connected to the app’s monitor. Choose a GPU to use it by default.</p>
               <div class="form-group checkbox-group"><input id="automaticDisplayCalibration" type="checkbox" checked aria-describedby="automaticDisplayCalibrationHelp"><label for="automaticDisplayCalibration">Automatically calibrate GPUs and displays</label></div>
-              <p id="automaticDisplayCalibrationHelp" class="item-sub">When idle, run the calibration benchmark if display routes need verification or the GPU and display setup changes.</p>
+              <p id="automaticDisplayCalibrationHelp" class="item-sub">Run calibration after a GPU or display mismatch if scaling has stopped and you are still using the PC. Hardware changes alone do not start the benchmark.</p>
               <div id="gpuCalibrationStatus" class="item-sub" role="status" style="white-space:normal"></div>
             </section>
             <section class="general-settings-section" aria-label="Window behavior">
@@ -1877,6 +1877,9 @@
               profileDetails = new Map((msg.profiles || []).map(profile => [profile.id, profile]));
               const defaultSummary = profiles.find(profile => profile.is_default);
               defaultTemplateProfile = defaultSummary && profileDetails.get(defaultSummary.id) || null;
+              if (editingOriginalProfile && document.getElementById('profileModal').classList.contains('active')) {
+                refreshOverlayEditor(profileDetails.get(editingOriginalProfile.id));
+              }
               if (defaultTemplateProfile && pendingNewProfile) {
                 const pending = pendingNewProfile;
                 pendingNewProfile = null;
@@ -3641,6 +3644,28 @@
       renderAddonEditor();
     }
 
+    function refreshOverlayEditor(profile) {
+      // CONFIG_UPDATE already reloads profile details. Refresh just the live
+      // add-on fields and leave the rest of the open form untouched.
+      if (!profile || !profile.addon_config || profile.id !== editingOriginalProfile?.id
+          || profile.id !== document.getElementById('profileId').value
+          || addonEditorUnsaved || addonScalingSavePending || profileSaveInFlight) return;
+      const baseline = editingOriginalProfile.addonBaseline;
+      if (JSON.stringify(baseline) === JSON.stringify(profile.addon_config)) return;
+      addonEditorDraft = structuredClone(profile.addon_config);
+      editingOriginalProfile.addon_config = structuredClone(addonEditorDraft);
+      editingOriginalProfile.addonBaseline = structuredClone(addonEditorDraft);
+      if (profile.graphics?.neural_render) {
+        editingOriginalProfile.graphics ||= {};
+        editingOriginalProfile.graphics.neural_render = structuredClone(profile.graphics.neural_render);
+      }
+      const scaling = document.getElementById('nativeScalingType');
+      if (scaling && profile.native_scaling_settings?.ScalingType) {
+        scaling.value = profile.native_scaling_settings.ScalingType;
+      }
+      renderAddonEditor();
+    }
+
     function addonEditorChanged() {
       addonEditorGeneration++;
       addonEditorUnsaved = true;
@@ -4564,12 +4589,14 @@
       profilerRow(fragment, '', 'Frame rate', traces, detail);
       (msg.gpus || []).forEach((gpu, index) => {
         const usage = (point, type) => point.gpus?.find(item => item.id === gpu.id)?.[type];
-        profilerRow(fragment, 'GPU ' + index + (gpu.rendering ? ' \u00b7 Rendering' : ''), gpu.name, [
+        profilerRow(fragment, 'GPU ' + (gpu.index ?? index) + (gpu.rendering ? ' \u00b7 Rendering' : ''), gpu.name, [
           {label: 'Game', color: '#38bdf8', read: p => usage(p, 'game')},
           {label: 'Lossless Scaling', color: '#34d399', read: p => usage(p, 'ls')},
         ], '', gpu.rendering);
       });
-      if (!msg.gpus?.length) profilerElement(fragment, 'p', 'GPU engine counters unavailable.', 'profiler-detail');
+      if (!msg.gpus?.length) profilerElement(fragment, 'p',
+        msg.gpuCountersAvailable ? 'No GPU activity from the game or Lossless Scaling.' : 'Waiting for GPU engine counters.',
+        'profiler-detail');
       rows.replaceChildren(fragment);
     }
 

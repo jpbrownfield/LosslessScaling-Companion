@@ -29,6 +29,16 @@ class ReleaseVersionTests(unittest.TestCase):
         with self.assertRaises(ReleaseError):
             next_version("1.0.0", channel="unknown")
 
+    def test_explicit_full_release_can_advance_to_a_new_major_version(self):
+        self.assertEqual(next_version("0.14.0", channel="full", version="1.0.0"), "1.0.0")
+        self.assertEqual(next_version("1.0.0", channel="full"), "1.1.0")
+        self.assertEqual(next_version("1.0.0"), "1.0.1")
+        for value in ("0.13.0", "0.14.0", "1.0.1", "01.0.0", "v1.0.0"):
+            with self.subTest(version=value), self.assertRaises(ReleaseError):
+                next_version("0.14.0", channel="full", version=value)
+        with self.assertRaises(ReleaseError):
+            next_version("0.14.0", channel="beta", version="1.0.0")
+
     def test_versions_compared_numerically_across_history_and_remote_tags(self):
         self.assertEqual(latest_version("@0.4.9 notes\n@0.3.0 old", "v0.4.8\nv99.0.0-dev",
                                         "abc refs/tags/v0.5.0\nabc refs/tags/v0.5.0^{}\nabc refs/heads/main"), "0.5.0")

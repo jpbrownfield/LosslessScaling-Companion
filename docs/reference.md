@@ -136,7 +136,7 @@ is reported during deployment rather than silently omitted. The runtime status
 shows capture/model failures and whether recent NR GPU timings were reported;
 an enabled switch alone does not confirm that frames were enhanced.
 
-AMD capture GPUs automatically use the separate experimental AMD NR addon.
+Companion deploys the experimental AMD NR add-on only when the separate AMD runtime is installed.
 Download **AMD Neural Rendering** in Add-ons, install Windows HIP 7, and use the
 original NR 310.9.16 model matching the pinned runtime. The AMD model path can
 differ from NVIDIA's patched model path. Compute flow and shared GPU textures

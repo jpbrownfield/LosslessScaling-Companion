@@ -84,7 +84,7 @@ def deployment_files(store, profile, *, host_version, packages=None):
         return []
     package = installed(store.list_packages() if packages is None else packages)
     # NVIDIA profiles do not need the optional AMD download. The native AMD
-    # addon reports a missing runtime when an AMD capture actually arrives.
+    # plug-in is omitted from the host deployment without this package.
     if package is None:
         return []
     if addon_version_key(host_version) < addon_version_key("build-5-lsc.3"):

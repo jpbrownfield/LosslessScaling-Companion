@@ -188,6 +188,32 @@ class CalibrateGpuMapTests(unittest.TestCase):
         # Scaling left idle and the workload cleaned up.
         self.assertFalse(state.is_scaling_active)
         fake_process.terminate.assert_called_once()
+        self.assertEqual(result["tried"], 2)
+        self.assertEqual(automation._verify_active_route.call_args_list,
+                         [unittest.mock.call(quick=True), unittest.mock.call(quick=True)])
+
+    def test_prepared_first_route_uses_existing_process_and_one_workload(self):
+        inventory = two_gpu_inventory()
+        automation, manager, state, watcher, settings = make_automation(inventory)
+        automation.presentmon_provider = lambda: Path("PresentMon.exe")
+        workload = manager.config_dir / "LSBenchmark.exe"
+        workload.write_bytes(b"fake")
+        settings.read.return_value = settings_snapshot(manager)
+        watcher.check_is_lossless_scaling_running.return_value = True
+        automation._verify_active_route = Mock(return_value=True)
+        automation._calibration_report = Mock(side_effect=[
+            {"device": {"vendorId": 0x10DE, "deviceId": dev}} for dev in (0x2203, 0x2D83)])
+        with patch.object(GpuRouter, "detect", return_value=inventory), \
+                patch("subprocess.Popen") as launch, \
+                patch("companion.services.performance_benchmark.find_largest_window", return_value=9876), \
+                patch("companion.services.performance_benchmark.focus_window", return_value=True):
+            result = automation.calibrate_gpu_map(workload)
+        launch.assert_called_once()
+        self.assertIn("--vsync", launch.call_args.args[0])
+        self.assertEqual(result["state"], "ok")
+        self.assertEqual(settings.update_gpu_route.call_args_list[0].args[1:], (2, 2))
+        self.assertEqual(watcher.launch_lossless_scaling.call_count, 2)  # second display and restore
+        self.assertEqual(automation._calibration_report.call_count, 2)
 
     def test_failed_sweep_reports_failure(self):
         inventory = two_gpu_inventory()
@@ -371,6 +397,7 @@ class CalibrateGpuMapTests(unittest.TestCase):
             lambda slot: {'device': {'vendorId': 0x10DE, 'deviceId': 0x2D83 if slot == 2 else 0x2203}},
             output_for_slot=lambda slot: r'\\.\DISPLAY2' if slot == 1 else r'\\.\DISPLAY1')
         self.assertEqual(result['state'], 'ok')
+        self.assertEqual(result['tried'], 3)  # second display reuses the observed output slot
         self.assertEqual(manager.config.ls_display_id_map, {r'\\.\DISPLAY1': 2, r'\\.\DISPLAY2': 1})
         self.assertEqual(manager.config.ls_gpu_id_map[RTX_5050], 2)
 
@@ -514,7 +541,8 @@ class ScaleUntilFramesTests(unittest.TestCase):
         automation.set_scaling = Mock(return_value=True)
         automation._verify_active_route = Mock(side_effect=[False, True])
         self.assertTrue(automation._scale_until_frames(Mock(), "gpu_calibration", 42, 82))
-        self.assertEqual(automation._verify_active_route.call_count, 2)
+        self.assertEqual(automation._verify_active_route.call_args_list,
+                         [unittest.mock.call(quick=True), unittest.mock.call()])
         automation.set_scaling.assert_called_once()
 
     def test_starved_scaling_resends_once_then_succeeds(self):

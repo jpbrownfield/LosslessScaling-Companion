@@ -74,8 +74,12 @@ class AdapterTests(unittest.TestCase):
                                        dict(device, luidLow=3, isSoftware=True), dict(device, luidLow=4)]}
         rows = debug.gpu_rows(inventory, samples, 42, 43, device)
         self.assertEqual([(r["game"], r["ls"], r["rendering"]) for r in rows],
-                         [(78, 0, False), (6, 51, True), (None, None, False)])
-        self.assertEqual(len(set(r["id"] for r in rows)), 3)
+                         [(78, 0, False), (6, 51, True)])
+        self.assertEqual(len(set(r["id"] for r in rows)), 2)
+        activity = {"0xffffffff_0x01_0": {42: 0, 43: 0, 99: 93}, "0x00_0x02_0": {42: 0, 43: 7}}
+        active = debug.gpu_rows(inventory, activity, 42, 43, device)
+        self.assertEqual([(r["index"], r["ls"]) for r in active], [(1, 7)])
+        self.assertEqual(debug.gpu_rows(inventory, activity, None, None, device), [])
 
     def test_scaling_owner_and_actual_rtss_readback(self):
         profile = NS(id="game", rtss=NS(enabled=True, managed_target_process="Game.exe",

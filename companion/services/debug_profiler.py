@@ -94,13 +94,16 @@ def gpu_rows(inventory, samples, source_pid, ls_pid, device):
         if key not in software:
             rows[(*key, int(physical))] = usage
     result = []
-    for (hi, lo, physical), usage in rows.items():
+    for index, ((hi, lo, physical), usage) in enumerate(rows.items()):
+        game = round(usage[source_pid], 1) if source_pid in usage else None
+        ls = round(usage[ls_pid], 1) if ls_pid in usage else None
+        if not game and not ls:
+            continue
         name = names.get((hi, lo), "GPU")
         result.append({
-            "id": f"{hi:08x}:{lo:08x}:{physical}", "name": name,
+            "id": f"{hi:08x}:{lo:08x}:{physical}", "name": name, "index": index,
             "rendering": (hi, lo) == rendering and physical == 0,
-            "game": round(usage[source_pid], 1) if source_pid in usage else None,
-            "ls": round(usage[ls_pid], 1) if ls_pid in usage else None,
+            "game": game, "ls": ls,
         })
     return result
 
@@ -265,7 +268,7 @@ class DebugSampler:
         return {"sourcePid": pid, "sourceName": name, "lsPid": ls_pid,
                 "sourceFps": source, "scaledFps": scaled, "status": status,
                 "renderingGpu": device.get("description"), "outputDisplay": display,
-                "rtss": self._limiter(profile, name),
+                "rtss": self._limiter(profile, name), "gpuCountersAvailable": bool(samples),
                 "gpus": gpu_rows(self.inventory, samples, pid, ls_pid, device)}
 
 

@@ -71,27 +71,36 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    async def test_automatic_display_calibration_waits_for_idle_and_retries_new_topology(self):
+    async def test_automatic_display_calibration_requires_recent_mismatch_and_desktop_activity(self):
         exe = Path(self.temp_dir.name) / "LosslessScaling.exe"
         exe.touch()
         self.server.config.lossless_scaling_exe_path = str(exe)
         self.server.process_watcher = Mock()
         self.server.process_watcher.check_is_lossless_scaling_running.return_value = False
-        status = {"state": "ok", "liveFingerprint": "saved"}
-        self.server.config.ls_display_calibration_fingerprint = "saved"
         self.assertTrue(self.server.config.automatic_display_calibration)
-        self.server.config.automatic_display_calibration = False
-        with patch.object(self.automation, "gpu_map_status", return_value=status) as check, \
+        with patch.object(self.automation, "gpu_map_status") as check, \
+                patch.object(self.server, "_recent_desktop_input", return_value=True) as active, \
                 patch.object(self.server, "_embedded_benchmark_executable", return_value=exe), \
                 patch.object(self.server, "_presentmon_executable", return_value=exe), \
                 patch.object(self.automation, "calibrate_gpu_map", return_value={"state": "partial"}) as run, \
                 patch.object(self.automation.overlay_indicator, "set_display_calibration") as toast:
             await self.server._maybe_calibrate_displays()
             check.assert_not_called()
+            self.server.config.automatic_display_calibration = False
+            self.automation._note_display_error()
+            self.assertIsNone(self.automation.display_calibration_error_at)
             self.server.config.automatic_display_calibration = True
+            self.automation._note_display_error()
+            active.return_value = False
             await self.server._maybe_calibrate_displays()
-            run.assert_not_called()
-            status["liveFingerprint"] = "changed"
+            active.return_value = True
+            await self.server._maybe_calibrate_displays()
+            self.assertIsNone(self.automation.display_calibration_error_at)
+            self.automation._note_display_error()
+            self.automation.display_calibration_error_at -= 61
+            await self.server._maybe_calibrate_displays()
+            self.assertIsNone(self.automation.display_calibration_error_at)
+            self.automation._note_display_error()
             self.state.is_scaling_active = True
             await self.server._maybe_calibrate_displays()
             run.assert_not_called()
@@ -102,10 +111,6 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             run.assert_called_once()
             self.assertEqual([call.args for call in toast.call_args_list], [(True,), (False,)])
             self.assertFalse(self.state.benchmark_mode_active)
-            status["liveFingerprint"] = "another display"
-            await self.server._maybe_calibrate_displays()
-            await self.server._gpu_calibration_task
-            self.assertEqual(run.call_count, 2)
 
     async def test_general_settings_reads_overlap_without_blocking_event_loop(self):
         websocket = self.FakeWebSocket()
