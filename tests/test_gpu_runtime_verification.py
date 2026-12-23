@@ -98,7 +98,7 @@ class PostScaleVerificationTests(unittest.TestCase):
         self.assertEqual(state.scaling_control_status['state'], 'error')
         self.assertIn('wrong monitor', state.scaling_control_status['message'])
         self.assertIsNotNone(automation.display_calibration_error_at)
-        # The live session remains owned and stoppable by the normal hotkey.
+        # Keep ownership until the server can take over for calibration.
         self.assertTrue(state.is_scaling_active)
         self.assertEqual(state.scaling_target_hwnd, 82)
         watcher.stop_lossless_scaling.assert_not_called()

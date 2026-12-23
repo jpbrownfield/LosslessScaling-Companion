@@ -348,8 +348,8 @@ class CompanionWebSocketServer:
                     if time.monotonic() >= next_capture or (was_open and not self.reshade_overlay.active):
                         await self._run_background_thread(self.automation.capture_overlay_settings)
                         next_capture = time.monotonic() + 1.0
-                        if self.automation.display_calibration_error_at is not None:
-                            await self._maybe_calibrate_displays()
+                    if self.automation.display_calibration_error_at is not None:
+                        await self._maybe_calibrate_displays()
                     self.live_performance.refresh()
                 except Exception:
                     logger.exception("Could not refresh ReShade overlay status")
@@ -808,15 +808,7 @@ class CompanionWebSocketServer:
                 self.state.benchmark_mode_active = True
                 try:
                     if self.state.is_scaling_active:
-                        stopped = await asyncio.to_thread(
-                            self.automation.set_scaling,
-                            False,
-                            self.state.current_active_profile,
-                            reason="gpu_calibration_takeover",
-                            force=True,
-                        )
-                        if not stopped or self.state.is_scaling_active:
-                            raise RuntimeError("The active scaling session could not be stopped")
+                        await asyncio.to_thread(self._stop_for_gpu_calibration)
                 except Exception:
                     self.state.benchmark_mode_active = False
                     raise
@@ -2782,11 +2774,13 @@ class CompanionWebSocketServer:
                 or time.monotonic() - detected >= 60 or not self._recent_desktop_input()):
             self.automation.display_calibration_error_at = None
             return
-        if self.state.is_scaling_active or self.state.benchmark_mode_active:
+        if self.state.benchmark_mode_active:
             return
 
+        taking_over = self.state.is_scaling_active
+
         def candidate():
-            if not self.gpu_index_refresh.idle():
+            if not taking_over and not self.gpu_index_refresh.idle():
                 return None
             workload = self._embedded_benchmark_executable()
             return workload if workload and self._presentmon_executable() else None
@@ -2798,23 +2792,41 @@ class CompanionWebSocketServer:
             maintenance = (self.clean_install_task, self.clone_rebuild_task, self.profile_backup_trim_task,
                            self.diagnostics_task, self.benchmark_task, self._gpu_calibration_task)
             if (not self.config.automatic_display_calibration or self.gpu_index_refresh.stopping.is_set()
-                    or self.automation._storage_busy() or self._editing_clients or self._active_requests
+                    or self.automation._maintenance_busy() or self._editing_clients
+                    or self._active_mutations or self._active_requests
                     or self.component_install_lock.locked() or any(task and not task.done() for task in maintenance)):
                 return
             if (self.automation.display_calibration_error_at != detected
-                    or time.monotonic() - detected >= 60 or not self._recent_desktop_input()):
+                    or taking_over != self.state.is_scaling_active):
                 return
-            self.automation.display_calibration_error_at = None
+            if (self.automation.calibration_target_changed() or self.state.simulation_mode
+                    or time.monotonic() - detected >= 60 or not self._recent_desktop_input()):
+                self.automation.display_calibration_error_at = None
+                return
+            # Reserve LS under the controller lock before yielding to the worker.
             self._auto_calibration_retry_after = time.monotonic() + 3600
             self.state.benchmark_mode_active = True
-            self._start_gpu_calibration(workload)
+            self._start_gpu_calibration(workload, automatic=True)
         finally:
             self.automation._lock.release()
 
-    def _start_gpu_calibration(self, workload: Path) -> None:
+    def _stop_for_gpu_calibration(self, *, automatic: bool = False) -> None:
+        with self.automation._lock:
+            if automatic and (not self.config.automatic_display_calibration
+                              or self.gpu_index_refresh.stopping.is_set()
+                              or not self._recent_desktop_input()
+                              or self.automation.calibration_target_changed()):
+                raise RuntimeError("Automatic display calibration cancelled")
+            if self.state.is_scaling_active:
+                stopped = self.automation.set_scaling(
+                    False, self.state.current_active_profile, reason="gpu_calibration_takeover", force=True)
+                if not stopped or self.state.is_scaling_active:
+                    raise RuntimeError("The active scaling session could not be stopped")
+
+    def _start_gpu_calibration(self, workload: Path, *, automatic: bool = False) -> None:
         self.automation.display_calibration_error_at = None
         self._gpu_calibration_status = {"running": True, "stage": "starting", "detail": ""}
-        self._gpu_calibration_task = asyncio.create_task(self._run_gpu_calibration(workload))
+        self._gpu_calibration_task = asyncio.create_task(self._run_gpu_calibration(workload, automatic=automatic))
 
     async def _addon_update_loop(self) -> None:
         await asyncio.sleep(30)
@@ -3179,7 +3191,7 @@ class CompanionWebSocketServer:
             command.append("--use-default-profile")
         return command
 
-    async def _run_gpu_calibration(self, workload: Path) -> None:
+    async def _run_gpu_calibration(self, workload: Path, *, automatic: bool = False) -> None:
         """Run benchmark-workload GPU calibration in the background.
 
         Progress and the final summary go out as GPU_CALIBRATION_STATUS
@@ -3207,6 +3219,8 @@ class CompanionWebSocketServer:
         result = None
         error_message = None
         try:
+            if automatic:
+                await asyncio.to_thread(self._stop_for_gpu_calibration, automatic=True)
             self.automation.overlay_indicator.set_display_calibration(True)
             result = await asyncio.to_thread(
                 self.automation.calibrate_gpu_map, workload, progress=progress

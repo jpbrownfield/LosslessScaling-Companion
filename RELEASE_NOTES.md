@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v1.0.2-beta
+
+**Display calibration.** When automatic calibration is enabled, Companion stops scaling and starts calibration if it detects the wrong GPU or display. It skips automatic calibration while the PC is idle.
+
 ## v1.0.1-beta
 
 **Start Menu.** Reinstalling or updating LS Companion now restores a missing shortcut if you selected it during setup. If you opted out, the shortcut stays off.

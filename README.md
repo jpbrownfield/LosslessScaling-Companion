@@ -15,7 +15,7 @@ Closing the dashboard leaves Companion running in the tray. Updates are availabl
 
 ## Profiles and add-ons
 
-Each profile can use a different capture method, scaling algorithm, frame generation setting, rendering GPU and output display. Automatic calibration is on by default. It runs only after a detected GPU or output mismatch, once scaling has stopped and while you are using the PC. You can also start calibration manually in Settings.
+Each profile can use a different capture method, scaling algorithm, frame generation setting, rendering GPU and output display. Automatic calibration is on by default. If Companion detects the wrong GPU or output display while you're using the PC, it stops scaling and starts calibration. You can also start calibration manually in Settings.
 
 Companion uses private copies of Lossless Scaling under `%LOCALAPPDATA%\LSCompanion`. Profiles with the same program files share one installation. Switching profiles loads the saved settings, including ReShade presets and Addon Manager options. Companion saves overlay edits back to the active profile and leaves game folders alone.
 

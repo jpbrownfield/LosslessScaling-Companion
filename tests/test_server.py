@@ -101,16 +101,92 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             await self.server._maybe_calibrate_displays()
             self.assertIsNone(self.automation.display_calibration_error_at)
             self.automation._note_display_error()
-            self.state.is_scaling_active = True
-            await self.server._maybe_calibrate_displays()
-            run.assert_not_called()
-            self.state.is_scaling_active = False
             await self.server._maybe_calibrate_displays()
             await self.server._gpu_calibration_task
             await self.server._maybe_calibrate_displays()
             run.assert_called_once()
             self.assertEqual([call.args for call in toast.call_args_list], [(True,), (False,)])
             self.assertFalse(self.state.benchmark_mode_active)
+
+    async def test_wrong_monitor_interrupts_live_scaling_before_calibration(self):
+        watcher = self.server.process_watcher = self.automation.process_watcher = Mock()
+        watcher.check_is_lossless_scaling_running.return_value = True
+        watcher.scaling_output_display.return_value = r"\\.\DISPLAY1"
+        self.automation.hotkey_trigger = Mock(return_value=True)
+        self.automation._verify_gpu_after_scaling = Mock(return_value="verified")
+        self.automation._live_deployment_stale = Mock(return_value=False)
+        self.automation._desired_gpu_route = Mock(return_value={
+            "lsGpuId": 6, "lsDisplayId": 2, "deviceName": r"\\.\DISPLAY2"})
+        self.assertFalse(self.automation.set_scaling(
+            True, reason="manual", force=True, target_pid=42, target_hwnd=82))
+        self.assertTrue(self.state.is_scaling_active)
+        self.assertIn("wrong monitor", self.state.scaling_control_status["message"])
+        during_run = []
+
+        def calibrate(*args, **kwargs):
+            during_run.append((self.state.is_scaling_active, self.state.benchmark_mode_active))
+            return {"state": "ok"}
+
+        with patch.object(self.server, "_recent_desktop_input", return_value=True), \
+                patch.object(self.server, "_embedded_benchmark_executable", return_value=Path("test.exe")), \
+                patch.object(self.server, "_presentmon_executable", return_value=Path("pm.exe")), \
+                patch.object(self.automation, "calibrate_gpu_map", side_effect=calibrate), \
+                patch.object(self.automation, "set_scaling", wraps=self.automation.set_scaling) as stop, \
+                patch.object(self.automation.overlay_indicator, "set_display_calibration") as toast:
+            await self.server._maybe_calibrate_displays()
+            await self.server._gpu_calibration_task
+            await self.server._maybe_calibrate_displays()
+            stop.assert_called_once_with(False, None, reason="gpu_calibration_takeover", force=True)
+            self.assertEqual(during_run, [(False, True)])
+            self.assertEqual([call.args for call in toast.call_args_list], [(True,), (False,)])
+            self.assertFalse(self.state.benchmark_mode_active)
+            self.assertIsNone(self.automation.display_calibration_error_at)
+
+    async def test_automatic_calibration_protects_live_session_when_ineligible(self):
+        self.server.process_watcher = Mock()
+        self.state.is_scaling_active = True
+        self.state.scaling_target_hwnd = 82
+        with patch.object(self.server, "_recent_desktop_input", return_value=True) as active, \
+                patch.object(self.server, "_embedded_benchmark_executable", return_value=Path("test.exe")), \
+                patch.object(self.server, "_presentmon_executable", return_value=None) as presentmon, \
+                patch.object(self.automation, "set_scaling") as stop:
+            self.automation._note_display_error()
+            await self.server._maybe_calibrate_displays()
+            self.assertIsNone(self.server._gpu_calibration_task)
+            presentmon.return_value = Path("pm.exe")
+            self.server.config.automatic_display_calibration = False
+            await self.server._maybe_calibrate_displays()
+            self.assertIsNone(self.automation.display_calibration_error_at)
+            self.server.config.automatic_display_calibration = True
+            self.automation._note_display_error()
+            active.return_value = False
+            await self.server._maybe_calibrate_displays()
+            self.assertIsNone(self.automation.display_calibration_error_at)
+            active.return_value = True
+            self.automation._note_display_error()
+            self.state.scaling_target_hwnd = 83
+            await self.server._maybe_calibrate_displays()
+            self.assertIsNone(self.server._gpu_calibration_task)
+            self.assertTrue(self.state.is_scaling_active)
+            stop.assert_not_called()
+
+    async def test_automatic_calibration_aborts_if_scaling_does_not_stop(self):
+        self.server.process_watcher = Mock()
+        self.state.is_scaling_active = True
+        self.automation._note_display_error()
+        with patch.object(self.server, "_recent_desktop_input", return_value=True), \
+                patch.object(self.server, "_embedded_benchmark_executable", return_value=Path("test.exe")), \
+                patch.object(self.server, "_presentmon_executable", return_value=Path("pm.exe")), \
+                patch.object(self.automation, "set_scaling", return_value=True) as stop, \
+                patch.object(self.automation, "calibrate_gpu_map") as run:
+            await self.server._maybe_calibrate_displays()
+            await self.server._gpu_calibration_task
+            await self.server._maybe_calibrate_displays()
+            stop.assert_called_once()
+            run.assert_not_called()
+            self.assertIn("could not be stopped", self.server._gpu_calibration_status["error"])
+            self.assertFalse(self.state.benchmark_mode_active)
+            self.assertIsNone(self.server._gpu_calibration_task)
 
     async def test_general_settings_reads_overlap_without_blocking_event_loop(self):
         websocket = self.FakeWebSocket()

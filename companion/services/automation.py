@@ -85,6 +85,7 @@ class AutomationController:
         self._scaling_confirmation_failed = False
         self._output_route_error: Optional[str] = None
         self.display_calibration_error_at: Optional[float] = None
+        self._display_calibration_target = None
         self._failed_scaling_expected_active: Optional[bool] = None
         self._pending_scaling_target: Optional[tuple[int, int]] = None
         self._consecutive_failed_starts = 0
@@ -154,7 +155,10 @@ class AutomationController:
             self._pending_native_stop = (time.monotonic(), pid, hwnd)
 
     def _storage_busy(self) -> bool:
-        return (self.state.is_scaling_active or self.state.update_in_progress
+        return self.state.is_scaling_active or self._maintenance_busy()
+
+    def _maintenance_busy(self) -> bool:
+        return (self.state.update_in_progress
                 or self.state.benchmark_mode_active or self.state.gpu_mapping_in_progress
                 or self.profile_manager.repair_session
                 or self.state.scaling_control_status.get("state") == "pending"
@@ -1544,6 +1548,9 @@ class AutomationController:
                         and pid == self.state.scaling_target_pid
                         and hwnd == self.state.scaling_target_hwnd):
                     self._remember_manual_stop(pid)
+            if active and not previous:
+                # A native start also supersedes the previous session's mismatch.
+                self.display_calibration_error_at = None
             self.state.is_scaling_active = active
             if active is self._failed_scaling_expected_active:
                 self._scaling_confirmation_failed = False
@@ -2576,7 +2583,18 @@ class AutomationController:
         # Only a live route mismatch may request the interactive benchmark.
         if (self.profile_manager.config.automatic_display_calibration
                 and not self.state.benchmark_mode_active and not self._verifying_route):
+            self._display_calibration_target = self._scaling_session()
             self.display_calibration_error_at = time.monotonic()
+
+    def _scaling_session(self):
+        if not self.state.is_scaling_active:
+            return None
+        return (self.state.last_scale_toggle_time, self.state.scaling_target_pid,
+                self.state.scaling_target_hwnd, self.state.scaling_owner_profile_id)
+
+    def calibration_target_changed(self) -> bool:
+        # A stopped session can still be calibrated. Never interrupt its replacement.
+        return self.state.is_scaling_active and self._scaling_session() != self._display_calibration_target
 
     def _calibration_report(self):
         """Ask the active device first, since LS can replace its startup device."""
