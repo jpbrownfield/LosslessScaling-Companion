@@ -1185,8 +1185,8 @@
             <div class="ls-settings-column">
               <section class="ls-settings-card">
                 <h5>Scaling</h5>
-                <div class="ls-setting-row"><label>Type</label><div class="ls-setting-control"><select id="nativeScalingType" data-native-key="ScalingType" data-native-default="LS1"><option value="Off">Off</option><option value="LS1">LS1</option><option value="FSR">FSR (LS built-in)</option><option value="NIS">NIS</option><option value="AddonDLSS" data-addon-vendor="NVIDIA">DLSS (manager add-on)</option><option value="AddonFSR">FSR (manager add-on)</option><option value="AddonXeSS">XeSS (manager add-on)</option><option value="Integer">Integer</option><option value="Nearest">Nearest</option><option value="SharpBilinear">Sharp Bilinear</option><option value="xBR">xBR</option><option value="Anime4K">Anime4K</option><option value="BicubicCAS">Bicubic CAS</option><option value="SGSR">SGSR</option></select></div></div>
-                <p id="profileScalingTypeHint" class="addon-description">DLSS and FSR addons use NIS under the hood and require the corresponding manager add-on to be installed.</p>
+                <div class="ls-setting-row"><label>Type</label><div class="ls-setting-control"><select id="nativeScalingType" aria-describedby="profileScalingTypeHint" data-native-key="ScalingType" data-native-default="LS1"><option value="Off">Off</option><option value="LS1">LS1</option><option value="FSR">FSR (LS built-in)</option><option value="NIS">NIS</option><option value="AddonDLSS" disabled>DLSS (manager add-on)</option><option value="AddonFSR" disabled>FSR (manager add-on)</option><option value="AddonXeSS" disabled>XeSS (manager add-on)</option><option value="Integer">Integer</option><option value="Nearest">Nearest</option><option value="SharpBilinear">Sharp Bilinear</option><option value="xBR">xBR</option><option value="Anime4K">Anime4K</option><option value="BicubicCAS">Bicubic CAS</option><option value="SGSR">SGSR</option></select></div></div>
+                <p id="profileScalingTypeHint" class="addon-description">Checking availability of DLSS, FSR and XeSS add-ons...</p>
                 <div id="nativeScalingSharpnessRow" class="ls-setting-row"><label>Sharpness</label><div class="ls-setting-control ls-range-control"><input data-native-key="LS1Sharpness" data-native-default="0" type="range" min="0" max="100" step="1"><output>0</output></div></div>
                 <div class="ls-setting-row"><label>Performance</label><div class="ls-setting-control ls-switch-control"><label class="ls-switch"><input data-native-key="LS1Type" data-native-default="BALANCED" data-native-checked-value="PERFORMANCE" data-native-unchecked-value="BALANCED" type="checkbox"><span class="ls-switch-track"></span></label><span class="ls-switch-state">Off</span></div></div>
                 <fieldset id="addonScalingFields" class="addon-editor-fields" style="border:0;padding:0;margin:0" hidden></fieldset>
@@ -2052,6 +2052,7 @@
           } else if (msg.type === 'GRAPHICS_STATUS') {
             renderComponentOperation(msg.componentOperation || null);
             renderGraphicsStatus(msg);
+            updateProfileUpscalerAvailability();
           } else if (msg.type === 'RESHADE_PROFILES' || msg.type === 'RESHADE_DEFAULT_PRESETS_REFRESHED') {
             document.getElementById('refreshReshadeDefaultsBtn').disabled = false;
             reshadeProfiles = msg.profiles || [];
@@ -2100,8 +2101,8 @@
           } else if (msg.type === 'GRAPHICS_RELEASE_STAGED') {
             addonAutoImportInFlight.delete(msg.package.provider);
             setGraphicsStatus(`Installed ${msg.package.provider} ${msg.package.version}; it is ready for profiles.`);
-            ws.send(JSON.stringify({ type: 'GET_GRAPHICS_STATUS' }));
-        ws.send(JSON.stringify({ type: 'GET_ADDON_RUNTIME_STATUS' }));
+            if (msg.package.provider !== 'ls-addon-manager') ws.send(JSON.stringify({ type: 'GET_GRAPHICS_STATUS' }));
+            ws.send(JSON.stringify({ type: 'GET_ADDON_RUNTIME_STATUS' }));
           } else if (msg.type === 'DLSSNR_RUNTIME_SELECTED') {
             setGraphicsStatus(`Selected ${msg.asset.filename}. It is now available to profiles.`);
             ws.send(JSON.stringify({ type: 'GET_GRAPHICS_STATUS' }));
@@ -2110,6 +2111,12 @@
             setGraphicsStatus('DLSS 5 runtime selection cancelled.');
           } else if (msg.type === 'COMPONENT_OPERATION') {
             renderComponentOperation(msg);
+            // All dashboards receive completion, including automatic host updates.
+            if (msg.provider === 'ls-addon-manager' && msg.phase === 'complete' && !msg.busy) {
+              ws.send(JSON.stringify({ type: 'GET_GRAPHICS_STATUS' }));
+              ws.send(JSON.stringify({ type: 'GET_ADDON_EDITOR_CATALOG' }));
+              if (!generalSettingsSaveInFlight) ws.send(JSON.stringify({ type: 'GET_GENERAL_SETTINGS' }));
+            }
           } else if (msg.type === 'ADDON_UPDATES') {
             renderAddonReleaseUrls(msg.releaseUrls || {});
             renderAddonUpdateNotice(msg.updates || [], msg.latestVersions || {});
@@ -2430,6 +2437,7 @@
       select.value = selected;
       renderSpecialKSettings();
       applyAddonVendorAvailability();
+      updateProfileUpscalerAvailability();
       updateAddonInstallButtons();
     }
 
@@ -3561,23 +3569,52 @@
       if (!control) return;
       control.value = profileUpscalerChoice(control.value, addonEditorDraft.addons);
       renderProfileUpscalerFields(control.value);
+      updateProfileUpscalerAvailability();
+    }
+
+    const profileUpscalers = {AddonDLSS: 'DLSS4DLAA', AddonFSR: 'FSR3UPSC', AddonXeSS: 'XESSUPSC'};
+
+    function updateProfileUpscalerAvailability() {
+      const control = document.getElementById('nativeScalingType');
       const hint = document.getElementById('profileScalingTypeHint');
-      if (!hint) return;
-      const addonId = {AddonDLSS: 'DLSS4DLAA', AddonFSR: 'FSR3UPSC', AddonXeSS: 'XESSUPSC'}[control.value];
-      hint.textContent = addonId
-        ? 'Selected automatically with this scaling type. More tuning is available in the advanced add-on panel.'
-        : 'Choose DLSS, FSR or XeSS to enable its add-on automatically.';
-      if (addonId && controlSettings?.addonManagerEnabled === false) {
-        hint.textContent += ' Enable Companion Addon Host in Add-ons to use this mode.';
-      } else if (addonId && addonEditorCatalog.find(addon => addon.id === addonId)?.installed === false) {
-        hint.textContent += ' This add-on is not installed; install/update Companion Addon Host first.';
+      const installed = graphicsPackages.some(item => item.provider === 'ls-addon-manager');
+      const hasNvidia = addonVendorDetected('NVIDIA');
+      let message = '';
+      if (!controlSettings || !addonEditorCatalog.length) {
+        message = 'Checking availability of DLSS, FSR and XeSS add-ons...';
+      } else if (!installed) {
+        message = 'Install Companion Addon Host in Add-ons to use DLSS, FSR and XeSS add-ons.';
+      } else if (!controlSettings.addonManagerEnabled) {
+        message = 'In Add-ons, turn on Available to profiles for Companion Addon Host to use DLSS, FSR and XeSS.';
       }
+
+      // Leave an existing selection intact so unrelated edits preserve it.
+      const missing = [];
+      for (const option of control.options) {
+        const id = profileUpscalers[option.value];
+        if (!id) continue;
+        const available = addonEditorCatalog.some(addon => addon.id === id && addon.installed);
+        if (!available) missing.push(option.value.slice(5));
+        option.disabled = !!message || !available || (id === 'DLSS4DLAA' && !hasNvidia);
+        if (option.value === control.value) {
+          document.getElementById('addonScalingFields').disabled = option.disabled;
+        }
+      }
+      if (!message && missing.length) {
+        message = 'Update Companion Addon Host in Add-ons to install ' + missing.join(', ') + '.';
+      }
+      if (!hasNvidia && installed && controlSettings?.addonManagerEnabled) {
+        message += ' DLSS requires an NVIDIA GPU.';
+      }
+      hint.textContent = message.trim() || (profileUpscalers[control.value]
+        ? 'More settings are available in the Addon Manager overlay.'
+        : 'Choosing DLSS, FSR or XeSS enables its add-on for this profile.');
     }
 
     function renderProfileUpscalerFields(choice) {
       const host = document.getElementById('addonScalingFields');
       const nativeSharpness = document.getElementById('nativeScalingSharpnessRow');
-      const id = {AddonDLSS: 'DLSS4DLAA', AddonFSR: 'FSR3UPSC', AddonXeSS: 'XESSUPSC'}[choice];
+      const id = profileUpscalers[choice];
       if (nativeSharpness) nativeSharpness.hidden = !!id;
       if (!host) return;
       host.replaceChildren();
@@ -3585,7 +3622,6 @@
       if (!id) return;
       const values = addonEditorDraft.addons[id] ||= {};
       const addon = addonEditorCatalog.find(addon => addon.id === id);
-      host.setAttribute('data-addon-vendor', id === 'DLSS4DLAA' ? 'NVIDIA' : '');
       const specs = new Map((addon?.fields || []).map(spec => [spec.key, spec]));
       // A single sharpening control follows the selected scaler. Preserve
       // upstream's older strength scale until the user changes this value.
@@ -3622,7 +3658,7 @@
     }
 
     function changeProfileScalingChoice(choice) {
-      const selected = {AddonDLSS: 'DLSS4DLAA', AddonFSR: 'FSR3UPSC', AddonXeSS: 'XESSUPSC'}[choice] || null;
+      const selected = profileUpscalers[choice] || null;
       setExclusiveProfileUpscaler(addonEditorDraft.addons, selected);
       if (selected) addonEditorDraft.addons[selected].scalerPerGame = '0';
       document.getElementById('nativeScalingType').value = choice;
@@ -5537,6 +5573,7 @@
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       ws.send(JSON.stringify({ type: 'GET_GRAPHICS_STATUS' }));
       ws.send(JSON.stringify({ type: 'GET_ADDON_RUNTIME_STATUS' }));
+      ws.send(JSON.stringify({ type: 'GET_ADDON_EDITOR_CATALOG' }));
     };
     function openAdvancedAddonPanel() {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;

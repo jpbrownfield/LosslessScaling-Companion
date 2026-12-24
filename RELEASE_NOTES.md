@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v1.2.0
+
+**Profile upscaling.** The editor greys out the DLSS, FSR and XeSS add-ons until you install and enable Companion Addon Host in Add-ons. Existing selections stay saved. Lossless Scaling's built-in FSR remains available.
+
 ## v1.1.0
 
 **Special K.** Companion now applies the profile's SDR-to-HDR settings each time Special K loads, even when it has a saved profile. Turning off conversion also turns off the temporary Windows HDR request. The Smooth Motion option has been removed.

@@ -42,8 +42,9 @@ class NativeProfileEditorContractTests(unittest.TestCase):
 
     def test_echo_upscalers_are_distinct_from_native_fsr_and_save_as_nis(self):
         self.assertIn('<option value="FSR">FSR (LS built-in)</option>', self.html)
-        self.assertIn('<option value="AddonDLSS" data-addon-vendor="NVIDIA">DLSS (manager add-on)</option>', self.html)
-        self.assertIn('<option value="AddonFSR">FSR (manager add-on)</option>', self.html)
+        for name in ("DLSS", "FSR", "XeSS"):
+            self.assertIn(f'<option value="Addon{name}" disabled>{name} (manager add-on)</option>', self.html)
+        self.assertIn('aria-describedby="profileScalingTypeHint"', self.html)
         self.assertIn("values.ScalingType = serializedScalingType(values.ScalingType)", self.html)
         self.assertIn("if (addonScalingSavePending) { scheduleProfileAutosave(0); return; }", self.html)
         self.assertIn("activeProfileSaveAddonGeneration = addonGeneration", self.html)

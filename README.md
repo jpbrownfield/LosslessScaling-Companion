@@ -1,37 +1,36 @@
 # LS Companion
 
-LS Companion is a Windows tray app for [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/). It matches the active window to a game or application profile and applies that profile's scaling, frame generation, GPU and display settings. You can start scaling with a hotkey or have it start automatically.
+LS Companion is a Windows tray app for [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/). **Each game can have its own ReShade preset and Addon Manager settings.** Companion applies them when you start scaling and saves changes you make in the overlay back to that game's profile.
+
+Two games can share a ReShade preset and use different sharpening strengths. You can also enable Neural Rendering or Special K for just one game. The add-ons run inside a private copy of Lossless Scaling. Companion leaves your game folders and original Lossless Scaling installation alone.
 
 [Download the latest Windows installer](https://github.com/jpbrownfield/LosslessScaling-Companion/releases/latest/download/LosslessCompanion-Setup-x64.exe) · [Release notes](RELEASE_NOTES.md) · [Detailed guide](docs/reference.md)
 
 ## Getting started
 
-1. Install Lossless Scaling and run it once to save your settings. You'll need your own copy.
-2. Install LS Companion and open the dashboard from its tray icon. Select your Lossless Scaling executable if prompted.
-3. Open **Profiles**. Companion imports your existing Lossless Scaling profiles on first launch. Use **Add Profile** to select another game or **Import from LS** to bring in missing profiles.
-4. Start the game, then use your scaling hotkey or **Scale Now**. Enable **Automatically scale this application** in the profile if you want Companion to start scaling when the game gets focus.
+1. Install Lossless Scaling and run it once. You'll need your own copy.
+2. Install LS Companion and open the dashboard from the tray. Select your Lossless Scaling executable if prompted. Companion imports your existing profiles on first launch.
+3. For add-ons, install **Companion Addon Host** under **Add-ons** and turn on **Available to profiles**. Install ReShade here too if you want to use shaders.
+4. In **Profiles**, choose a game or use **Quick Add Profile** from the tray for a running game. Pick a ReShade preset and the add-ons you want for that game.
+5. Use your scaling hotkey or **Scale Now**. Turn on **Automatically scale this application** to start scaling when the game gets focus.
 
-Closing the dashboard leaves Companion running in the tray. Updates are available under **Settings**.
+While scaling, press **Ctrl+Home** to open the Companion overlay. Then press **End** for ReShade, **Insert** for Addon Manager, **Delete** to edit the active profile or **=** for the performance graph. You can change these shortcuts in **Settings**.
 
-## Profiles and add-ons
+## Scaling and image quality
 
-Each profile can use a different capture method, scaling algorithm, frame generation setting, rendering GPU and output display. Automatic calibration is on by default. If Companion detects the wrong GPU or output display while you're using the PC, it stops scaling and starts calibration. You can also start calibration manually in Settings.
+- **Upscaling and frame generation.** Choose a capture method, upscaler and frame generation settings per game. The DLSS, FSR and XeSS add-ons require the host. DLSS also requires an NVIDIA GPU. Lossless Scaling's built-in FSR works without the host.
+- **Neural Rendering.** Use WGC capture. You can download the NVIDIA model with the host or install it later. The AMD runtime is a separate download. DXGI capture works with Neural Rendering off.
+- **HDR.** Convert SDR to HDR with Special K or a built-in ReShade preset. Use one converter at a time. The optional Gloam integration requests Cinematic HDR when Companion detects HDR output.
+- **GPUs and displays.** Choose a rendering GPU and output monitor by name. Companion can move the game to that monitor and minimize other windows on it. If it detects the wrong GPU or display while you're using the PC, automatic calibration stops scaling and checks the available combinations. You can turn this off in **Settings**.
 
-Companion uses private copies of Lossless Scaling under `%LOCALAPPDATA%\LSCompanion`. Profiles with the same program files share one installation. Switching profiles loads the saved settings, including ReShade presets and Addon Manager options. Companion saves overlay edits back to the active profile and leaves game folders alone.
+## Performance and automation
 
-Open **Add-ons** to install ReShade, Addon Manager or optional components. NVIDIA Neural Rendering requires WGC. You can download the model with Addon Manager or add it later. DXGI capture works with Neural Rendering off. Companion installs the AMD plug-in only if you download the AMD Neural Rendering runtime.
+- **RTSS.** Create a frame limit for the game. Use a fixed cap or let Companion adjust it to reserve GPU capacity for Lossless Scaling. The default reserve is 15%.
+- **Monitoring and benchmarks.** **Debug** graphs source and scaled FPS, RTSS adjustments and GPU usage for the game and Lossless Scaling. Live profiling runs only while the tab is open. **Benchmark** compares frame rates and pacing across configurations. Install PresentMon from the benchmark page for FPS measurements.
+- **Streaming.** During a Sunshine or Apollo session, Companion can use the encoder GPU for scaling and keep your selected output display. It restores your normal GPU choice after disconnect.
+- **Other triggers.** Start scaling when Process Lasso enters Performance Mode. For fullscreen browser video, download the [source archive](https://github.com/jpbrownfield/LosslessScaling-Companion/archive/refs/heads/main.zip), extract it and load `extension/` as an unpacked extension in Chrome's developer mode.
 
-## Frame limiting and monitoring
-
-- **RTSS** limits the game's frame rate. Set a fixed cap or use dynamic mode to leave GPU capacity for Lossless Scaling.
-- **Debug** shows source and scaled FPS, RTSS adjustments, the rendering GPU and the output display. Only GPUs in use by the game or Lossless Scaling appear in the graphs. The graphs cover one minute and collect samples only while Debug is visible.
-- **Benchmark** compares frame rates and pacing across configurations. Install PresentMon from the benchmark page to enable FPS measurements. GPU usage comes from Windows GPU engine counters.
-
-If scaling fails, check the log in **Debug**. It shows the target window and the result of the last scaling request.
-
-## Optional triggers
-
-Companion can start scaling when Process Lasso enters Performance Mode. For fullscreen browser video, download the [source archive](https://github.com/jpbrownfield/LosslessScaling-Companion/archive/refs/heads/main.zip), extract it and load `extension/` as an unpacked extension in Chrome's developer mode.
+Companion runs in the tray when you close the dashboard. It stores private copies of Lossless Scaling under `%LOCALAPPDATA%\LSCompanion`. Profiles that use the same program files share an installation. Check **Debug** for scaling errors and **Settings** for updates.
 
 ## Development
 

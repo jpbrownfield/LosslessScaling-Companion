@@ -22,6 +22,8 @@ function editor() {
   const nodes = Object.fromEntries(['addonScalingFields', 'nativeScalingSharpnessRow', 'addonEditorCards', 'addonShortcutHint', 'addonHostNotice', 'reshadeManagedProfile', 'profileId', 'addonEditorStatus', 'nativeScalingType', 'nativeFrameGenerationType', 'nativeCaptureApi', 'profileScalingTypeHint', 'nativePreferredGpu', 'nativeOutputDisplay'].map(id => [id, new Element('div')]));
   nodes.profileId.value = 'inactive-game-profile';
   nodes.nativeScalingType.value = 'NIS';
+  nodes.nativeScalingType.options = ['NIS', 'FSR', 'AddonDLSS', 'AddonFSR', 'AddonXeSS'].map(value =>
+    Object.assign(new Element('option'), {value, disabled: value.startsWith('Addon')}));
   nodes.nativeScalingType.dataset = {nativeKey: 'ScalingType', nativeAvailable: 'true'};
   nodes.nativeFrameGenerationType.value = 'OFF';
   nodes.nativeCaptureApi.value = 'DXGI';
@@ -47,12 +49,14 @@ function editor() {
       {id: 'FSR3UPSC', name: 'FSR Upscaler', fields: []}, {id: 'XESSUPSC', name: 'XeSS Upscaler', fields: []}],
     addonEditorDraft: {global: {custom: 17}, addons: {DLSSNR02: {enabled: true}, Future: {numeric: 2, text: 'keep', nested: {flag: true}}}},
     addonEditorTimer: null, addonEditorGeneration: 0, editingOriginalProfile: {},
-    addonScalingSavePending: false, controlSettings: {addonManagerEnabled: true},
+    graphicsPackages: [{provider: 'ls-addon-manager'}],
+    addonScalingSavePending: false, controlSettings: {addonManagerEnabled: true, hasNvidiaGpu: true},
     scheduleProfileAutosave: delay => profileSaves.push(delay),
     renderFrameGenerationModeSettings: () => {}, renderProxyMenuAction: () => {},
     setTimeout: () => 1, clearTimeout: () => {}, structuredClone,
     ws: {readyState: 1, send: data => sent.push(JSON.parse(data))}, WebSocket: {OPEN: 1},
   });
+  context.addonEditorCatalog.forEach(addon => { addon.installed = true; });
   vm.runInContext(code, context);
   vm.runInContext(nativePayloadCode, context);
   context.renderAddonEditor();
@@ -149,6 +153,7 @@ test('DLSS scaling fields respect inventory and advanced backend controls stay i
   assert.equal(find('Enable FSR Upscaler'), undefined);
   assert.ok(find('Enable DLSS 5'));
   assert.ok(find('DLSS upscaling preset'));
+  context.controlSettings.hasNvidiaGpu = false;
   assert.equal(context.addonVendorDetected('NVIDIA'), false);
   context.controlSettings.gpuInventory = {gpus: [{deviceId: 'PCI\\VEN_10DE'}]};
   assert.equal(context.addonVendorDetected('NVIDIA'), true);
@@ -199,7 +204,7 @@ test('addon toolbar binds and tolerates clicks before the connection opens', () 
   const sent = [];
   context.ws = {readyState: 1, send: message => sent.push(JSON.parse(message).type)};
   nodes.refreshGraphicsBtn.onclick();
-  assert.deepEqual(sent, ['GET_GRAPHICS_STATUS', 'GET_ADDON_RUNTIME_STATUS']);
+  assert.deepEqual(sent, ['GET_GRAPHICS_STATUS', 'GET_ADDON_RUNTIME_STATUS', 'GET_ADDON_EDITOR_CATALOG']);
 });
 
 test('DLSS scaling selects native NIS, enables its add-on and disables competing upscalers only', () => {
@@ -264,16 +269,54 @@ test('XeSS is selected through Scaling with no duplicate upscaler toggles', () =
   assert.equal(nodes.nativeScalingSharpnessRow.hidden, false);
 });
 
-test('missing manager or upscaler is explained without enabling the global add-on toggle', () => {
+test('manager upscalers require an installed and enabled host, native FSR stays available', () => {
   const {context, nodes} = editor();
+  const disabled = () => nodes.nativeScalingType.options.filter(option => option.disabled).map(option => option.value);
+  const managerModes = ['AddonDLSS', 'AddonFSR', 'AddonXeSS'];
+  context.graphicsPackages = [{provider: 'reshade'}];
+  context.updateProfileUpscalerAvailability();
+  assert.deepEqual(disabled(), managerModes);
+  assert.match(nodes.profileScalingTypeHint.textContent, /Install Companion Addon Host in Add-ons/);
+  context.graphicsPackages.push({provider: 'ls-addon-manager'});
   context.controlSettings.addonManagerEnabled = false;
-  context.changeProfileScalingChoice('AddonDLSS');
-  assert.match(nodes.profileScalingTypeHint.textContent, /Add-ons/);
-  assert.equal(context.controlSettings.addonManagerEnabled, false);
+  context.updateProfileUpscalerAvailability();
+  assert.deepEqual(disabled(), managerModes);
+  assert.match(nodes.profileScalingTypeHint.textContent, /Add-ons.*Available to profiles/);
   context.controlSettings.addonManagerEnabled = true;
-  context.addonEditorCatalog.find(addon => addon.id === 'DLSS4DLAA').installed = false;
-  context.renderProfileScalingChoice();
-  assert.match(nodes.profileScalingTypeHint.textContent, /not installed/);
+  context.updateProfileUpscalerAvailability();
+  assert.deepEqual(disabled(), []);
+  context.controlSettings.hasNvidiaGpu = false;
+  context.updateProfileUpscalerAvailability();
+  assert.deepEqual(disabled(), ['AddonDLSS']);
+  assert.match(nodes.profileScalingTypeHint.textContent, /NVIDIA GPU/);
+  context.addonEditorCatalog.find(addon => addon.id === 'FSR3UPSC').installed = false;
+  context.updateProfileUpscalerAvailability();
+  assert.deepEqual(disabled(), ['AddonDLSS', 'AddonFSR']);
+  assert.match(nodes.profileScalingTypeHint.textContent, /Update Companion Addon Host.*FSR/);
+  context.addonEditorCatalog = [];
+  context.updateProfileUpscalerAvailability();
+  assert.deepEqual(disabled(), managerModes);
+});
+
+test('unavailable saved upscalers keep their selection and tuning until the user switches', () => {
+  const {context, nodes, profileSaves} = editor();
+  context.addonEditorDraft.addons.XESSUPSC = {_enabled: true, sharpen: '0.4'};
+  context.graphicsPackages = [];
+  context.renderAddonEditor();
+  assert.equal(nodes.nativeScalingType.value, 'AddonXeSS');
+  assert.equal(nodes.addonScalingFields.disabled, true);
+  assert.equal(context.nativeSettingsPayload().ScalingType, 'NIS');
+  assert.equal(context.addonEditorDraft.addons.XESSUPSC._enabled, true);
+  assert.equal(context.addonEditorDraft.addons.XESSUPSC.sharpen, '0.4');
+  assert.equal(profileSaves.length, 0);
+  context.graphicsPackages.push({provider: 'ls-addon-manager'});
+  context.updateProfileUpscalerAvailability();
+  assert.equal(nodes.addonScalingFields.disabled, false);
+  context.controlSettings.addonManagerEnabled = false;
+  context.updateProfileUpscalerAvailability();
+  context.changeProfileScalingChoice('FSR');
+  assert.equal(nodes.nativeScalingType.value, 'FSR');
+  assert.equal(context.addonEditorDraft.addons.XESSUPSC._enabled, false);
 });
 
 test('only Neural Rendering is shown and hidden virtual display settings survive saves', () => {
