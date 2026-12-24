@@ -556,7 +556,7 @@ class GraphicsResolverTests(unittest.TestCase):
             special_k = next(path for path in paths if path.endswith("/SpecialK64.dll"))
             special_k_root = special_k.rsplit("/", 1)[0]
             self.assertTrue(special_k_root.startswith(".companion/components/special-k/"))
-            self.assertIn(f"{special_k_root}/Global/default_SpecialK.ini", paths)
+            self.assertIn(f"{special_k_root}/Global/master_SpecialK.ini", paths)
             self.assertIn(f"{special_k_root}/Global/osd.ini", paths)
             manifest = next(item for item in plan if item["role"] == "component_load_manifest")
             components = json.loads(Path(manifest["source_path"]).read_text())["components"]
@@ -633,7 +633,7 @@ class GraphicsResolverTests(unittest.TestCase):
                 Path(model["source_path"]).read_bytes(), runtime_source.read_bytes()
             )
 
-    def test_special_k_plan_generates_profile_hdr_and_experimental_settings(self):
+    def test_special_k_plan_applies_hdr_overrides_even_with_a_cached_profile(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             store = AssetStore(str(root / "store"))
@@ -677,17 +677,25 @@ class GraphicsResolverTests(unittest.TestCase):
             overlay = Path(overlay_file["source_path"]).read_text(encoding="utf-8")
             self.assertIn("[SpecialK.OSD]\nShow=false", overlay)
             self.assertIn("[SpecialK.VersionBanner]\nDuration=0", overlay)
-            config_file = next(item for path, item in by_destination.items() if path.endswith("/Global/default_SpecialK.ini"))
-            generated = Path(config_file["source_path"]).read_text(
-                encoding="utf-8"
-            )
-            self.assertIn("Use16BitSwapChain=true", generated)
+            config_file = next(item for path, item in by_destination.items() if path.endswith("/Global/master_SpecialK.ini"))
+            encoded = Path(config_file["source_path"]).read_bytes()
+            self.assertTrue(encoded.startswith(b"\xff\xfe"))
+            generated = encoded.decode("utf-16")
+            self.assertIn("[SpecialK.HDR]\nUse16BitSwapChain=true", generated)
+            self.assertIn("Preset=0\nToneMapper_[0]=0", generated)
             self.assertIn("scRGBLuminance_[0]=12.5", generated)
             self.assertIn("scRGBPaperWhite_[0]=2.5", generated)
             self.assertIn("TemporaryDesktopHDRMode=true", generated)
             self.assertNotIn("[NVIDIA.Reflex]", generated)
-            self.assertIn("AllowFlipMetering=true", generated)
+            self.assertNotIn("AllowFlipMetering", generated)
             self.assertIn("EnableImGuiToggle=false", generated)
+
+            # The hidden Windows HDR preference must not act on its own.
+            profile.graphics.special_k.sdr_to_hdr = False
+            off = GraphicsResolver(store)._special_k_config(profile.id, profile.graphics.special_k)
+            disabled = off.read_text(encoding="utf-16")
+            self.assertIn("Use16BitSwapChain=false", disabled)
+            self.assertIn("TemporaryDesktopHDRMode=false", disabled)
 
     def test_special_k_rejects_paper_white_above_peak_brightness(self):
         with self.assertRaises(ValueError):

@@ -51,7 +51,6 @@ class SpecialKConfig(ManagedPackageConfig):
     hdr_peak_brightness_nits: int = Field(default=1000, ge=80, le=10000)
     hdr_paper_white_nits: int = Field(default=203, ge=80, le=1000)
     temporary_windows_hdr: bool = False
-    experimental_smooth_motion: bool = False
 
     @model_validator(mode="after")
     def validate_hdr_luminance(self):

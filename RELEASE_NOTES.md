@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v1.1.0
+
+**Special K.** Companion now applies the profile's SDR-to-HDR settings each time Special K loads, even when it has a saved profile. Turning off conversion also turns off the temporary Windows HDR request. The Smooth Motion option has been removed.
+
+**Neural Rendering.** The section starts collapsed in the profile editor. Select Neural Rendering in the navigation bar to open it.
+
 ## v1.0.2-beta
 
 **Display calibration.** When automatic calibration is enabled, Companion stops scaling and starts calibration if it detects the wrong GPU or display. It skips automatic calibration while the PC is idle.

@@ -2047,11 +2047,6 @@ class CompanionWebSocketServer:
                     )
                     if not prof.is_default:
                         prof.lossless_profile_title = prof.name if has_target else None
-                    if (
-                        prof.graphics.special_k.experimental_smooth_motion
-                        and not self.automation.gpu_router.detect().get("hasNvidia")
-                    ):
-                        raise ValueError("NVIDIA Smooth Motion requires a detected NVIDIA GPU")
                     reshade_enabled = prof.graphics.reshade.enabled or bool(prof.reshade and prof.reshade.enabled)
                     reshade_was_enabled = previous and (previous.graphics.reshade.enabled or bool(previous.reshade and previous.reshade.enabled))
                     if reshade_enabled and not reshade_was_enabled:

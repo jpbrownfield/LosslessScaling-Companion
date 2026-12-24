@@ -167,18 +167,22 @@ class NativeProfileEditorContractTests(unittest.TestCase):
         )
         self.assertIn("implementation: dlss5Enabled ? 'lsp_neural_render' : 'disabled'", self.html)
 
-    def test_profile_navigation_covers_disclosures_and_static_neural_rendering_controls(self):
+    def test_profile_navigation_covers_all_disclosures(self):
         panels = re.findall(r'<details id="(profile\w+Panel)" class="settings-group profile-settings-group profile-major-panel"', self.html)
-        self.assertEqual(len(panels), 5)
-        self.assertNotIn("profileAddonsPanel", panels)
-        self.assertIn('<section id="profileAddonsPanel"', self.html)
-        for panel_id in [*panels, "profileAddonsPanel"]:
+        self.assertEqual(len(panels), 6)
+        self.assertIn("profileAddonsPanel", panels)
+        for panel_id in panels:
             self.assertIn(f'data-profile-section-link="{panel_id}" aria-controls="{panel_id}"', self.html)
         self.assertIn('<summary class="settings-group-title">Lossless Scaling Profile Settings</summary>', self.html)
-        self.assertIn('id="neuralRenderingTitle" class="settings-group-title" tabindex="-1">Neural Rendering</h3>', self.html)
+        self.assertIn('<summary class="settings-group-title">Neural Rendering</summary>', self.html)
         self.assertIn("initializeProfileSections(nativeDefaultAlias)", self.html)
         self.assertIn('aria-label="Profile settings sections"', self.html)
         self.assertIn('revealProfileSetting(node)', self.html)
+
+    def test_special_k_fields_are_borderless_and_smooth_motion_is_retired(self):
+        self.assertIn("#specialKFields { border: 0;", self.html)
+        self.assertNotIn("specialKSmoothMotion", self.html)
+        self.assertNotIn("experimental_smooth_motion", self.html)
 
     def test_legacy_neural_render_profile_controls_are_removed(self):
         self.assertNotIn('id="dlss5Enabled"', self.html)

@@ -608,7 +608,7 @@ class ProfileEffectsTests(unittest.TestCase):
                 self.assertEqual(windows.minimize_others_on_target_monitor.call_count, count)
             windows.restore_managed_windows.assert_not_called()
 
-    def test_smooth_motion_targets_lossless_scaling_profile_and_is_disabled_on_exit(self):
+    def test_legacy_special_k_smooth_motion_does_not_change_driver_settings(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             executable = root / "LosslessScaling.exe"
@@ -638,13 +638,7 @@ class ProfileEffectsTests(unittest.TestCase):
                 suppress_auto_scale=True,
             )
 
-            self.assertEqual(
-                nvidia.set_lossless_scaling_smooth_motion.call_args_list,
-                [
-                    unittest.mock.call(str(executable), True),
-                    unittest.mock.call(str(executable), False),
-                ],
-            )
+            nvidia.set_lossless_scaling_smooth_motion.assert_not_called()
 
     @patch("companion.services.automation.ReshadeManager.trigger_reshade_reload")
     @patch("companion.services.automation.InputSimulator.trigger_hotkey", return_value=True)

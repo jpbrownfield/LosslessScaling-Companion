@@ -22,7 +22,6 @@ function editor() {
   }
   const panels = ids.map((id, index) => {
     const panel = element(id);
-    if (id === 'profileAddonsPanel') delete panel.open;
     panel.top = index * 300;
     panel.summary = element(`${id}-summary`);
     panel.querySelector = () => panel.summary;
@@ -51,16 +50,16 @@ function editor() {
   return {context, panels, buttons, content, header};
 }
 
-test('header navigation focuses the static Neural Rendering heading without creating a disclosure', () => {
+test('Neural Rendering starts collapsed and navigation opens and focuses its summary', () => {
   const {panels, buttons, content} = editor();
-  assert.deepEqual(panels.map(panel => panel.open), [true, true, undefined, false, false]);
+  assert.deepEqual(panels.map(panel => panel.open), [true, true, false, false, false]);
   buttons[2].events.click[0]();
-  assert.equal(panels[2].open, undefined);
+  assert.equal(panels[2].open, true);
   assert.equal(panels[0].open, true);
   assert.equal(panels[2].scrolled.block, 'start');
   assert.equal(panels[2].summary.focused.preventScroll, true);
   assert.equal(buttons[2].attributes['aria-current'], 'location');
-  assert.equal(buttons[2].attributes['aria-expanded'], undefined);
+  assert.equal(buttons[2].attributes['aria-expanded'], 'true');
   assert.equal(buttons[0].attributes['aria-current'], undefined);
   assert.equal(content.properties['--profile-header-height'], '125px');
 });
@@ -73,7 +72,7 @@ test('arrow, Home and End keys move navigation focus without changing panel sett
     assert.ok(buttons[target].focused);
   }
   assert.equal(prevented, 4);
-  assert.deepEqual(panels.map(panel => panel.open), [true, true, undefined, false, false]);
+  assert.deepEqual(panels.map(panel => panel.open), [true, true, false, false, false]);
 });
 
 test('invalid settings reveal all enclosing disclosures and update the navigation', () => {
@@ -100,8 +99,11 @@ test('scroll tracking follows the section beneath the sticky header and the last
 
 test('reopening a profile resets its view without duplicating event handlers', () => {
   const {context, panels, buttons, content} = editor();
+  buttons[2].events.click[0]();
   buttons[4].events.click[0]();
   context.initializeProfileSections();
+  assert.equal(panels[2].open, false);
+  assert.equal(buttons[2].attributes['aria-expanded'], 'false');
   assert.equal(panels[4].open, false);
   assert.equal(content.scrollTop, 0);
   assert.equal(buttons[0].attributes['aria-current'], 'location');

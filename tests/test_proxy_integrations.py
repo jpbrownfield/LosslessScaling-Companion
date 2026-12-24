@@ -46,5 +46,5 @@ class RetiredHostTests(unittest.TestCase):
         self.assertFalse(profile.graphics.reshade.enabled)
         self.assertEqual(profile.rtss.limit_method, "nvidia_reflex")
         self.assertTrue(profile.graphics.special_k.sdr_to_hdr)
-        self.assertTrue(profile.graphics.special_k.experimental_smooth_motion)
+        self.assertNotIn("experimental_smooth_motion", data["graphics"]["special_k"])
         self.assertEqual(Profile.model_validate(data).model_dump(), data)

@@ -273,7 +273,7 @@
     .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
     .integration-section { margin: 16px 0; border-top: 1px solid var(--card-border); padding-top: 12px; }
     .integration-section.disabled { opacity: 0.48; }
-    .integration-section fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+    .integration-section fieldset, #specialKFields { border: 0; padding: 0; margin: 0; min-width: 0; }
     .profile-addon-section { margin: 16px 0; padding: 14px; border: 1px solid var(--card-border); border-radius: 9px; background: var(--surface-bg); }
     .profile-addon-section.disabled { opacity: 0.48; }
     .profile-settings-group { margin: 16px 0; overflow: hidden; }
@@ -309,7 +309,6 @@
     .native-extra-row code { color: var(--text-muted); overflow-wrap: anywhere; }
     .native-extra-row input { width: 100%; padding: 8px 10px; background: var(--input-bg); border: 1px solid var(--card-border); border-radius: 6px; color: #fff; }
     .profile-warning { margin: 4px 0 14px; padding: 10px 12px; border: 1px solid rgba(245, 158, 11, 0.55); border-radius: 7px; background: rgba(245, 158, 11, 0.1); color: #fcd34d; font-size: 12px; line-height: 1.45; }
-    .experimental-label::after { content: "EXPERIMENTAL"; margin-left: 7px; padding: 2px 5px; border: 1px solid rgba(56,189,248,.45); border-radius: 4px; color: var(--accent); font-size: 9px; font-weight: 800; }
     a { color: var(--accent); }
     @media (max-width: 1050px) { .native-settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     @media (max-width: 760px) { .ls-settings-board, .profile-basics-grid { grid-template-columns: 1fr; } .profile-basics-grid { grid-template-areas: "name" "auto" "type" "path"; } }
@@ -526,8 +525,6 @@
     #addonScalingFields { grid-template-columns:minmax(0,1fr); }
     fieldset.addon-card { margin:0; min-inline-size:0; }
     .addon-vendor-note { color:var(--text-muted); font-size:12px; margin:8px 0; }
-    .vendor-settings { min-width:0; border:0; margin:0; padding:0; }
-    .vendor-settings[aria-disabled="true"] label { opacity:.5; }
     .addon-card[aria-disabled="true"] > :not(.addon-vendor-note),
     .addon-field-group[aria-disabled="true"] > summary { opacity:.5; filter:grayscale(1); }
     .addon-field-group { margin-top:16px; }
@@ -1242,15 +1239,15 @@
           </div>
         </details>
 
-        <section id="profileAddonsPanel" class="settings-group profile-settings-group profile-major-panel" aria-labelledby="neuralRenderingTitle">
-          <h3 id="neuralRenderingTitle" class="settings-group-title" tabindex="-1">Neural Rendering</h3>
+        <details id="profileAddonsPanel" class="settings-group profile-settings-group profile-major-panel">
+          <summary class="settings-group-title">Neural Rendering</summary>
           <div class="settings-group-content">
             <p id="addonHostNotice" class="profile-warning" hidden>Enable the add-on host in Add-ons to use Neural Rendering.</p>
             <div id="addonEditorCards"></div>
             <span id="addonEditorStatus" class="addon-editor-status" role="status" aria-live="polite"></span>
             <p id="addonShortcutHint" class="addon-shortcut-hint"></p>
           </div>
-        </section>
+        </details>
 
         <details id="profileReshadePanel" class="settings-group profile-settings-group profile-major-panel">
           <summary class="settings-group-title">ReShade</summary>
@@ -1316,20 +1313,15 @@
             <fieldset id="specialKFields" disabled>
               <div class="form-group checkbox-group"><input id="specialKSdrToHdr" type="checkbox"><label for="specialKSdrToHdr">SDR-to-HDR conversion</label></div>
               <div id="specialKHDRSettings" hidden>
-                <div id="specialKHDRWarning" class="profile-warning"><strong>Use only with an SDR application.</strong> Do not also enable ReShade tone mapping; stacking tone mappers can clip highlights and distort color.</div>
+                <div id="specialKHDRWarning" class="profile-warning"><strong>Use an SDR source.</strong> Turn on Windows HDR for the output display or use the temporary option below. Leave other SDR-to-HDR effects off.</div>
                 <div class="form-row">
                   <div class="form-group"><label>HDR Peak Brightness (nits)</label><input id="specialKPeakBrightness" type="number" value="1000" min="80" max="10000" step="10"></div>
                   <div class="form-group"><label>HDR Paper White (nits)</label><input id="specialKPaperWhite" type="number" value="203" min="80" max="1000" step="1"></div>
                 </div>
-                <div class="form-group checkbox-group"><input id="specialKTemporaryWindowsHdr" type="checkbox"><label for="specialKTemporaryWindowsHdr">Temporarily enable Windows HDR while scaling</label></div>
+                <div class="form-group checkbox-group"><input id="specialKTemporaryWindowsHdr" type="checkbox"><label for="specialKTemporaryWindowsHdr">Temporarily enable Windows HDR while Lossless Scaling is running</label></div>
               </div>
-              <fieldset class="vendor-settings" data-addon-vendor="NVIDIA" disabled>
-              <div class="form-group checkbox-group"><input id="specialKSmoothMotion" type="checkbox"><label for="specialKSmoothMotion" class="experimental-label">NVIDIA Smooth Motion</label></div>
-              <p class="item-sub" style="white-space:normal;margin:-6px 0 0 24px">Creates or updates an NVIDIA application profile for LosslessScaling.exe only, and enables Special K's required flip-metering path. Global NVIDIA settings are not changed.</p>
-              <p id="specialKSmoothMotionAvailability" class="item-sub" style="white-space:normal;margin:5px 0 0 24px"></p>
-              </fieldset>
             </fieldset>
-            <p class="item-sub" style="white-space:normal;margin-top:10px">Special K is independent of Companion Addon Host. Import it once, then enable it per profile.</p>
+            <p class="item-sub" style="white-space:normal;margin-top:10px">Install Special K and enable Companion Addon Host in Add-ons. Changes take effect the next time scaling starts.</p>
         </div>
         </details>
 
@@ -3200,12 +3192,6 @@
       document.getElementById('specialKSettings').classList.toggle('disabled', !enabled);
       document.getElementById('specialKFields').disabled = !enabled;
       document.getElementById('specialKHDRSettings').hidden = !document.getElementById('specialKSdrToHdr').checked;
-      const hasNvidia = addonVendorDetected('NVIDIA');
-      const smoothMotion = document.getElementById('specialKSmoothMotion');
-      smoothMotion.disabled = !enabled || !hasNvidia;
-      document.getElementById('specialKSmoothMotionAvailability').textContent = hasNvidia
-        ? 'NVIDIA GPU detected.'
-        : 'Unavailable because no NVIDIA GPU was detected.';
     }
 
     function requestProcesses() {
@@ -4158,7 +4144,7 @@
       if ('open' in panel) panel.open = true;
       measureProfileHeader();
       panel.scrollIntoView({block: 'start', behavior: 'instant'});
-      panel.querySelector(':scope > summary, :scope > h3').focus({preventScroll: true});
+      panel.querySelector(':scope > summary').focus({preventScroll: true});
       setActiveProfileSection(id);
     }
 
@@ -4315,7 +4301,6 @@
         document.getElementById('specialKPeakBrightness').value = specialK.hdr_peak_brightness_nits == null ? 1000 : specialK.hdr_peak_brightness_nits;
         document.getElementById('specialKPaperWhite').value = specialK.hdr_paper_white_nits == null ? 203 : specialK.hdr_paper_white_nits;
         document.getElementById('specialKTemporaryWindowsHdr').checked = !!specialK.temporary_windows_hdr;
-        document.getElementById('specialKSmoothMotion').checked = !!specialK.experimental_smooth_motion;
       } else {
         document.getElementById('modalTitle').textContent = 'Create Profile';
         document.getElementById('profileId').value = '';
@@ -5766,8 +5751,7 @@
               sdr_to_hdr: document.getElementById('specialKSdrToHdr').checked,
               hdr_peak_brightness_nits: Number(document.getElementById('specialKPeakBrightness').value),
               hdr_paper_white_nits: Number(document.getElementById('specialKPaperWhite').value),
-              temporary_windows_hdr: document.getElementById('specialKTemporaryWindowsHdr').checked,
-              experimental_smooth_motion: document.getElementById('specialKSmoothMotion').checked
+              temporary_windows_hdr: document.getElementById('specialKTemporaryWindowsHdr').checked
             }
           },
           dll_overrides: dllOverrides

@@ -4263,27 +4263,6 @@ class AutomationController:
                             f"display {gpu_route.get('lsDisplayId')} for "
                             f"'{profile.name if profile else 'Default'}'",
                             kind="info", anchor_hwnd=target_hwnd)
-            smooth_motion = bool(
-                profile
-                and profile.graphics.special_k.enabled
-                and profile.graphics.special_k.experimental_smooth_motion
-            )
-            previous_smooth_motion = bool(
-                previous
-                and previous.graphics.special_k.enabled
-                and previous.graphics.special_k.experimental_smooth_motion
-            )
-            if smooth_motion or previous_smooth_motion:
-                changed = self.nvidia_profile_manager.set_lossless_scaling_smooth_motion(
-                    configured_exe, smooth_motion
-                )
-                if changed:
-                    self.asset_store.audit(
-                        "nvidia_application_profile_updated",
-                        executable=str(Path(configured_exe).resolve()),
-                        setting="smooth_motion",
-                        enabled=smooth_motion,
-                    )
             if profile:
                 self.addon_configs.mark_applied(profile)
                 if notify_overlay and getattr(profile, "addon_config", None):
