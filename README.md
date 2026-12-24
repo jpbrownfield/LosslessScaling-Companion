@@ -1,8 +1,8 @@
 # LS Companion
 
-LS Companion is a Windows tray app for [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/). **Each game can have its own ReShade preset and Addon Manager settings.** Companion applies them when you start scaling and saves changes you make in the overlay back to that game's profile.
+LS Companion is a Windows tray app for [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) that allows e**ach game to have its own ReShade preset and Addon Manager settings.** Companion applies them when you start scaling and saves changes you make in the new custom overlay back to that game's profile.
 
-Two games can share a ReShade preset and use different sharpening strengths. You can also enable Neural Rendering or Special K for just one game. The add-ons run inside a private copy of Lossless Scaling. Companion leaves your game folders and original Lossless Scaling installation alone.
+The add-ons/Reshade run inside a private copy of Lossless Scaling. Companion leaves your game folders and original Lossless Scaling installation alone.
 
 [Download the latest Windows installer](https://github.com/jpbrownfield/LosslessScaling-Companion/releases/latest/download/LosslessCompanion-Setup-x64.exe) · [Release notes](RELEASE_NOTES.md) · [Detailed guide](docs/reference.md)
 
@@ -10,7 +10,7 @@ Two games can share a ReShade preset and use different sharpening strengths. You
 
 1. Install Lossless Scaling and run it once. You'll need your own copy.
 2. Install LS Companion and open the dashboard from the tray. Select your Lossless Scaling executable if prompted. Companion imports your existing profiles on first launch.
-3. For add-ons, install **Companion Addon Host** under **Add-ons** and turn on **Available to profiles**. Install ReShade here too if you want to use shaders.
+3. For add-ons, install **Companion Addon Host** under **Add-ons** and turn on **Available to profiles**. Install ReShade/Special K here too if you want to use shaders.
 4. In **Profiles**, choose a game or use **Quick Add Profile** from the tray for a running game. Pick a ReShade preset and the add-ons you want for that game.
 5. Use your scaling hotkey or **Scale Now**. Turn on **Automatically scale this application** to start scaling when the game gets focus.
 
@@ -28,7 +28,7 @@ While scaling, press **Ctrl+Home** to open the Companion overlay. Then press **E
 - **RTSS.** Create a frame limit for the game. Use a fixed cap or let Companion adjust it to reserve GPU capacity for Lossless Scaling. The default reserve is 15%.
 - **Monitoring and benchmarks.** **Debug** graphs source and scaled FPS, RTSS adjustments and GPU usage for the game and Lossless Scaling. Live profiling runs only while the tab is open. **Benchmark** compares frame rates and pacing across configurations. Install PresentMon from the benchmark page for FPS measurements.
 - **Streaming.** During a Sunshine or Apollo session, Companion can use the encoder GPU for scaling and keep your selected output display. It restores your normal GPU choice after disconnect.
-- **Other triggers.** Start scaling when Process Lasso enters Performance Mode. For fullscreen browser video, download the [source archive](https://github.com/jpbrownfield/LosslessScaling-Companion/archive/refs/heads/main.zip), extract it and load `extension/` as an unpacked extension in Chrome's developer mode.
+- **Other triggers.** Start scaling when Process Lasso enters Performance Mode. Turns off Gloam when HDR content is being scaled.
 
 Companion runs in the tray when you close the dashboard. It stores private copies of Lossless Scaling under `%LOCALAPPDATA%\LSCompanion`. Profiles that use the same program files share an installation. Check **Debug** for scaling errors and **Settings** for updates.
 
@@ -49,4 +49,4 @@ node tests/check_javascript.js
 node --test --test-isolation=none tests/test_*.js
 ```
 
-See [AGENTS.md](AGENTS.md) for the release process, [SECURITY.md](SECURITY.md) for security reports and [third-party notices](THIRD_PARTY_NOTICES.md) for licenses. The bundled host is based on [FriedSnowman's Addon Manager](https://github.com/FriedSnowman/ls-addon-manager), a fork of Echo-Storm's manager and FrankBarretta's LosslessProxy.
+See [AGENTS.md](AGENTS.md) for the release process, [SECURITY.md](SECURITY.md) for security reports and [third-party notices](THIRD_PARTY_NOTICES.md) for licenses. The bundled host is based on [FriedSnowman&#39;s Addon Manager](https://github.com/FriedSnowman/ls-addon-manager), a fork of Echo-Storm's manager and FrankBarretta's LosslessProxy.
