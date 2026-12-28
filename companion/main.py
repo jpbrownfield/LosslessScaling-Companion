@@ -207,6 +207,7 @@ class CompanionApplication:
         self._shutdown_watchdog_started = False
         self._native_auto_scale_enforced = False
         self._next_native_auto_scale_check = 0.0
+        self._ls_startup_recheck_at = None
         self.tray = CompanionTrayIcon(
             self.profile_manager,
             self.state,
@@ -346,6 +347,23 @@ class CompanionApplication:
                         or self.state.gpu_mapping_in_progress):
                     time.sleep(0.5)
                     continue
+                if (self._ls_startup_recheck_at is not None
+                        and time.monotonic() >= self._ls_startup_recheck_at):
+                    due = self._ls_startup_recheck_at
+                    self._ls_startup_recheck_at = None
+                    # A profile switch can change the managed path. Re-read it
+                    # under the automation lock, and never catch up long after login.
+                    with self.automation._lock:
+                        if (self.running and time.monotonic() - due < 10
+                                and not self.state.benchmark_mode_active
+                                and not self.state.gpu_mapping_in_progress
+                                and not self.state.update_in_progress):
+                            self.process_watcher.start_lossless_runtime(recheck=True)
+                elif self._ls_startup_recheck_at is None and self.process_watcher.close_manual_lossless_instances():
+                    self.tray._notify(
+                        "Running Lossless Scaling manually will conflict with LS Companion. "
+                        "Please close LS companion if you want to use Lossless Scaling manually."
+                    )
                 if (
                     not self._settings_backup_ready
                     and time.monotonic() >= self._next_settings_backup_check
@@ -467,15 +485,10 @@ class CompanionApplication:
         except (OSError, ValueError, RuntimeError):
             logger.exception("Could not refresh persisted GPU selections at startup")
 
-        # Check / Launch Lossless Scaling
-        self._native_auto_scale_enforced = bool(
-            not self.profile_manager.repair_session
-            and
-            self.profile_manager.config.lossless_control_configured
-            and self.process_watcher.enforce_helper_scaling_control()
-        )
         if not self.profile_manager.repair_session:
-            self.process_watcher.launch_lossless_scaling_if_needed()
+            self._native_auto_scale_enforced = self.process_watcher.start_lossless_runtime()
+            if not self.simulation_mode and self.profile_manager.config.auto_launch_lossless_scaling:
+                self._ls_startup_recheck_at = time.monotonic() + 10.0
             self.hotkey_listener.start()
             self.process_watcher.start_cursor_recovery()
 

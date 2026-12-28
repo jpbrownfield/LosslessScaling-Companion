@@ -14,6 +14,52 @@ def _unique(prefix="test"):
 
 
 class SingleInstanceGuardTests(unittest.TestCase):
+    def test_ls_startup_recheck_runs_once_and_expires_after_a_long_pause(self):
+        import threading
+        from unittest.mock import Mock, call
+        from companion.core.state import AppState
+        from companion.main import CompanionApplication
+
+        for ticks, expected in [([9, 10, 11, 30], 1), ([60, 61], 0)]:
+            with self.subTest(ticks=ticks), patch("companion.main.time") as clock, \
+                    patch("companion.main.maintain_runtime_logs"), patch("companion.main.threading.Thread"):
+                app = CompanionApplication()
+                app.simulation_mode = False
+                app.profile_manager = Mock(repair_session=False)
+                app.profile_manager.config.auto_launch_lossless_scaling = True
+                app.profile_manager.config.lossless_control_configured = False
+                app.state = AppState()
+                app.automation = Mock(_lock=threading.RLock())
+                app._settings_backup_ready = True
+                app._instance_guard = None
+                app.tray = Mock()
+                app.hotkey_listener = Mock()
+                app.process_watcher = Mock()
+                app.process_watcher.close_manual_lossless_instances.side_effect = [True, False]
+                app.process_lasso_monitor = Mock()
+                app.ls_inspector = Mock()
+                app.dynamic_limiter = Mock()
+                app._observe_scaling_target = Mock()
+                clock.monotonic.return_value = 0
+                app._run()
+                startup = app.process_watcher.start_lossless_runtime
+                startup.assert_called_once_with()
+                self.assertEqual(app._ls_startup_recheck_at, 10)
+                for tick in ticks:
+                    app.running = True
+                    clock.monotonic.return_value = tick
+                    clock.sleep.side_effect = lambda _: setattr(app, "running", False)
+                    app._run_process_monitor()
+                    if tick < 10:
+                        startup.assert_called_once_with()
+                    if tick <= 10:
+                        app.tray._notify.assert_not_called()
+                self.assertEqual(startup.call_args_list, [call()] + [call(recheck=True)] * expected)
+                app.tray._notify.assert_called_once_with(
+                    "Running Lossless Scaling manually will conflict with LS Companion. "
+                    "Please close LS companion if you want to use Lossless Scaling manually."
+                )
+
     def test_update_reopens_dashboard_only_after_server_starts(self):
         from unittest.mock import AsyncMock, Mock
         from companion.main import CompanionApplication

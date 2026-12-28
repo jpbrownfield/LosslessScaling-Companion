@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v1.2.1-beta
+
+**Lossless Scaling launches.** Companion closes conflicting copies of Lossless Scaling silently at startup. If you launch Lossless Scaling manually afterward, Companion closes that copy and shows a tray notification. Exit Companion first to run Lossless Scaling on its own.
+
+**Help.** The new Help tab below Settings walks you through setting the scaling shortcut, calibrating displays, installing add-ons and creating profiles from the dashboard or tray. It also shows your overlay shortcuts and answers common setup questions.
+
 ## v1.2.0
 
 **Profile upscaling.** The editor greys out the DLSS, FSR and XeSS add-ons until you install and enable Companion Addon Host in Add-ons. Existing selections stay saved. Lossless Scaling's built-in FSR remains available.

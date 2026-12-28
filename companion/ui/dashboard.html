@@ -97,6 +97,26 @@
     .settings-column > .form-group { margin: 0; }
     .settings-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
     .settings-area { grid-column: 1 / -1; display: grid; gap: 24px; }
+    .help-panel { max-width: 880px; }
+    .help-panel .settings-group + .settings-group { margin-top: 24px; }
+    .help-panel .settings-group-title { font-size: 16px; }
+    .help-steps { margin: 0; padding: 0; counter-reset: step; list-style: none; }
+    .help-steps li, .help-panel details { border-top: 1px solid var(--card-border); }
+    .help-steps li { position: relative; padding: 17px 20px 17px 60px; counter-increment: step; }
+    .help-steps li::before { content: counter(step); position: absolute; left: 18px; top: 14px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #0284c71c; color: #7dd3fc; font-weight: 650; }
+    .help-steps li, .help-panel summary { font-size: 14px; line-height: 1.5; font-weight: 600; }
+    .help-panel summary { cursor: pointer; padding: 14px 20px; }
+    .help-panel summary:hover, .help-panel summary::marker, .help-panel details[open] summary { color: #7dd3fc; }
+    .help-panel :is(li, details) p { max-width: 85ch; margin: 6px 0 0; color: #bec9d9; font-size: 13px; line-height: 1.65; font-weight: 400; overflow-wrap: anywhere; }
+    .help-panel details p { margin: 0; padding: 0 20px 16px; }
+    .help-panel strong { color: var(--text); font-weight: 600; }
+    .help-panel [data-help-target] { padding: 0; border: 0; background: transparent; color: #7dd3fc; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+    .help-panel [data-help-target]:hover { color: var(--text); }
+    @media (max-width: 650px) {
+      .help-steps li { padding: 14px 12px 14px 46px; }
+      .help-steps li::before { left: 11px; top: 13px; width: 24px; height: 24px; }
+      .help-panel summary, .help-panel details p { padding-inline: 12px; }
+    }
     .profiles-panel .profile-list { max-height: none; overflow: visible; }
     .process-picker-content { width: 720px; }
     .process-picker-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
@@ -509,7 +529,7 @@
     .addon-notes a { color:var(--accent); }
     .addon-editor-status { display:block; margin-top:12px; color:var(--text-muted); font-size:12px; }
     .addon-shortcut-hint { margin:16px 0 0; padding-top:14px; border-top:1px solid var(--card-border); font-size:13px; line-height:1.7; color:var(--text-muted); }
-    .addon-shortcut-hint kbd { display:inline-block; padding:1px 7px; border:1px solid var(--card-border); border-radius:5px; background:var(--input-bg); color:var(--text); font-family:inherit; font-weight:600; font-size:12px; white-space:nowrap; }
+    .addon-shortcut-hint kbd, .help-panel kbd { display:inline-block; padding:1px 7px; border:1px solid var(--card-border); border-radius:5px; background:var(--input-bg); color:var(--text); font-family:inherit; font-weight:600; font-size:12px; white-space:nowrap; }
     #addonEditorCards .ls-switch input:checked + .ls-switch-track,
     .addon-host-toggle .ls-switch input:checked + .ls-switch-track { background:var(--primary); }
     #profileModal .profile-settings-group { scroll-margin-top:calc(var(--profile-header-height, 130px) + 16px); }
@@ -642,6 +662,14 @@
         </div>
       </div>
       <div class="dashboard-nav-group">
+      <button class="dashboard-nav-btn" type="button" data-dashboard-panel="help" aria-controls="helpPanel dashboard-subsections-help" aria-pressed="false" title="Help">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2.4-3 4.5M12 17h.01"/></svg><span class="nav-label">Help</span>
+      </button>
+        <div id="dashboard-subsections-help" class="section-nav-subsections" aria-hidden="true" inert>
+          <div class="section-nav-inner"><nav class="section-nav-links" aria-label="Help subsections"></nav></div>
+        </div>
+      </div>
+      <div class="dashboard-nav-group">
       <button class="dashboard-nav-btn" type="button" data-dashboard-panel="lossless-addons" aria-controls="losslessAddonsPanel dashboard-subsections-lossless-addons" aria-pressed="false" title="Add-ons">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 3v7M14 6.5h7"/></svg><span class="nav-label">Add-ons</span>
       </button>
@@ -707,7 +735,7 @@
           <h2 class="settings-group-title">Controls &amp; overlay</h2>
           <div class="settings-group-content">
             <section class="general-settings-section" aria-label="Scaling shortcut">
-              <h3>Scaling shortcut</h3>
+              <h3 id="scalingShortcutHeading">Scaling shortcut</h3>
               <div class="form-group checkbox-group"><input id="overrideLosslessHotkey" type="checkbox"><label for="overrideLosslessHotkey">Use Companion to handle the scaling shortcut</label></div>
               <div id="overrideHotkeySettings" class="form-row hotkey-settings">
                 <div class="form-group"><label for="overrideHotkeyKey">Scaling shortcut</label><input id="overrideHotkeyKey" type="text" value="ctrl+alt+s" maxlength="64" autocomplete="off" spellcheck="false"></div>
@@ -715,7 +743,7 @@
               <p class="item-sub" style="white-space:normal">Use this shortcut to scale the focused app with its matching profile, or Default when no profile matches. Click Set key and press the full combination.</p>
             </section>
             <section class="general-settings-section" aria-label="Overlay &amp; menu shortcuts">
-              <h3>Overlay &amp; menu shortcuts</h3>
+              <h3 id="overlayShortcutsHeading">Overlay &amp; menu shortcuts</h3>
               <div class="form-group checkbox-group section-primary-toggle"><input id="overlayIndicatorEnabled" type="checkbox" checked aria-describedby="overlayIndicatorHelp"><label for="overlayIndicatorEnabled">Show Overlay</label></div>
               <p id="overlayIndicatorHelp" class="item-sub" style="white-space:normal;margin-bottom:14px">Show toast notifications, the scaling border, and overlay controls.</p>
               <div class="form-row">
@@ -739,7 +767,7 @@
           <h2 class="settings-group-title">Display &amp; scaling</h2>
           <div class="settings-group-content">
             <section class="general-settings-section" aria-label="GPU selection">
-              <h3>GPU selection</h3>
+              <h3 id="gpuSelectionHeading">GPU selection</h3>
               <div class="form-group section-primary-field">
                 <label for="preferredScalingGpu">Default Scaling GPU</label>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
@@ -805,6 +833,78 @@
             <span aria-hidden="true">&#128465;</span> Uninstall LS Companion and delete its data
           </button>
         </div>
+      </div>
+    </section>
+
+    <section id="helpPanel" class="dashboard-section help-panel" data-collapsible-id="help" aria-labelledby="helpPanelTitle" hidden>
+      <div class="section-heading">
+        <div><h1 id="helpPanelTitle">Help</h1><p>Set up Lossless Scaling, create a game profile and adjust it while you play.</p></div>
+      </div>
+      <div class="settings-content">
+        <section class="settings-group" aria-labelledby="initialSetupHeading">
+          <h2 id="initialSetupHeading" class="settings-group-title">Initial setup</h2>
+          <ol class="help-steps">
+            <li>Run Lossless Scaling once
+              <p>Install and open Lossless Scaling (LS) before starting Companion. Companion imports your LS profiles on first launch. To bring in more later, open <button type="button" data-help-target="profilesPanelTitle">Profiles</button> and select <strong>Import from LS</strong>.</p>
+            </li>
+            <li>Override the LS hotkey
+              <p>In <button type="button" data-help-target="scalingShortcutHeading">Settings &rsaquo; Scaling shortcut</button>, turn on <strong>Use Companion to handle the scaling shortcut</strong>. Select <strong>Set key</strong> and press the full combination you want. Companion assigns F24 to LS internally, so leave that key free.</p>
+            </li>
+            <li>Calibrate your GPUs and displays
+              <p>Connect the displays you plan to use. In <button type="button" data-help-target="performanceBenchmarkPanelTitle">Benchmark</button>, find <strong>PresentMon</strong> and select <strong>Download from GitHub</strong> if it is missing.</p>
+              <p>Go to <button type="button" data-help-target="gpuSelectionHeading">Settings &rsaquo; Display &amp; scaling</button>, select <strong>Calibrate GPUs &amp; Displays</strong> and confirm. This stops active scaling. Let the test window move between displays until the result appears below the button.</p>
+            </li>
+            <li>Install the add-ons you want to use
+              <p>Skip this step for built-in LS scaling and frame generation. For add-ons, open <button type="button" data-help-target="losslessAddonsPanelTitle">Add-ons</button>. Under <strong>Companion Addon Host</strong>, select <strong>Install bundled host</strong> and turn on <strong>Available to profiles</strong>. The host includes the DLSS, FSR and XeSS upscalers.</p>
+              <p><strong>Neural Rendering</strong> requires a model. Include the NVIDIA download with the host or download it separately. For AMD, download the AMD Neural Rendering runtime.</p>
+              <p>For <strong>ReShade</strong>, select <strong>Download Full Add-On build</strong> and let Companion detect the download. For <strong>Special K</strong>, use its download button and finish installation. Select <strong>Refresh status</strong> to check what is installed.</p>
+            </li>
+            <li>Create a profile
+              <p><strong>From the dashboard</strong> &mdash; Open <button type="button" data-help-target="profilesPanelTitle">Profiles</button>, select <strong>Add Profile</strong>, find the running game and select <strong>+ Add Profile</strong> beside it. If the game is closed, choose <strong>Create Blank Profile</strong> and use <strong>Browse</strong> to select its executable.</p>
+              <p><strong>From the system tray</strong> &mdash; Start the game, right-click the LS Companion tray icon and open <strong>Quick Add Profile</strong>. Select the game to create its profile. Open the dashboard and choose <strong>Edit</strong> beside the new profile.</p>
+            </li>
+            <li>Choose settings for this game
+              <p>Under <strong>Profile &amp; matching</strong>, check the program path and turn on <strong>Auto-Scale</strong> if you want scaling to start when the game gets focus. In <strong>Lossless Scaling</strong>, choose capture, frame generation, scaling type, preferred GPU and output display.</p>
+              <p>Choose a manager add-on under <strong>Scaling &rsaquo; Type</strong> to see its controls. Expand <strong>Neural Rendering</strong> to enable it and set resolution. In <strong>ReShade</strong>, select a preset, use <strong>New</strong> to make one or <strong>Browse</strong> to import one. Changes save automatically.</p>
+            </li>
+            <li>Test scaling and adjust the overlay
+              <p>Focus the game and press your scaling shortcut. Alternatively, select <strong>Scale Now (5s)</strong> and switch to the game before the countdown ends.</p>
+              <p id="helpOverlayInstructions">While scaling, open the Companion overlay first, then open ReShade or Addon Manager to adjust this profile.</p>
+              <p>Review or change your keys in <button type="button" data-help-target="overlayShortcutsHeading">Settings &rsaquo; Overlay &amp; menu shortcuts</button>.</p>
+            </li>
+          </ol>
+        </section>
+        <section class="settings-group" aria-labelledby="faqHeading">
+          <h2 id="faqHeading" class="settings-group-title">Frequently asked questions</h2>
+          <details>
+            <summary>Why does the shortcut use the default profile?</summary>
+            <p>Companion uses the default when the focused window has no match. In Profiles, edit the game's profile and check that the program path points to the game itself. Launchers often run a different executable.</p>
+          </details>
+          <details>
+            <summary>Why is my game missing from Add Profile?</summary>
+            <p>Start the game, clear <strong>Active windows only</strong> and select <strong>Refresh</strong>. Search for the executable name or window title. You can also use <strong>Create Blank Profile</strong> to choose the file directly.</p>
+          </details>
+          <details>
+            <summary>Why are DLSS, FSR or XeSS greyed out?</summary>
+            <p>Check that Companion Addon Host is installed, up to date and available to profiles. DLSS also requires an NVIDIA GPU. <strong>FSR (LS built-in)</strong> works without the host.</p>
+          </details>
+          <details>
+            <summary>Why did my capture method change to WGC?</summary>
+            <p>Neural Rendering requires WGC. To use DXGI, turn off Neural Rendering in the profile, then select DXGI as the capture method.</p>
+          </details>
+          <details>
+            <summary>Will overlay changes affect my other games?</summary>
+            <p>Companion saves ReShade adjustments and Addon Manager settings to the active scaling profile. Two games can share a ReShade preset and keep different settings. To change the shared preset itself, use <strong>Add-ons &rsaquo; Shader presets</strong>.</p>
+          </details>
+          <details>
+            <summary>Why did scaling stop and calibration start?</summary>
+            <p>Automatic calibration stops scaling if Companion detects the wrong GPU or display while you are using the PC. To run it manually only, clear <strong>Automatically calibrate GPUs and displays</strong> in Settings.</p>
+          </details>
+          <details>
+            <summary>Where can I check a failed scaling request?</summary>
+            <p>Open <button type="button" data-help-target="testingPanelTitle">Debug</button> and check the log for the requested window and the result. The live graphs collect samples only while Debug is open.</p>
+          </details>
+        </section>
       </div>
     </section>
 
@@ -2349,6 +2449,7 @@
       for (const [id, key] of [['overlayToggleHotkey', 'overlay_toggle'], ['overlayProfileEditorHotkey', 'profile_editor'], ['overlayAddonManagerHotkey', 'addon_manager'], ['overlayPerformanceGraphHotkey', 'performance_graph'], ['overlaySpecialKPanelHotkey', 'special_k_panel']]) {
         document.getElementById(id).value = overlayHotkeys[key];
       }
+      renderHelpOverlayInstructions();
       renderGpuRoutingSettings();
       const reshadeHdr = controlSettings.reshadeHdr || {};
       document.getElementById('reshadeSdrWhiteNits').value = reshadeHdr.sdrWhiteNits || 400;
@@ -3843,6 +3944,36 @@
       }
     }
 
+    function overlayKeycap(binding) {
+      const key = document.createElement('kbd');
+      const labels = {pageup: 'Page Up', pagedown: 'Page Down', capslock: 'Caps Lock',
+        printscreen: 'Print Screen', scrolllock: 'Scroll Lock', numlock: 'Num Lock', oem102: 'ISO key'};
+      key.textContent = binding.split('+').map(part => {
+        const name = part.trim().toLowerCase();
+        const label = name.charAt(0).toUpperCase() + name.slice(1);
+        return labels[name] || (['add', 'subtract', 'multiply', 'divide', 'decimal', 'separator'].includes(name)
+          ? 'Numpad ' + label : label);
+      }).join('+');
+      return key;
+    }
+
+    function renderHelpOverlayInstructions() {
+      const hint = document.getElementById('helpOverlayInstructions');
+      const bindings = controlSettings?.overlayHotkeys;
+      const overlay = bindings?.overlay_toggle ?? 'ctrl+home';
+      const manager = bindings?.addon_manager ?? 'insert';
+      const reshade = controlSettings?.reshadeOverlayHotkey ?? 'end';
+      if (controlSettings?.overlayIndicatorEnabled === false || !overlay) {
+        hint.textContent = 'To adjust add-ons while scaling, turn on Show Overlay and set a Companion overlay shortcut in Settings.';
+        return;
+      }
+      hint.replaceChildren('While scaling, press ', overlayKeycap(overlay), ' to open the Companion overlay.');
+      if (manager) hint.append(' Press ', overlayKeycap(manager), ' for Addon Manager.');
+      else hint.append(' Set an Advanced add-on panel shortcut in Settings to open Addon Manager.');
+      if (reshade) hint.append(' Press ', overlayKeycap(reshade), ' for the ReShade menu.');
+      else hint.append(' Set a ReShade configuration menu shortcut in Settings to open ReShade.');
+    }
+
     function renderAddonShortcutHint() {
       const hint = document.getElementById('addonShortcutHint');
       if (!hint) return;
@@ -3859,20 +3990,8 @@
         if (!manager) missing.push('set an Advanced add-on panel shortcut');
         hint.textContent = 'For more Addon Manager settings while scaling, ' + missing.join(' and ') + ' in Settings > Overlay.';
       } else {
-        const keycap = binding => {
-          const key = document.createElement('kbd');
-          const labels = {pageup: 'Page Up', pagedown: 'Page Down', capslock: 'Caps Lock',
-            printscreen: 'Print Screen', scrolllock: 'Scroll Lock', numlock: 'Num Lock', oem102: 'ISO key'};
-          key.textContent = binding.split('+').map(part => {
-            const name = part.trim().toLowerCase();
-            const label = name.charAt(0).toUpperCase() + name.slice(1);
-            return labels[name] || (['add', 'subtract', 'multiply', 'divide', 'decimal', 'separator'].includes(name)
-              ? 'Numpad ' + label : label);
-          }).join('+');
-          return key;
-        };
-        hint.append('While scaling, press ', keycap(overlay), ' to open the overlay, then ',
-          keycap(manager), ' to open Addon Manager for more settings.');
+        hint.append('While scaling, press ', overlayKeycap(overlay), ' to open the overlay, then ',
+          overlayKeycap(manager), ' to open Addon Manager for more settings.');
       }
     }
 
@@ -4820,10 +4939,11 @@
     const processModal = document.getElementById('processModal');
     const profilesPanel = document.getElementById('profilesPanel');
     const generalSettingsPanel = document.getElementById('generalSettingsPanel');
+    const helpPanel = document.getElementById('helpPanel');
     const losslessAddonsPanel = document.getElementById('losslessAddonsPanel');
     const performanceBenchmarkPanel = document.getElementById('performanceBenchmarkPanel');
     const testingPanel = document.getElementById('testingPanel');
-    const majorDashboardPanels = [profilesPanel, generalSettingsPanel, losslessAddonsPanel, performanceBenchmarkPanel, testingPanel];
+    const majorDashboardPanels = [profilesPanel, generalSettingsPanel, helpPanel, losslessAddonsPanel, performanceBenchmarkPanel, testingPanel];
     const settingsDashboardPanels = [generalSettingsPanel, losslessAddonsPanel, performanceBenchmarkPanel, testingPanel];
     const dashboardNavButtons = [...document.querySelectorAll('[data-dashboard-panel]')];
 
@@ -5010,6 +5130,20 @@
       panel.style.top = `${Math.max(12, Math.min(bell.bottom + 10, window.innerHeight - panel.offsetHeight - 12))}px`;
     }
 
+    function focusDashboardHeading(heading) {
+      heading.tabIndex = -1;
+      heading.focus({preventScroll: true});
+      heading.scrollIntoView({block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+    }
+
+    helpPanel.addEventListener('click', event => {
+      const link = event.target.closest('[data-help-target]');
+      if (!link) return;
+      const heading = document.getElementById(link.dataset.helpTarget);
+      openMajorDashboardPanel(heading.closest('.dashboard-section'));
+      focusDashboardHeading(heading);
+    });
+
     function openDashboardSubsections(panel, trigger, focusFirst = false) {
       const menu = dashboardSubsections(trigger);
       const links = menu.querySelector('.section-nav-links');
@@ -5029,9 +5163,7 @@
             if (candidate === link) candidate.setAttribute('aria-current', 'location');
             else candidate.removeAttribute('aria-current');
           });
-          heading.tabIndex = -1;
-          heading.focus({preventScroll: true});
-          heading.scrollIntoView({block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+          focusDashboardHeading(heading);
         };
         links.appendChild(link);
       });

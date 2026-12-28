@@ -80,6 +80,9 @@ class ProcessWatcher:
         self.on_scaling_target_closed = on_scaling_target_closed
         self.on_lossless_scaling_started = on_lossless_scaling_started
         self.lossless_launch_generation = 0
+        self._startup_launch_failed = False
+        self._inherited_ls_instance = None
+        self._conflict_retry_after = {}
         self._lossless_lifecycle_lock = threading.RLock()
         self.lossless_settings = lossless_settings
         self.proxy_menu = proxy_menu or AddonManagerMenuController(state)
@@ -518,6 +521,138 @@ class ProcessWatcher:
             return False
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
         return owner.value == pid
+
+    @staticmethod
+    def _windows_session(pid: int) -> Optional[int]:
+        session = wintypes.DWORD()
+        if kernel32.ProcessIdToSessionId(pid, ctypes.byref(session)):
+            return session.value
+        return None
+
+    def _other_lossless_instances(self, adopt_path: Optional[Path] = None):
+        """Find verified LS copies in this logon session that Companion did not launch."""
+        session = self._windows_session(os.getpid())
+        if session is None:
+            return []
+        # Use the runtime's resolved root, including non-default AppData locations.
+        private_installations = self.profile_manager.managed_runtime.root / "installations"
+        companion = psutil.Process()
+        others = []
+        now = time.monotonic()
+        self._conflict_retry_after = {key: until for key, until in self._conflict_retry_after.items()
+                                      if until > now}
+        for process in psutil.process_iter():
+            try:
+                if process.name().casefold() != "losslessscaling.exe":
+                    continue
+                path = Path(process.exe()).resolve(strict=True)
+                if path.name.casefold() != "losslessscaling.exe":
+                    continue
+                private = path.is_relative_to(private_installations)
+                identity = (process.pid, process.create_time())
+                if identity in self._conflict_retry_after:
+                    continue
+                if private:
+                    # A user can also start the EXE in a private folder. Only
+                    # trust the process we inherited or one we started ourselves.
+                    if identity == self._inherited_ls_instance:
+                        continue
+                    if process.ppid() == os.getpid() and identity[1] >= companion.create_time():
+                        continue
+                if (self._windows_session(process.pid) != session
+                        or process.username().casefold() != companion.username().casefold()
+                        or not path.with_name("LosslessScaling.runtimeconfig.json").is_file()
+                        or not path.with_name("Lossless.dll").is_file()
+                        or not process.is_running()):
+                    continue
+                if private and path == adopt_path and self._inherited_ls_instance is None:
+                    self._inherited_ls_instance = identity
+                    continue
+                logger.info("Closing conflicting Lossless Scaling instance: %s (PID %s)", path, process.pid)
+                others.append(process)
+            except psutil.NoSuchProcess:
+                continue
+            except (psutil.AccessDenied, OSError) as error:
+                logger.debug("Cannot inspect process %s: %s", process.pid, error)
+        return others
+
+    def _close_other_instances(self, processes) -> bool:
+        """Report success only for an exit following our close request or kill."""
+        by_pid = {process.pid: process for process in processes}
+        requested = set()
+
+        def request_close(hwnd, _):
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            process = by_pid.get(pid.value)
+            if process and process.is_running():
+                if user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0):  # WM_CLOSE
+                    requested.add(pid.value)
+            return True
+
+        callback = _WNDENUMPROC(request_close)
+        user32.EnumWindows(callback, 0)
+        gone, remaining = psutil.wait_procs(processes, timeout=2.0)
+        closed = any(process.pid in requested for process in gone)
+        forced = []
+        for process in remaining:
+            try:
+                if process.is_running():
+                    logger.warning("Other LS instance did not exit, stopping PID %s", process.pid)
+                    process.kill()
+                    forced.append(process)
+            except psutil.NoSuchProcess:
+                continue
+            except psutil.AccessDenied:
+                logger.error("Cannot close LS PID %s. Close it or run Companion at the same privilege level.", process.pid)
+                self._conflict_retry_after[process.pid, process.create_time()] = time.monotonic() + 30
+        if forced:
+            gone, alive = psutil.wait_procs(forced, timeout=2.0)
+            closed = closed or bool(gone)
+            for process in alive:
+                logger.error("Other LS instance still running after cleanup: PID %s", process.pid)
+                self._conflict_retry_after[process.pid, process.create_time()] = time.monotonic() + 30
+        return closed
+
+    def close_manual_lossless_instances(self) -> bool:
+        """Check for manual launches without changing managed scaling state."""
+        if (self.state.simulation_mode or self.profile_manager.repair_session
+                or not getattr(self.profile_manager, "managed_runtime", None)
+                or self.state.update_in_progress or self.state.gpu_mapping_in_progress):
+            return False
+        try:
+            others = self._other_lossless_instances()
+            return bool(others) and self._close_other_instances(others)
+        except (OSError, ValueError, RuntimeError, psutil.Error):
+            logger.exception("Could not check for manual Lossless Scaling launches")
+            return False
+
+    def start_lossless_runtime(self, *, recheck: bool = False) -> bool:
+        """Resolve startup conflicts silently before launching the private copy."""
+        config = self.profile_manager.config
+        if getattr(self.profile_manager, "repair_session", False):
+            return False
+        with self._lossless_lifecycle_lock:
+            others = []
+            runtime = getattr(self.profile_manager, "managed_runtime", None)
+            if (runtime and config.auto_launch_lossless_scaling and not self.state.simulation_mode
+                    and config.lossless_scaling_exe_path):
+                try:
+                    managed = Path(config.lossless_scaling_exe_path).resolve(strict=True)
+                    runtime.validate(managed)
+                    others = self._other_lossless_instances(None if recheck else managed)
+                    if others:
+                        self._close_other_instances(others)
+                except (OSError, ValueError, RuntimeError, psutil.Error):
+                    logger.exception("Could not check for conflicting LS installations at startup")
+            if recheck:
+                if (others or self._startup_launch_failed) and config.auto_launch_lossless_scaling:
+                    self.launch_lossless_scaling_if_needed()
+                return False
+
+            enforced = bool(config.lossless_control_configured and self.enforce_helper_scaling_control())
+            self._startup_launch_failed = not self.launch_lossless_scaling_if_needed()
+            return enforced
 
     def stop_lossless_scaling(self, timeout: float = 5.0) -> bool:
         """Stop the configured Lossless Scaling process before changing its DLL set."""

@@ -91,6 +91,194 @@ class ProcessWatcherScalingControlTests(unittest.TestCase):
         settings = Mock()
         return ProcessWatcher(manager, AppState(), lossless_settings=settings), settings
 
+    def startup_watcher(self):
+        watcher, _ = self.make_watcher()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+
+        def instance(folder, pid, *, owner="desktop", complete=True):
+            base = root / "installations" if folder in ("managed", "new-profile", "gpu-check") else root
+            path = base / folder / "LosslessScaling.exe"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            if complete:
+                path.with_name("LosslessScaling.runtimeconfig.json").touch()
+                path.with_name("Lossless.dll").touch()
+            process = Mock(pid=pid)
+            process.name.return_value = path.name
+            process.exe.return_value = str(path)
+            process.username.return_value = owner
+            process.is_running.return_value = True
+            process.ppid.return_value = 0
+            process.create_time.return_value = 100.0
+            return process
+
+        watcher.profile_manager.repair_session = False
+        watcher.profile_manager.managed_runtime = Mock(root=root.resolve())
+        watcher.profile_manager.config.lossless_scaling_exe_path = instance("managed", 10).exe()
+        watcher.enforce_helper_scaling_control = Mock(return_value=True)
+        watcher.launch_lossless_scaling_if_needed = Mock(return_value=True)
+        return watcher, instance
+
+    def test_startup_gracefully_closes_only_same_user_session_ls_then_launches(self):
+        watcher, instance = self.startup_watcher()
+        managed, original, old = instance("managed", 10), instance("steam", 11), instance("old", 12)
+        other_user = instance("other-user", 13, owner="someone-else")
+        remote = instance("remote", 14)
+        unrelated = instance("unrelated", 15, complete=False)
+        processes = [managed, original, old, other_user, remote, unrelated]
+        events = []
+        watcher.launch_lossless_scaling_if_needed.side_effect = lambda: events.append("launch") or True
+
+        def enumerate_windows(callback, _):
+            for process in processes:
+                callback(process.pid, 0)
+            return True
+
+        module = "companion.services.process_watcher."
+        with patch(module + "psutil.Process") as current, \
+                patch(module + "psutil.process_iter", return_value=processes), \
+                patch.object(watcher, "_windows_session", side_effect=lambda pid: 2 if pid == 14 else 1), \
+                patch(module + "user32.EnumWindows", side_effect=enumerate_windows), \
+                patch(module + "user32.GetWindowThreadProcessId",
+                      side_effect=lambda hwnd, owner: setattr(owner._obj, "value", hwnd)), \
+                patch(module + "user32.PostMessageW",
+                      side_effect=lambda hwnd, msg, *_: events.append((hwnd.value, msg))), \
+                patch(module + "psutil.wait_procs", side_effect=[([original], [old]), ([old], [])]) as wait:
+            current.return_value.username.return_value = "Desktop"
+            old.kill.side_effect = lambda: events.append("force")
+            self.assertTrue(watcher.start_lossless_runtime())
+        self.assertEqual(events, [(11, 0x10), (12, 0x10), "force", "launch"])
+        self.assertEqual(wait.call_args_list[0].args[0], [original, old])
+        self.assertEqual(wait.call_args_list[1].args[0], [old])
+        for process in [managed, original, other_user, remote, unrelated]:
+            process.kill.assert_not_called()
+        watcher.enforce_helper_scaling_control.assert_called_once()
+
+    def test_delayed_startup_recheck_uses_current_profile_and_does_not_reset_scaling(self):
+        watcher, instance = self.startup_watcher()
+        selected = instance("new-profile", 22)
+        late = instance("steam", 23)
+        with patch.object(watcher, "_other_lossless_instances", side_effect=[[], [late]]) as scan, \
+                patch.object(watcher, "_close_other_instances") as close:
+            watcher.start_lossless_runtime()
+            watcher.profile_manager.config.lossless_scaling_exe_path = selected.exe()
+            watcher.state.is_scaling_active = True
+            watcher.state.scaling_target_pid = 101
+            watcher.start_lossless_runtime(recheck=True)
+        self.assertIsNone(scan.call_args.args[0], "only the initial scan may inherit a process")
+        watcher.profile_manager.managed_runtime.validate.assert_called_with(Path(selected.exe()).resolve())
+        close.assert_called_once_with([late])
+        self.assertEqual(watcher.launch_lossless_scaling_if_needed.call_count, 2)
+        watcher.enforce_helper_scaling_control.assert_called_once()
+        self.assertTrue(watcher.state.is_scaling_active)
+        self.assertEqual(watcher.state.scaling_target_pid, 101)
+
+    def test_startup_recheck_retries_failed_launch_but_leaves_a_clean_start_alone(self):
+        for success in (True, False):
+            watcher, _ = self.startup_watcher()
+            watcher.launch_lossless_scaling_if_needed.return_value = success
+            with patch.object(watcher, "_other_lossless_instances", return_value=[]):
+                watcher.start_lossless_runtime()
+                watcher.start_lossless_runtime(recheck=True)
+            self.assertEqual(watcher.launch_lossless_scaling_if_needed.call_count, 1 if success else 2)
+
+    def test_startup_does_not_scan_in_simulation_repair_or_with_auto_launch_off(self):
+        for mode in ("simulation", "repair", "manual", "unmanaged"):
+            watcher, _ = self.startup_watcher()
+            watcher.state.simulation_mode = mode == "simulation"
+            watcher.profile_manager.repair_session = mode == "repair"
+            watcher.profile_manager.config.auto_launch_lossless_scaling = mode != "manual"
+            if mode == "unmanaged":
+                watcher.profile_manager.managed_runtime = None
+            with patch.object(watcher, "_other_lossless_instances") as scan:
+                watcher.start_lossless_runtime()
+                watcher.start_lossless_runtime(recheck=True)
+            scan.assert_not_called()
+            if mode == "repair":
+                watcher.launch_lossless_scaling_if_needed.assert_not_called()
+
+    def test_startup_does_not_force_stop_a_reused_pid(self):
+        process = Mock(pid=77)
+        process.is_running.return_value = False
+        with patch("companion.services.process_watcher.user32.EnumWindows"), \
+                patch("companion.services.process_watcher.psutil.wait_procs", return_value=([], [process])):
+            watcher, _ = self.make_watcher()
+            self.assertFalse(watcher._close_other_instances([process]))
+        process.kill.assert_not_called()
+
+    def test_manual_launch_detection_uses_parent_and_birth_time_even_in_the_same_folder(self):
+        watcher, instance = self.startup_watcher()
+        inherited = instance("managed", 10)
+        game = instance("managed", 11)
+        game.ppid.return_value = os.getpid()
+        probe = instance("gpu-check", 12)
+        probe.ppid.return_value = os.getpid()
+        manual = instance("managed", 13)
+        original = instance("steam", 14)
+        original.ppid.side_effect = AssertionError("external installations are identified by path")
+        old_parent = instance("managed", 15)
+        old_parent.ppid.return_value = os.getpid()
+        old_parent.create_time.return_value = 5
+        replacement = instance("managed", 10)
+        replacement.create_time.return_value = 200
+        module = "companion.services.process_watcher."
+        with patch(module + "psutil.Process") as current, \
+                patch(module + "psutil.process_iter") as processes, \
+                patch.object(watcher, "_windows_session", return_value=1), \
+                patch.object(watcher, "_close_other_instances", return_value=True) as close:
+            current.return_value.username.return_value = "desktop"
+            current.return_value.create_time.return_value = 50
+            processes.return_value = [inherited]
+            watcher.start_lossless_runtime()
+            close.assert_not_called()
+            processes.return_value = [inherited, game, probe, manual, original, old_parent]
+            self.assertTrue(watcher.close_manual_lossless_instances())
+            close.assert_called_once_with([manual, original, old_parent])
+            processes.return_value = [inherited, game, probe]
+            self.assertFalse(watcher.close_manual_lossless_instances())
+            processes.return_value = [replacement, game, probe]
+            self.assertTrue(watcher.close_manual_lossless_instances())
+            close.assert_called_with([replacement])
+            processes.return_value = [game, probe]
+            self.assertFalse(watcher.close_manual_lossless_instances())
+            self.assertEqual(close.call_count, 2)
+
+    def test_manual_close_reports_only_confirmed_exits_and_backs_off_on_access_denied(self):
+        import psutil
+        watcher, instance = self.startup_watcher()
+        manual = instance("steam", 41)
+        module = "companion.services.process_watcher."
+        with patch(module + "psutil.Process") as current, \
+                patch(module + "psutil.process_iter", return_value=[manual]), \
+                patch.object(watcher, "_windows_session", return_value=1), \
+                patch(module + "user32.EnumWindows"), \
+                patch(module + "psutil.wait_procs") as wait:
+            current.return_value.username.return_value = "desktop"
+            wait.return_value = ([manual], [])
+            self.assertFalse(watcher.close_manual_lossless_instances(), "exited without a close request")
+            wait.side_effect = [([], [manual]), ([manual], [])]
+            self.assertTrue(watcher.close_manual_lossless_instances())
+            manual.kill.assert_called_once()
+            wait.side_effect = [([], [manual])]
+            manual.kill.side_effect = psutil.AccessDenied(manual.pid)
+            self.assertFalse(watcher.close_manual_lossless_instances())
+            self.assertFalse(watcher.close_manual_lossless_instances())
+            self.assertEqual(manual.kill.call_count, 2)
+
+    def test_manual_close_reports_graceful_exit_without_killing(self):
+        watcher, instance = self.startup_watcher()
+        manual = instance("steam", 41)
+        module = "companion.services.process_watcher."
+        with patch(module + "user32.EnumWindows", side_effect=lambda callback, _: callback(123, 0)), \
+                patch(module + "user32.GetWindowThreadProcessId",
+                      side_effect=lambda hwnd, owner: setattr(owner._obj, "value", manual.pid)), \
+                patch(module + "user32.PostMessageW", return_value=True), \
+                patch(module + "psutil.wait_procs", return_value=([manual], [])):
+            self.assertTrue(watcher._close_other_instances([manual]))
+        manual.kill.assert_not_called()
+
     def test_enforcement_restarts_running_lossless_scaling(self):
         watcher, settings = self.make_watcher()
         settings.read_hotkey.return_value = HotkeyConfig(modifiers=["alt"], key="x")

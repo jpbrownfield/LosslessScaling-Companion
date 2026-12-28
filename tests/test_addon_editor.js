@@ -19,7 +19,7 @@ class Element {
 }
 
 function editor() {
-  const nodes = Object.fromEntries(['addonScalingFields', 'nativeScalingSharpnessRow', 'addonEditorCards', 'addonShortcutHint', 'addonHostNotice', 'reshadeManagedProfile', 'profileId', 'addonEditorStatus', 'nativeScalingType', 'nativeFrameGenerationType', 'nativeCaptureApi', 'profileScalingTypeHint', 'nativePreferredGpu', 'nativeOutputDisplay'].map(id => [id, new Element('div')]));
+  const nodes = Object.fromEntries(['helpOverlayInstructions', 'addonScalingFields', 'nativeScalingSharpnessRow', 'addonEditorCards', 'addonShortcutHint', 'addonHostNotice', 'reshadeManagedProfile', 'profileId', 'addonEditorStatus', 'nativeScalingType', 'nativeFrameGenerationType', 'nativeCaptureApi', 'profileScalingTypeHint', 'nativePreferredGpu', 'nativeOutputDisplay'].map(id => [id, new Element('div')]));
   nodes.profileId.value = 'inactive-game-profile';
   nodes.nativeScalingType.value = 'NIS';
   nodes.nativeScalingType.options = ['NIS', 'FSR', 'AddonDLSS', 'AddonFSR', 'AddonXeSS'].map(value =>
@@ -498,4 +498,23 @@ test('overlay NR toggles update the visible profile and preserve unsaved edits',
   assert.equal(context.editingOriginalProfile.addonBaseline.addons.DLSSNR02._enabled, false);
   assert.equal(context.editingOriginalProfile.graphics.neural_render.implementation, 'disabled');
   assert.equal(context.editingOriginalProfile.name, 'Game');
+});
+
+test('Help reflects custom overlay bindings and explains missing shortcuts', () => {
+  const {context, nodes} = editor();
+  const hint = nodes.helpOverlayInstructions;
+  hint.replaceChildren = (...items) => { hint.children = items; };
+  hint.append = (...items) => hint.children.push(...items);
+  context.controlSettings.overlayHotkeys = {overlay_toggle: 'alt+f8', addon_manager: 'shift+insert'};
+  context.controlSettings.reshadeOverlayHotkey = 'ctrl+pageup';
+  context.renderHelpOverlayInstructions();
+  const keys = () => hint.children.filter(item => item.tag === 'kbd').map(item => item.textContent);
+  assert.deepEqual(keys(), ['Alt+F8', 'Shift+Insert', 'Ctrl+Page Up']);
+  context.controlSettings.overlayHotkeys.addon_manager = '';
+  context.renderHelpOverlayInstructions();
+  assert.deepEqual(keys(), ['Alt+F8', 'Ctrl+Page Up']);
+  assert.match(hint.children.join(''), /Set an Advanced add-on panel shortcut/);
+  context.controlSettings.overlayIndicatorEnabled = false;
+  context.renderHelpOverlayInstructions();
+  assert.match(hint.textContent, /turn on Show Overlay/);
 });
