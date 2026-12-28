@@ -239,7 +239,7 @@ class CalibrateGpuMapTests(unittest.TestCase):
         self.assertEqual(result["mapped"], {})
 
     def run_flowing_calibration(self, report_for_slot, initial_report=None, output_for_slot=None,
-                                native_output_reset=None, unchanged_first_route=False, inventory=None):
+                                native_output_reset=None, unchanged_first_route=False, inventory=None, host_only=False):
         inventory = inventory if inventory is not None else two_gpu_inventory()
         automation, manager, _, _, settings = make_automation(inventory)
         automation.presentmon_provider = lambda: Path("PresentMon.exe")
@@ -258,6 +258,11 @@ class CalibrateGpuMapTests(unittest.TestCase):
                 return snapshot
             settings.read.side_effect = reset_settings
         automation._verify_active_route = Mock(return_value=True)
+        if host_only:
+            automation.asset_store.list_packages = Mock(return_value=[{
+                "provider": "ls-addon-manager", "files": [{"relative_path": "lossless-scaling-deployment.json"}]}])
+            automation.presentmon_provider = None
+            automation._calibration_host_frames = Mock(return_value=True)
 
         def report():
             if not settings.update_gpu_route.call_args:
@@ -275,7 +280,18 @@ class CalibrateGpuMapTests(unittest.TestCase):
             result = automation.calibrate_gpu_map(workload)
         self.assertIsNone(automation._calibration_hwnd)
         self.assertTrue(automation.activate_profile.call_args.kwargs["for_scaling"])
+        if host_only:
+            automation._verify_active_route.assert_not_called()
         return result, manager
+
+    def test_two_gpu_calibration_with_host_only_still_requires_device_evidence(self):
+        result, _ = self.run_flowing_calibration(
+            lambda slot: {"device": {"vendorId": 0x10DE, "deviceId": 0x2203 if slot == 1 else 0x2D83}},
+            host_only=True)
+        self.assertEqual(result["state"], "ok")
+        result, manager = self.run_flowing_calibration(lambda slot: None, host_only=True)
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(manager.config.ls_gpu_id_map, {})
 
     @staticmethod
     def shared_gpu_inventory():
@@ -526,6 +542,27 @@ class ScaleUntilFramesTests(unittest.TestCase):
             manager, state, watcher,
             lossless_settings=bind_live_title(Mock()))
         return automation
+
+    def test_calibration_prefers_bound_host_and_falls_back_on_restart_or_missing_pipe(self):
+        automation = self.make_automation()
+        automation.set_scaling = Mock(return_value=True)
+        automation._verify_active_route = Mock(return_value=None)
+        instance = (130, 900)
+        automation._adapter_report_process = Mock(return_value=instance)
+        with patch("companion.services.ls_inspector.LosslessScalingInspector.detect_lossless_scaling_overlay_window",
+                   return_value=(True, 90)), \
+                patch("companion.services.addon_host.benchmark_frames_flowing", return_value=True) as flowing:
+            self.assertTrue(automation._scale_until_frames(Mock(), "gpu_calibration", 42, 82))
+            flowing.assert_called_once_with(instance, 42, 82, 90, automation.ROUTE_HEALTHY_FPS)
+            automation._verify_active_route.assert_not_called()
+            automation._adapter_report_process.side_effect = [instance, (130, 901), instance]
+            self.assertIsNone(automation._scale_until_frames(Mock(), "gpu_calibration", 42, 82))
+            automation._verify_active_route.assert_called_once_with(quick=True)
+            flowing.side_effect = OSError("no pipe")
+            automation._verify_active_route.return_value = True
+            self.assertTrue(automation._scale_until_frames(Mock(), "gpu_calibration", 42, 82))
+            self.assertEqual(automation._verify_active_route.call_count, 2)
+            self.assertEqual(automation.set_scaling.call_count, 3)
 
     def test_confirmed_scaling_accepted_without_resend(self):
         automation = self.make_automation()

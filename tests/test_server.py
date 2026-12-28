@@ -108,6 +108,27 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([call.args for call in toast.call_args_list], [(True,), (False,)])
             self.assertFalse(self.state.benchmark_mode_active)
 
+    async def test_manual_and_automatic_calibration_can_use_host_without_presentmon(self):
+        self.server.process_watcher = Mock()
+        self.server.process_watcher.check_is_lossless_scaling_running.return_value = False
+        self.server.config.lossless_scaling_exe_path = str(Path(self.temp_dir.name) / "LosslessScaling.exe")
+        Path(self.server.config.lossless_scaling_exe_path).touch()
+        with patch.object(self.automation, "addon_host_available", return_value=True), \
+                patch.object(self.server, "_presentmon_executable", return_value=None) as presentmon, \
+                patch.object(self.server, "_embedded_benchmark_executable", return_value=Path("test.exe")), \
+                patch.object(self.server, "_recent_desktop_input", return_value=True), \
+                patch.object(self.automation.overlay_indicator, "set_display_calibration"), \
+                patch.object(self.automation, "calibrate_gpu_map", return_value={"state": "ok"}) as run:
+            websocket = self.FakeWebSocket()
+            self.server.client_authority[websocket] = "dashboard"
+            await self.server.process_message(websocket, '{"type":"CALIBRATE_GPUS"}')
+            await self.server._gpu_calibration_task
+            self.automation._note_display_error()
+            await self.server._maybe_calibrate_displays()
+            await self.server._gpu_calibration_task
+            self.assertEqual(run.call_count, 2)
+            presentmon.assert_not_called()
+
     async def test_wrong_monitor_interrupts_live_scaling_before_calibration(self):
         watcher = self.server.process_watcher = self.automation.process_watcher = Mock()
         watcher.check_is_lossless_scaling_running.return_value = True
@@ -1572,7 +1593,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('id="downloadCompanionUpdateBtn"', body)
             self.assertIn('id="installCompanionUpdateBtn"', body)
             self.assertIn('id="companionReleaseLink"', body)
-            self.assertIn('const majorDashboardPanels = [profilesPanel, generalSettingsPanel, helpPanel, losslessAddonsPanel, performanceBenchmarkPanel, testingPanel]', body)
+            self.assertIn('const majorDashboardPanels = [profilesPanel, generalSettingsPanel, losslessAddonsPanel, helpPanel, performanceBenchmarkPanel, testingPanel]', body)
             self.assertIn("setRuntimeStatus('LS Not Found', 'not-found')", body)
             self.assertIn("setRuntimeStatus('LS Active', 'active')", body)
             self.assertIn('candidate.hidden = candidate !== panel', body)

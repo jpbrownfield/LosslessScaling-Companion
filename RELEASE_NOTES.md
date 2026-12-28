@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v1.3.0
+
+**GPU and display calibration.** Companion now checks frame output through the bundled Addon Host, so it can move to the next GPU or display without starting PresentMon each time. If the host cannot verify frames, Companion uses PresentMon when installed.
+
 ## v1.2.1-beta
 
 **Lossless Scaling launches.** Companion closes conflicting copies of Lossless Scaling silently at startup. If you launch Lossless Scaling manually afterward, Companion closes that copy and shows a tray notification. Exit Companion first to run Lossless Scaling on its own.

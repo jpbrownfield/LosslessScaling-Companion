@@ -150,12 +150,52 @@ def bind_benchmark_output(instance, source_pid, source_window, output_window):
 
     def acknowledge(payload):
         status = validate_status(payload, instance)
-        if (status.get("presentationPacing") or {}).get("controlProtocol") != 1:
+        pacing = status.get("presentationPacing")
+        if not isinstance(pacing, dict) or pacing.get("controlProtocol") != 1:
             raise ValueError("The running host cannot verify the benchmark output")
         return struct.pack("<4sIQQQ", b"B", source_pid, source_window, output_window, context)
 
     _read_pipe(instance[0], acknowledge=acknowledge)
     return context
+
+
+def benchmark_frames_flowing(instance, source_pid, source_window, output_window, minimum_fps):
+    """Check for new LS submissions on the bound output, independent of scanout."""
+    context = bind_benchmark_output(instance, source_pid, source_window, output_window)
+    # eligiblePresents is process-wide and survives rebinding. Only compare
+    # readings taken after the host confirms this binding on the same chain.
+    samples = []
+    previous_chain = None
+    for attempt in range(9):
+        if attempt:
+            time.sleep(0.1)
+        host = validate_status(_read_pipe(instance[0], timeout_ms=200), instance)
+        pacing = host.get("presentationPacing")
+        if (not isinstance(pacing, dict) or pacing.get("enabled") is not True
+                or pacing.get("context") != context or pacing.get("sourcePid") != source_pid
+                or pacing.get("sourceWindow") != source_window or pacing.get("outputWindow") != output_window):
+            return False
+        count = pacing.get("eligiblePresents")
+        if type(count) is not int or count < 0:
+            return False
+        chain = (pacing.get("generation"), pacing.get("swapchain"), pacing.get("device"))
+        if chain != previous_chain:
+            samples.clear()
+            previous_chain = chain
+        if pacing.get("identityVerified") is not True or not all(chain):
+            samples.clear()
+            continue
+        sampled = float(host["sampledAt"])
+        if samples and (sampled <= samples[-1][0] or count < samples[-1][1]):
+            return False
+        samples.append((sampled, count))
+        if len(samples) >= 3:
+            start, baseline = samples[-3]
+            elapsed = sampled - start
+            if (0.15 <= elapsed <= 0.6 and baseline < samples[-2][1] < count
+                    and count - baseline >= max(3, minimum_fps * elapsed)):
+                return True
+    return False
 
 
 def runtime_status(executable):

@@ -662,19 +662,19 @@
         </div>
       </div>
       <div class="dashboard-nav-group">
-      <button class="dashboard-nav-btn" type="button" data-dashboard-panel="help" aria-controls="helpPanel dashboard-subsections-help" aria-pressed="false" title="Help">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2.4-3 4.5M12 17h.01"/></svg><span class="nav-label">Help</span>
-      </button>
-        <div id="dashboard-subsections-help" class="section-nav-subsections" aria-hidden="true" inert>
-          <div class="section-nav-inner"><nav class="section-nav-links" aria-label="Help subsections"></nav></div>
-        </div>
-      </div>
-      <div class="dashboard-nav-group">
       <button class="dashboard-nav-btn" type="button" data-dashboard-panel="lossless-addons" aria-controls="losslessAddonsPanel dashboard-subsections-lossless-addons" aria-pressed="false" title="Add-ons">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 3v7M14 6.5h7"/></svg><span class="nav-label">Add-ons</span>
       </button>
         <div id="dashboard-subsections-lossless-addons" class="section-nav-subsections" aria-hidden="true" inert>
           <div class="section-nav-inner"><nav class="section-nav-links" aria-label="lossless-addons subsections"></nav></div>
+        </div>
+      </div>
+      <div class="dashboard-nav-group">
+      <button class="dashboard-nav-btn" type="button" data-dashboard-panel="help" aria-controls="helpPanel dashboard-subsections-help" aria-pressed="false" title="Help">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2.4-3 4.5M12 17h.01"/></svg><span class="nav-label">Help</span>
+      </button>
+        <div id="dashboard-subsections-help" class="section-nav-subsections" aria-hidden="true" inert>
+          <div class="section-nav-inner"><nav class="section-nav-links" aria-label="Help subsections"></nav></div>
         </div>
       </div>
       <div class="nav-divider" role="separator"></div><div class="nav-caption">Tools</div>
@@ -851,7 +851,8 @@
               <p>In <button type="button" data-help-target="scalingShortcutHeading">Settings &rsaquo; Scaling shortcut</button>, turn on <strong>Use Companion to handle the scaling shortcut</strong>. Select <strong>Set key</strong> and press the full combination you want. Companion assigns F24 to LS internally, so leave that key free.</p>
             </li>
             <li>Calibrate your GPUs and displays
-              <p>Connect the displays you plan to use. In <button type="button" data-help-target="performanceBenchmarkPanelTitle">Benchmark</button>, find <strong>PresentMon</strong> and select <strong>Download from GitHub</strong> if it is missing.</p>
+              <p>Connect the displays you plan to use. Calibration uses <strong>Companion Addon Host</strong> to check that Lossless Scaling is sending frames to the output window. Install and enable the bundled host in <button type="button" data-help-target="losslessAddonsPanelTitle">Add-ons</button>.</p>
+              <p>If the host can&rsquo;t verify frames, Companion can use <strong>PresentMon</strong> as a fallback. You can download it from <button type="button" data-help-target="performanceBenchmarkPanelTitle">Benchmark</button>.</p>
               <p>Go to <button type="button" data-help-target="gpuSelectionHeading">Settings &rsaquo; Display &amp; scaling</button>, select <strong>Calibrate GPUs &amp; Displays</strong> and confirm. This stops active scaling. Let the test window move between displays until the result appears below the button.</p>
             </li>
             <li>Install the add-ons you want to use
@@ -4939,11 +4940,11 @@
     const processModal = document.getElementById('processModal');
     const profilesPanel = document.getElementById('profilesPanel');
     const generalSettingsPanel = document.getElementById('generalSettingsPanel');
-    const helpPanel = document.getElementById('helpPanel');
     const losslessAddonsPanel = document.getElementById('losslessAddonsPanel');
+    const helpPanel = document.getElementById('helpPanel');
     const performanceBenchmarkPanel = document.getElementById('performanceBenchmarkPanel');
     const testingPanel = document.getElementById('testingPanel');
-    const majorDashboardPanels = [profilesPanel, generalSettingsPanel, helpPanel, losslessAddonsPanel, performanceBenchmarkPanel, testingPanel];
+    const majorDashboardPanels = [profilesPanel, generalSettingsPanel, losslessAddonsPanel, helpPanel, performanceBenchmarkPanel, testingPanel];
     const settingsDashboardPanels = [generalSettingsPanel, losslessAddonsPanel, performanceBenchmarkPanel, testingPanel];
     const dashboardNavButtons = [...document.querySelectorAll('[data-dashboard-panel]')];
 

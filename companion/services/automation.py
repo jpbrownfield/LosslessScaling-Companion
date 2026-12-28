@@ -254,12 +254,13 @@ class AutomationController:
         except Exception:
             self._scaling_display_device = None
 
-    def resolve_deployment_files(self, profile: Optional[Profile], *, target_hwnd: Optional[int] = None,
-                                 resolve_output_monitor: bool = True, provision_assets: bool = True) -> List[Dict]:
-        """Resolve runtime binaries plus any selected managed ReShade assets."""
-        self.capture_overlay_settings()
-        packages = self.asset_store.list_packages()
-        addon_manager_available = any(
+    def addon_host_available(self, packages=None) -> bool:
+        """Use the same enabled host package for calibration and deployment."""
+        if not self.profile_manager.config.addon_manager_enabled:
+            return False
+        if packages is None:
+            packages = self.asset_store.list_packages()
+        return any(
             item.get("provider") == "ls-addon-manager"
             and any(
                 Path(str(file.get("relative_path") or "")).name
@@ -268,10 +269,13 @@ class AutomationController:
             )
             for item in packages
         )
-        use_addon_manager = bool(
-            self.profile_manager.config.addon_manager_enabled
-            and addon_manager_available
-        )
+
+    def resolve_deployment_files(self, profile: Optional[Profile], *, target_hwnd: Optional[int] = None,
+                                 resolve_output_monitor: bool = True, provision_assets: bool = True) -> List[Dict]:
+        """Resolve runtime binaries plus any selected managed ReShade assets."""
+        self.capture_overlay_settings()
+        packages = self.asset_store.list_packages()
+        use_addon_manager = self.addon_host_available(packages)
         config_path = None
         if use_addon_manager and profile:
             self.addon_configs.catalog(packages)
@@ -2218,6 +2222,8 @@ class AutomationController:
 
     def _verify_active_route(self, *, quick=False) -> Optional[bool]:
         """Capture a few seconds of LS output; True=flowing, False=starved."""
+        if self.presentmon_provider is None:
+            return None
         try:
             executable = self.presentmon_provider()
             instance = self._adapter_report_process()
@@ -2377,6 +2383,27 @@ class AutomationController:
                      self.profile_manager.config.lossless_scaling_exe_path)
         return False
 
+    def _calibration_host_frames(self, pid, hwnd) -> bool:
+        from .addon_host import benchmark_frames_flowing
+        from .ls_inspector import LosslessScalingInspector
+
+        if not pid or not hwnd or not self.profile_manager.config.addon_manager_enabled:
+            return False
+        try:
+            instance = self._adapter_report_process()
+            if not instance:
+                return False
+            visible, output = LosslessScalingInspector.detect_lossless_scaling_overlay_window(
+                self.profile_manager.config.lossless_scaling_exe_path)
+            if (visible and output and benchmark_frames_flowing(
+                    instance, pid, hwnd, output, self.ROUTE_HEALTHY_FPS)
+                    and self._adapter_report_process() == instance):
+                logger.info("Calibration verified LS frame submissions through Companion Addon Host")
+                return True
+        except (OSError, ValueError, TypeError, RecursionError, AttributeError) as error:
+            logger.debug("Calibration host telemetry unavailable (%s)", error)
+        return False
+
     def _scale_until_frames(self, profile: Optional[Profile], reason: str,
                             target_pid: Optional[int],
                             target_hwnd: Optional[int]) -> Optional[bool]:
@@ -2384,9 +2411,9 @@ class AutomationController:
 
         A hotkey lost to a still-starting LS times out "ambiguously" while
         scaling stays off; resending then is safe. A hotkey that worked but
-        outran the overlay probe shows PresentMon frames; resending would
+        outran the overlay probe can still produce frames; resending would
         toggle a live session off, so a flowing capture counts as success
-        without a resend. Unknown (no PresentMon) never resends.
+        without a resend. Unknown frame flow never resends.
         """
         confirmed = False
         for attempt in ("initial", "retry"):
@@ -2402,8 +2429,10 @@ class AutomationController:
                 logger.exception("Scaling attempt failed for %s", reason)
                 return False
             try:
-                # A healthy route needs only a short sample. Retain the full
-                # measurement on retry for slow first frames and cold drivers.
+                # Missing host evidence is inconclusive. Only PresentMon can
+                # declare starvation and authorize a second hotkey attempt.
+                if reason == "gpu_calibration" and self._calibration_host_frames(target_pid, target_hwnd):
+                    return True
                 if reason == "gpu_calibration" and attempt == "initial":
                     flowing = self._verify_active_route(quick=True)
                 else:
@@ -2635,8 +2664,8 @@ class AutomationController:
         """Identify the correct LS GPU/display indices via the benchmark workload.
 
         Launches the benchmark workload as a scaling target, places it on each
-        connected display in turn, and sweeps LS GPU/output ids until PresentMon
-        proves Lossless Scaling emits frames and its current device report
+        connected display in turn, and sweeps LS GPU/output ids until the host or
+        PresentMon verifies frame flow and the current device report
         identifies the requested physical GPU. Winners persist through
         _persist_verified_route, so later scaling resolves stable PCI
         identities instead of today's volatile numbers. The Default profile's
@@ -2680,12 +2709,13 @@ class AutomationController:
         )
         if default_profile is None:
             raise RuntimeError("The Lossless Scaling default profile is unavailable")
-        try:
-            presentmon = self.presentmon_provider() if self.presentmon_provider else None
-        except Exception:
-            presentmon = None
-        if not presentmon:
-            raise RuntimeError("PresentMon is unavailable; stage or detect it before calibrating")
+        if not self.addon_host_available():
+            try:
+                presentmon = self.presentmon_provider() if self.presentmon_provider else None
+            except Exception:
+                presentmon = None
+            if not presentmon:
+                raise RuntimeError("Enable Companion Addon Host or install PresentMon before calibrating")
         workload_path = Path(str(workload_exe or ""))
         if not workload_path.is_file():
             raise RuntimeError("The benchmark workload executable is unavailable")
@@ -2905,7 +2935,7 @@ class AutomationController:
                                      exc_info=True)
                     capture_unavailable = capture_unavailable + 1 if healthy is None else 0
                     if capture_unavailable >= 2:
-                        notify("unverified", "PresentMon could not verify the running Lossless Scaling process twice.")
+                        notify("unverified", "Neither Companion Addon Host nor PresentMon could verify frame output twice.")
                         break
                     if healthy:
                         missing_outputs = 0 if output_device else missing_outputs + 1
@@ -2960,9 +2990,9 @@ class AutomationController:
                                 if missing_device_report and state != "ok" else
                                 "LS output monitor could not be observed; display calibration was not saved."
                                 if missing_output_report and state != "ok" else
-                                "PresentMon could not verify the running Lossless Scaling process."
+                                "Could not verify LS frames. Check Companion Addon Host or install PresentMon in Benchmark."
                                 if capture_unavailable >= 2 else
-                                "No Lossless Scaling frames were verified. Check scaling and PresentMon capture."
+                                "No Lossless Scaling frames were verified. Check that scaling starts on the benchmark window."
                                 if tried and not saw_frames else
                                 "No working GPU/output route was verified for every monitor."
                                 if state != "ok" else ""),

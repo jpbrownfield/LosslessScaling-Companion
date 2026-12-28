@@ -794,14 +794,15 @@ class CompanionWebSocketServer:
                 return
 
             if msg_type == "CALIBRATE_GPUS":
+                workload = self._embedded_benchmark_executable()
+                if not workload:
+                    raise RuntimeError("The embedded benchmark workload is unavailable")
+                if not await asyncio.to_thread(self._calibration_capture_available):
+                    raise RuntimeError("Enable Companion Addon Host or install PresentMon before calibrating")
                 if self.benchmark_task and not self.benchmark_task.done():
                     raise RuntimeError("A performance benchmark is already running")
                 if self.state.benchmark_mode_active or (self._gpu_calibration_task and not self._gpu_calibration_task.done()):
                     raise RuntimeError("GPU calibration is already running")
-                workload = self._embedded_benchmark_executable()
-                presentmon = self._presentmon_executable()
-                if not workload or not presentmon:
-                    raise RuntimeError("PresentMon or the embedded benchmark workload is unavailable")
                 # Calibration owns Lossless Scaling exclusively from here on:
                 # flag first so racing automatic starts refuse, then stop any
                 # live session before the workload takes foreground.
@@ -2757,6 +2758,9 @@ class CompanionWebSocketServer:
             return False
         return ((ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xffffffff) < 60_000
 
+    def _calibration_capture_available(self) -> bool:
+        return self.automation.addon_host_available() or bool(self._presentmon_executable())
+
     async def _maybe_calibrate_displays(self) -> None:
         # Only a recent, observed mismatch can launch the interactive workload.
         # Never queue an unattended benchmark for startup or a topology change.
@@ -2778,7 +2782,7 @@ class CompanionWebSocketServer:
             if not taking_over and not self.gpu_index_refresh.idle():
                 return None
             workload = self._embedded_benchmark_executable()
-            return workload if workload and self._presentmon_executable() else None
+            return workload if workload and self._calibration_capture_available() else None
 
         workload = await self._run_background_thread(candidate)
         if not workload or not self.automation._lock.acquire(blocking=False):

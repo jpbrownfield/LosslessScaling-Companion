@@ -13,7 +13,7 @@ import zipfile
 
 from companion.services.addon_host import (
     MANAGED_HOST_VERSION, MANAGED_HOST_ARCHIVE, _read_pipe,
-    addon_version_key, runtime_status, validate_status, set_passthrough,
+    addon_version_key, benchmark_frames_flowing, runtime_status, validate_status, set_passthrough,
 )
 from companion.services.automatic_updates import newer_addon_version
 from companion.services.release_providers import BundledAddonManagerReleaseProvider, ReleaseManager, ProviderRegistry
@@ -135,6 +135,35 @@ class AddonHostTests(unittest.TestCase):
     def sample(self, **changes):
         return {"schema": 1, "pid": 123, "createdAt": 900.0, "sampledAt": 1000.0,
                 "headless": True, "hostVersion": MANAGED_HOST_VERSION, "addons": [], "metrics": {}, **changes}
+
+    def calibration_samples(self, counts, **changes):
+        payloads = []
+        for i, count in enumerate(counts):
+            pacing = dict(enabled=True, context=88, sourcePid=42, sourceWindow=82, outputWindow=90,
+                          identityVerified=True, generation=4, swapchain=5, device=6, eligiblePresents=count)
+            pacing.update({k: v[i] if isinstance(v, list) else v for k, v in changes.items()})
+            payloads.append(self.sample(sampledAt=1000 + 0.1 * i, presentationPacing=pacing))
+        with patch("companion.services.addon_host.bind_benchmark_output", return_value=88) as bind, \
+                patch("companion.services.addon_host._read_pipe", side_effect=payloads), \
+                patch("companion.services.addon_host.time.time", return_value=1001), \
+                patch("companion.services.addon_host.time.sleep"):
+            result = benchmark_frames_flowing((123, 900), 42, 82, 90, 10)
+            bind.assert_called_once_with((123, 900), 42, 82, 90)
+            return result
+
+    def test_calibration_requires_fresh_output_after_binding_and_swapchain_reset(self):
+        self.assertTrue(self.calibration_samples([100, 105, 109]))
+        self.assertTrue(self.calibration_samples([100, 105, 109, 113], generation=[3, 4, 4, 4]))
+        self.assertFalse(self.calibration_samples([100] * 9))
+        self.assertFalse(self.calibration_samples(range(9)))
+        self.assertFalse(self.calibration_samples([100, 200] + [200] * 7))
+        self.assertFalse(self.calibration_samples([100, 105, 1]))
+        self.assertFalse(self.calibration_samples(range(9), swapchain=list(range(9))))
+        self.assertFalse(self.calibration_samples(range(9), identityVerified=False))
+        for change in (dict(context=87), dict(sourcePid=1), dict(sourceWindow=4),
+                       dict(outputWindow=23), dict(enabled=False), dict(eligiblePresents=None)):
+            with self.subTest(change=change):
+                self.assertFalse(self.calibration_samples([100, 105, 109], **change))
 
     def test_pin_and_python_contract_agree(self):
         pin = json.loads((ROOT / "native/addon_manager/upstream.lock.json").read_text())
