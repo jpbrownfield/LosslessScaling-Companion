@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## addon-host-build-11-lsc.2
+
+**Companion Addon Host build-11-lsc.2** restores the scaling start and stop events missing in Build 11. Companion can use these events to confirm scaling when it cannot detect the output window.
+
+This download contains the host ZIP and its SHA-256 checksum. Companion v1.3.0 still installs its bundled host. The next Companion update will include this fix.
+
 ## v1.3.0
 
 **GPU and display calibration.** Companion now checks frame output through the bundled Addon Host, so it can move to the next GPU or display without starting PresentMon each time. If the host cannot verify frames, Companion uses PresentMon when installed.

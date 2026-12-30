@@ -11,6 +11,18 @@ def replace_once(path, before, after):
     path.write_text(text.replace(before, after), encoding="utf-8", newline="\n")
 
 
+def patch_scaling_status(main):
+    # Build 11 forwards LS status without the Core event read by ls_inspector.
+    # Flush transitions even when the logger's normal 100 ms batch stays idle.
+    anchor = "    RealFrameHook::Gate().ObserveStatus(state);"
+    replace_once(main, anchor, anchor + """
+    if (lsc::IsManagedHost()) {
+        LOG_INFO("Core", "Scaling status %d (window %p, %dx%d -> %dx%d, resized %d, scale %.4f, error %d)",
+                 state, static_cast<void*>(window), iw, ih, ow, oh, int(resized != 0), double(scale), error);
+        eam::Logger::Instance().Flush();
+    }""")
+
+
 def patch_managed_startup(main):
     legacy = 'eam::GuiManager::StartGuiThread(addons.get(), [] { D3D11Hook::InstallDispatchHooks(); });'
     current = ('eam::GuiManager::StartGuiThread(addons.get(), [lossless] {\n'
@@ -268,6 +280,7 @@ def prepare(source: Path):
     replace_once(main, '#include "../gui/gui_manager.h"',
                  '#include "../gui/gui_manager.h"\n#include "companion_bridge.h"')
     patch_managed_startup(main)
+    patch_scaling_status(main)
     # Keep managed DXGI scaling available. Forward the actual capture value to
     # LS and the real-frame observer. EamProfileSupport still rejects DXGI NR.
     gate = manager / "src/core/scaling_gate.h"
