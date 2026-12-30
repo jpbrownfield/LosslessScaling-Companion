@@ -8,12 +8,53 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from companion.core.models import HotkeyConfig
+import psutil
+
+from companion.core.models import HotkeyConfig, Profile
+from companion.core.profile_manager import ProfileManager
+from companion.services.process_identity import target_image
 from companion.core.state import AppState
 from companion.services.process_watcher import ProcessInfo, ProcessWatcher
 
 
 class ProcessWatcherScalingControlTests(unittest.TestCase):
+    def test_name_only_profile_matches_when_both_psutil_queries_are_denied(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = ProfileManager(Path(directory))
+            game = Profile(id="game", name="BF6", target_process="bf6.exe")
+            manager.config.profiles = [game]
+            with patch("companion.services.process_watcher.user32") as windows, \
+                    patch("companion.services.process_identity.psutil.Process") as proc, \
+                    patch("companion.services.process_identity.windows_process_names", return_value={42: "BF6.exe"}):
+                windows.GetForegroundWindow.return_value = 82
+                windows.GetWindowThreadProcessId.side_effect = lambda hwnd, pid: setattr(pid._obj, "value", 42)
+                windows.GetWindowTextLengthW.return_value = 0
+                proc.return_value.name.side_effect = psutil.AccessDenied(42)
+                proc.return_value.exe.side_effect = psutil.AccessDenied(42)
+                info = ProcessWatcher.get_foreground_window_info()
+                self.assertEqual((info.pid, info.hwnd, info.name, info.exe_path), (42, 82, "BF6.exe", None))
+                self.assertIs(manager.match_target_profile(info.name, executable_path=info.exe_path), game)
+                windows.GetForegroundWindow.side_effect = [82, 83]
+                self.assertIsNone(ProcessWatcher.get_foreground_window_info())
+
+    def test_process_snapshot_handles_denied_access_and_exited_processes(self):
+        expected = psutil.Process().name()
+        with patch("companion.services.process_identity.psutil.Process", side_effect=psutil.AccessDenied(os.getpid())):
+            self.assertEqual(target_image(os.getpid()), (expected, None))
+        with patch("companion.services.process_identity.psutil.Process", side_effect=psutil.NoSuchProcess(42)), \
+                patch("companion.services.process_identity.windows_process_names") as snapshot:
+            self.assertIsNone(target_image(42))
+            snapshot.assert_not_called()
+
+    def test_visible_program_picker_recovers_only_names_from_one_snapshot(self):
+        processes = [SimpleNamespace(info={"pid": pid, "name": None, "exe": None}) for pid in (42, 43)]
+        with patch.object(ProcessWatcher, "get_processes_with_visible_windows", return_value={42: "Game", 43: "Other"}), \
+                patch("companion.services.process_watcher.psutil.process_iter", return_value=processes), \
+                patch("companion.services.process_watcher.windows_process_names", return_value={42: "bf6.exe"}) as snapshot:
+            result = ProcessWatcher.list_running_executables()
+        snapshot.assert_called_once()
+        self.assertEqual([(p["pid"], p["name"], p["exePath"]) for p in result], [(42, "bf6.exe", "")])
+
     def test_ui_readiness_requires_managed_wpf_window_and_a_response(self):
         watcher, _ = self.make_watcher()
         module = "companion.services.process_watcher.user32."

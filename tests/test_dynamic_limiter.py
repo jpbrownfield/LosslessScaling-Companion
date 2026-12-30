@@ -114,6 +114,15 @@ class DynamicLimiterTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_overlay_pid_does_not_redirect_live_or_manual_gpu_sampling(self):
+        self.state.scaling_target_pid = 100
+        self.state.current_scaled_target = {"pid": 999, "processName": "NVIDIA Overlay.exe"}
+        with patch.object(self.telemetry, "sample_for_scaling", wraps=self.telemetry.sample_for_scaling) as sample:
+            self.controller.poll()
+            sample.assert_called_once_with(100, 200)
+        self.controller.start_manual(self.profile.id)
+        self.assertEqual(self.controller._session.target_pid, 100)
+
     def test_clean_install_discards_all_volatile_calibration_and_maintenance_does_not_sample(self):
         self.controller.poll()
         self.assertIsNotNone(self.controller._session)

@@ -156,7 +156,7 @@ class DynamicLimiterController:
             self._manual_until = self.time_fn() + self.MANUAL_SECONDS
             profile.rtss.automatic_calibration_disabled = False
             profile.rtss.calibration_policy_version = self.CALIBRATION_POLICY_VERSION
-            target_pid = int(self.state.current_scaled_target.get("pid") or 0)
+            target_pid = int(self.state.scaling_target_pid or self.state.current_scaled_target.get("pid") or 0)
             self._session = _Session(
                 profile_id,
                 profile.rtss.maximum_framerate_limit,
@@ -199,7 +199,7 @@ class DynamicLimiterController:
                         current_limit=self._session.current_limit,
                     )
                 return self._set_status("inactive", "Dynamic limiter inactive")
-            target_pid = int(self.state.current_scaled_target.get("pid") or 0)
+            target_pid = int(self.state.scaling_target_pid or self.state.current_scaled_target.get("pid") or 0)
             if not target_pid:
                 return self._set_status(
                     "telemetry_unavailable",

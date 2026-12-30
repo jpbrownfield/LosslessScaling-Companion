@@ -148,9 +148,87 @@ class ScalingRecoveryTests(unittest.TestCase):
         notices = [entry for entry in self.automation.overlay_indicator._state.current
                if entry.text.startswith("Auto-scaling failed.")]
         self.assertEqual(len(notices), 1)
-        self.assertIn("manual hotkey will restart Lossless Scaling and reload the profile", notices[0].text)
-        self.assertIn("Try restarting the companion application", notices[0].text)
+        self.assertIn(self.state.scaling_control_status["message"], notices[0].text)
+        self.assertIn("Scale Now", notices[0].text)
         self.assertAlmostEqual(notices[0].expires_at - notices[0].created_at, 10.0)
+
+    def _start_with_overlay(self, observations, focus=False):
+        self.automation._confirm_scaling_state = AutomationController._confirm_scaling_state.__get__(self.automation)
+        self.automation.scaling_state_probe = Mock(side_effect=observations)
+        if isinstance(focus, list):
+            self.watcher.maintain_scaling_target_foreground.side_effect = focus
+        else:
+            self.watcher.maintain_scaling_target_foreground.return_value = focus
+        return self.automation.set_scaling(True, self.effects, reason="manual", force=True,
+                                           target_pid=42, target_hwnd=82)
+
+    def test_overlay_focus_does_not_discard_ls_confirmation(self):
+        self.assertTrue(self._start_with_overlay([
+            {"isActive": True, "detectionSource": "log_file", "pid": 42, "hwnd": 82}]))
+        self.assertEqual(self.events, ["key"])
+        self.assertEqual((self.state.scaling_target_pid, self.state.scaling_target_hwnd), (42, 82))
+
+    def test_foreground_helper_is_ignored_until_focus_returns(self):
+        self.assertTrue(self._start_with_overlay([
+            {"isActive": True, "detectionSource": "win32_window_hook", "pid": 91, "hwnd": 33},
+            {"isActive": True, "detectionSource": "win32_window_hook", "pid": 42, "hwnd": 82}],
+            focus=[False, True]))
+        self.assertEqual(self.events, ["key"])
+        self.assertEqual(self.automation.scaling_state_probe.call_count, 2)
+
+    def test_focus_moves_between_foreground_check_and_probe(self):
+        self.assertTrue(self._start_with_overlay([
+            {"isActive": True, "detectionSource": "win32_window_hook", "pid": 91, "hwnd": 33},
+            {"isActive": True, "detectionSource": "log_file", "pid": 42, "hwnd": 82}],
+            focus=True))
+        self.assertEqual(self.events, ["key"])
+
+    def test_focus_timeout_never_sends_a_second_toggle_or_stops_ls(self):
+        self.automation.FOCUS_GRACE_SECONDS = 0
+        self.assertFalse(self._start_with_overlay([
+            {"isActive": True, "detectionSource": "win32_window_hook", "pid": 91, "hwnd": 33}]))
+        self.assertEqual(self.events, ["key"])
+        self.assertIn("lost focus", self.state.scaling_control_status["message"])
+        self.assertTrue(self.running)
+
+    def test_game_replaces_window_while_confirmation_is_pending(self):
+        self.watcher.window_identity_valid.return_value = True
+        self.assertTrue(self._start_with_overlay([
+            {"isActive": True, "detectionSource": "log_file", "pid": 42, "hwnd": 83}]))
+        self.watcher.window_identity_valid.assert_called_once_with(42, 83)
+        self.assertEqual(self.state.scaling_target_hwnd, 83)
+        self.assertEqual(self.events, ["key"])
+
+    def test_retry_toast_reports_startup_failure_instead_of_generic_timeout(self):
+        self.automation._wait_for_ls_ready.side_effect = None
+        self.automation._wait_for_ls_ready.return_value = False
+        self.assertFalse(self.automation.set_scaling(True, self.effects, reason="manual",
+                                                   target_pid=42, target_hwnd=82))
+        notices = [line.text for line in self.automation.overlay_indicator._state.current
+                   if line.text.startswith("Scaling failed.")]
+        self.assertEqual(notices, ["Scaling failed. Lossless Scaling did not become ready after launch"])
+        self.assertIsNone(self.automation.overlay_indicator._state.border.state)
+
+    def test_retry_toast_reports_last_confirmation_evidence_once(self):
+        self.automation.scaling_state_probe = lambda: None
+        self.automation.scaling_confirmation_diagnostics = Mock()
+        self.automation._confirm_scaling_state.side_effect = lambda *_args, **_kwargs: (
+            AutomationController._confirm_scaling_state(self.automation, True, timeout=0))
+        for evidence, expected in (
+            ({"confirmationIssue": "Lossless Scaling reported error 3."}, "reported error 3"),
+            ({"logState": False, "baselineSequence": 1, "currentSequence": 2}, "stopped during startup"),
+            ({"logState": False, "baselineSequence": 1, "currentSequence": 1}, "No LS start event"),
+        ):
+            with self.subTest(evidence=evidence):
+                self.automation._reset_scaling_to_idle()
+                self.automation.scaling_confirmation_diagnostics.return_value = evidence
+                self.assertFalse(self.automation.set_scaling(True, self.effects, reason="manual",
+                                                           target_pid=42, target_hwnd=82))
+                notices = [line.text for line in self.automation.overlay_indicator._state.current
+                           if line.text.startswith("Scaling failed.")]
+                self.assertEqual(len(notices), 1)
+                self.assertIn(expected, notices[0])
+                self.assertIn(expected, self.state.scaling_control_status["message"])
 
     def test_unconfirmed_activation_does_not_launch_if_refresh_fails(self):
         self.automation.activate_profile.return_value = False
@@ -166,6 +244,9 @@ class ScalingRecoveryTests(unittest.TestCase):
         self.assertEqual(self.events, ["key", "stop", "launch", "ready"])
         self.assertFalse(self.automation._scaling_confirmation_failed)
         self.assertEqual(self.state.scaling_control_status["state"], "idle")
+        self.assertTrue(any("changed or lost focus" in line.text
+                            for line in self.automation.overlay_indicator._state.current))
+        self.assertIsNone(self.automation.overlay_indicator._state.border.state)
 
     def test_browser_start_rechecks_focus_before_moving_a_window_after_cold_launch(self):
         self.running = False

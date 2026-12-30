@@ -41,6 +41,8 @@ logger = logging.getLogger("LSCompanion.Automation")
 class AutomationController:
     AUTO_SCALE_MAX_ATTEMPTS = 6
     AUTO_SCALE_CONFIRMATION_SECONDS = 5.0
+    FOCUS_GRACE_SECONDS = 2.0
+    OUTPUT_GRACE_SECONDS = 2.0
     ROUTE_HEALTHY_FPS = 10.0
     ROUTE_REPAIR_BUDGET = 6
     # Minimum gap between Lossless Scaling relaunches that are caused only by
@@ -82,6 +84,10 @@ class AutomationController:
         self._minimize_setting_enabled = bool(profile_manager.config.minimize_other_windows_on_scale)
         self.scaling_state_probe = scaling_state_probe
         self._last_confirmation_wrong_target_pid: Optional[int] = None
+        self._confirmation_issue: Optional[str] = None
+        self._confirmation_lost_focus = False
+        self._confirmed_target_hwnd: Optional[int] = None
+        self._output_missing_since: Optional[float] = None
         self._scaling_confirmation_failed = False
         self._output_route_error: Optional[str] = None
         self.display_calibration_error_at: Optional[float] = None
@@ -706,10 +712,7 @@ class AutomationController:
                     time.sleep(0.5)
                 if not verified:
                     if _confirmation_retry:
-                        self._set_control_status("idle", "Cancelled scaling retry after the target lost focus")
-                        self.overlay_indicator.set_border(None)
-                        self.process_watcher.invalidate_foreground_cache()
-                        return False
+                        return self._cancel_unfocused_retry(reason, target_hwnd)
                     self._set_control_status(
                         "error",
                         f"Target PID {target_pid} / HWND {target_hwnd} could not be verified",
@@ -808,10 +811,7 @@ class AutomationController:
                 if _confirmation_retry and not self.process_watcher.target_is_foreground(target_pid, target_hwnd):
                     if self.scaling_confirmation_end is not None:
                         self.scaling_confirmation_end()
-                    self._set_control_status("idle", "Cancelled scaling retry after the target lost focus")
-                    self.overlay_indicator.set_border(None)
-                    self.process_watcher.invalidate_foreground_cache()
-                    return False
+                    return self._cancel_unfocused_retry(reason, target_hwnd)
                 self._pending_scaling_target = (
                     (target_pid, target_hwnd) if active and target_pid and target_hwnd else None
                 )
@@ -824,12 +824,11 @@ class AutomationController:
                     self._pending_scaling_target = None
                     if self.scaling_confirmation_end is not None:
                         self.scaling_confirmation_end()
-                    self._set_control_status("error", f"Hotkey injection failed for {reason}")
+                    self._set_control_status("error", "Companion could not send the Lossless Scaling hotkey.")
                     logger.error("Hotkey injection failed for %s", reason)
                     try:
-                        self.overlay_indicator.log(
-                            "Hotkey injection failed", kind="error",
-                            anchor_hwnd=target_hwnd)
+                        if not _confirmation_retry:
+                            self._show_scaling_failure(reason, target_hwnd)
                         self.overlay_indicator.set_border(None)
                     except Exception:
                         pass
@@ -845,6 +844,12 @@ class AutomationController:
                     if self.scaling_confirmation_end is not None:
                         self.scaling_confirmation_end()
                 if confirmed:
+                    if active and self._confirmed_target_hwnd:
+                        target_hwnd = self._confirmed_target_hwnd
+                    break
+                if self._confirmation_lost_focus:
+                    # A successful toggle may still be settling behind an overlay.
+                    # Never stop LS or resend the key into a different window.
                     break
                 wrong_target_pid = self._last_confirmation_wrong_target_pid
                 if wrong_target_pid is None:
@@ -896,26 +901,17 @@ class AutomationController:
                     )
             if not confirmed:
                 self._record_scaling_failure(active)
-                self._set_control_status(
-                    "error",
-                    f"Lossless Scaling did not confirm {'activation' if active else 'deactivation'}; automatic scaling is paused. Use the scale hotkey or Scale Now to restart LS and retry.",
-                )
-                logger.error(
-                    "Lossless Scaling did not confirm the requested %s state after the %s hotkey",
-                    "active" if active else "idle",
-                    reason,
-                )
-                try:
-                    if automatic_activation and not _confirmation_retry:
-                        self._show_auto_scale_failure(target_hwnd)
-                    elif not _confirmation_retry:
-                        self.overlay_indicator.log(
-                            "Scaling did not confirm", kind="error", anchor_hwnd=target_hwnd)
-                    self.overlay_indicator.set_border(None)
-                except Exception:
-                    pass
+                detail = self._confirmation_issue or (
+                    "Companion could not confirm that scaling started." if active
+                    else "Companion could not confirm that scaling stopped.")
+                self._set_control_status("error", detail + " Auto-scaling paused. Use the scaling hotkey or Scale Now to retry.")
+                logger.error("Lossless Scaling did not confirm the requested %s state after the %s hotkey",
+                             "active" if active else "idle", reason)
+                if not _confirmation_retry:
+                    self._show_scaling_failure(reason, target_hwnd)
                 return False
             self.state.mark_scaling_toggled(active)
+            self._output_missing_since = None
             self._pending_scaling_target = None
             self._output_route_error = None
             self._scaling_confirmation_failed = False
@@ -981,7 +977,8 @@ class AutomationController:
                                 self.profile_manager.config.ls_display_calibration_fingerprint = None
                                 self.profile_manager.save_config()
                             self._set_control_status("error", message)
-                            self.overlay_indicator.log(message, kind="error", anchor_hwnd=target_hwnd)
+                            if not _confirmation_retry:
+                                self.overlay_indicator.log(message, kind="error", anchor_hwnd=target_hwnd)
                             self.overlay_indicator.set_border(None)
                             return False
                     except (OSError, ValueError, RuntimeError):
@@ -1011,6 +1008,12 @@ class AutomationController:
             providers.add("special-k")
         return providers
 
+    def _valid_replacement_window(self, pid: int, previous: Optional[int], hwnd: int) -> bool:
+        if not (self.process_watcher and self.process_watcher.window_identity_valid(pid, hwnd)):
+            return False
+        logger.info("LS reported a replacement game window for PID %s: HWND %s -> %s", pid, previous, hwnd)
+        return True
+
     def _confirm_scaling_state(
         self,
         expected: bool,
@@ -1021,6 +1024,10 @@ class AutomationController:
     ) -> bool:
         """Wait for an authoritative LS overlay/log observation when available."""
         self._last_confirmation_wrong_target_pid = None
+        self._confirmation_issue = None
+        self._confirmation_lost_focus = False
+        self._confirmed_target_hwnd = None
+        away_since = None
         if self.scaling_state_probe is None:
             logger.warning("Scaling confirmation is unavailable: no LS observation probe is configured")
             return True
@@ -1031,21 +1038,16 @@ class AutomationController:
         logger.info("Scaling confirmation started: expected=%s, PID=%s, HWND=%s, timeout=%.1fs",
                     "active" if expected else "idle", target_pid, target_hwnd, timeout)
         while time.monotonic() < deadline:
+            focused = True
             if expected and target_pid and target_hwnd and self.process_watcher:
-                if not self.process_watcher.maintain_scaling_target_foreground(
-                    target_pid, target_hwnd
-                ):
-                    logger.info(
-                        "Cancelled stale scaling activation after foreground moved away from PID %s / HWND %s",
-                        target_pid,
-                        target_hwnd,
-                    )
-                    return False
+                focused = self.process_watcher.maintain_scaling_target_foreground(target_pid, target_hwnd)
             try:
                 observation = self.scaling_state_probe()
                 samples += 1
                 last_observation = observation
             except Exception:
+                self._confirmation_lost_focus = not focused
+                self._confirmation_issue = "Companion could not check scaling status. See Debug > Log."
                 logger.exception("Lossless Scaling confirmation probe failed")
                 return False
             observed_pid = None
@@ -1057,6 +1059,37 @@ class AutomationController:
                     observed_pid = None
             else:
                 observed = observation
+            # A fresh LS event can identify the game while an overlay owns
+            # focus. A foreground guess is never proof of a different target.
+            reported_hwnd = None
+            if expected and observed is True and target_pid and target_hwnd and isinstance(observation, dict):
+                source = observation.get("detectionSource")
+                hwnd = observation.get("hwnd")
+                if source == "log_file" and observed_pid == target_pid and hwnd:
+                    if hwnd == target_hwnd or self._valid_replacement_window(target_pid, target_hwnd, hwnd):
+                        reported_hwnd = hwnd
+                        self._confirmed_target_hwnd = hwnd
+                    else:
+                        observed = None
+                elif source == "win32_window_hook" and (observed_pid, hwnd) != (target_pid, target_hwnd):
+                    focused = False  # Focus moved between the foreground check and the probe.
+            if not focused:
+                if away_since is None:
+                    away_since = time.monotonic()
+                    foreground = self.process_watcher.get_foreground_window_info() if self.process_watcher else None
+                    logger.info("Focus left scaling target PID %s / HWND %s after the hotkey; "
+                                "foreground=%s PID=%s HWND=%s", target_pid, target_hwnd,
+                                getattr(foreground, "name", None), getattr(foreground, "pid", None),
+                                getattr(foreground, "hwnd", None))
+                if not reported_hwnd:
+                    if time.monotonic() - away_since >= self.FOCUS_GRACE_SECONDS:
+                        break
+                    time.sleep(0.075)
+                    continue
+            elif away_since is not None:
+                logger.info("Focus returned to scaling target PID %s / HWND %s after %.2fs",
+                            target_pid, target_hwnd, time.monotonic() - away_since)
+                away_since = None
             if observed is expected:
                 if (
                     expected
@@ -1065,6 +1098,7 @@ class AutomationController:
                     and observed_pid != target_pid
                 ):
                     self._last_confirmation_wrong_target_pid = observed_pid
+                    self._confirmation_issue = f"LS scaled a different process (PID {observed_pid})."
                     logger.error("Scaling confirmation found the wrong target: expected PID=%s; observed=%s",
                                  target_pid, observation)
                     return False
@@ -1073,11 +1107,26 @@ class AutomationController:
             time.sleep(0.075)
         logger.error("Scaling not confirmed after %.2fs (%s checks): expected=%s, PID=%s, HWND=%s; last observation=%s",
                      time.monotonic() - started, samples, expected, target_pid, target_hwnd, last_observation)
+        evidence = {}
         if self.scaling_confirmation_diagnostics is not None:
             try:
-                logger.error("LS confirmation evidence: %s", self.scaling_confirmation_diagnostics())
+                evidence = self.scaling_confirmation_diagnostics() or {}
+                logger.error("LS confirmation evidence: %s", evidence)
             except Exception:
                 logger.exception("Could not collect LS confirmation evidence")
+        self._confirmation_lost_focus = away_since is not None
+        if not expected:
+            self._confirmation_issue = f"LS did not confirm stopping within {timeout:g} seconds."
+        elif evidence.get("confirmationIssue"):
+            self._confirmation_issue = evidence["confirmationIssue"]
+        elif self._confirmation_lost_focus:
+            self._confirmation_issue = "The target window changed or lost focus before LS confirmed scaling."
+        elif evidence.get("logState") is False and evidence.get("currentSequence") != evidence.get("baselineSequence"):
+            self._confirmation_issue = "LS reported that scaling stopped during startup."
+        elif evidence.get("baselineOverlayHwnd") and evidence.get("stableOverlay") and evidence.get("requiresFreshLog"):
+            self._confirmation_issue = "The LS window was already open and no new start event arrived."
+        else:
+            self._confirmation_issue = f"No LS start event or new output window detected within {timeout:g} seconds."
         return False
 
     def _set_control_status(self, state: str, message: str) -> None:
@@ -1160,13 +1209,21 @@ class AutomationController:
         self._scaling_confirmation_failed = False
         self._failed_scaling_expected_active = None
 
-    def _show_auto_scale_failure(self, target_hwnd: Optional[int]) -> None:
+    def _show_scaling_failure(self, reason: str, target_hwnd: Optional[int]) -> None:
+        # Recovery closes the old overlay. Reopen it for a single final error,
+        # including failures before the retry reached the hotkey.
         self.overlay_indicator.begin_scaling()
-        self.overlay_indicator.log(
-            "Auto-scaling failed. Using the manual hotkey will restart Lossless Scaling "
-            "and reload the profile. Try restarting the companion application if issues persist.",
-            kind="error", anchor_hwnd=target_hwnd, hold_seconds=10.0,
-        )
+        heading = "Auto-scaling failed." if self._is_automatic_start(reason) else "Scaling failed."
+        message = self.state.scaling_control_status["message"]
+        self.overlay_indicator.log(f"{heading} {message}", kind="error",
+                                   anchor_hwnd=target_hwnd, hold_seconds=10.0)
+
+    def _cancel_unfocused_retry(self, reason: str, target_hwnd: Optional[int]) -> bool:
+        self._set_control_status("idle", "The target window changed or lost focus. Refocus it and retry scaling.")
+        self.overlay_indicator.set_border(None)
+        self._show_scaling_failure(reason, target_hwnd)
+        self.process_watcher.invalidate_foreground_cache()
+        return False
 
     def _retry_unconfirmed_activation(
         self, selected: Optional[Profile], reason: str,
@@ -1177,13 +1234,10 @@ class AutomationController:
         logger.warning("Restarting Lossless Scaling after unconfirmed %s activation", reason)
         if not self._recover_unconfirmed_scaling(allow_rebuild=False):
             self._record_scaling_failure(True)
-            if self._is_automatic_start(reason):
-                self._show_auto_scale_failure(target_hwnd)
+            self._show_scaling_failure(reason, target_hwnd)
             return False
         if not (target_pid and target_hwnd and self.process_watcher.target_is_foreground(target_pid, target_hwnd)):
-            self._set_control_status("idle", "Cancelled scaling retry after the target lost focus")
-            self.process_watcher.invalidate_foreground_cache()
-            return False
+            return self._cancel_unfocused_retry(reason, target_hwnd)
         refreshed = self.activate_profile(
             selected, force=True, suppress_auto_scale=True, for_scaling=True,
             target_pid=target_pid, target_hwnd=target_hwnd,
@@ -1191,18 +1245,14 @@ class AutomationController:
         if refreshed is not True:
             self._record_scaling_failure(True)
             self._set_control_status("error", "Could not refresh the profile before retrying scaling")
-            if self._is_automatic_start(reason):
-                self._show_auto_scale_failure(target_hwnd)
+            self._show_scaling_failure(reason, target_hwnd)
             return False
         retried = self.set_scaling(
             True, selected, reason=reason, force=True, target_pid=target_pid,
             target_hwnd=target_hwnd, _confirmation_retry=True,
         )
         if not retried and self.state.scaling_control_status.get("state") == "error":
-            if self._is_automatic_start(reason):
-                self._show_auto_scale_failure(target_hwnd)
-            else:
-                self.overlay_indicator.log("Scaling did not confirm", kind="error", anchor_hwnd=target_hwnd)
+            self._show_scaling_failure(reason, target_hwnd)
         return retried
 
     def _recover_unconfirmed_scaling(self, *, allow_rebuild: bool = True) -> bool:
@@ -1537,6 +1587,67 @@ class AutomationController:
                     self.process_watcher.invalidate_foreground_cache()
                 except Exception:
                     pass
+
+    def observe_scaling_target(self, target: Dict) -> None:
+        """Apply a monitor sample without letting foreground guesses replace the game."""
+        # A sample taken during a hotkey or profile transition can already be
+        # obsolete when that operation finishes. The next poll reads LS again.
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            active = target["isActive"]
+            source = target["detectionSource"]
+            pid, hwnd = self.state.scaling_target_pid, self.state.scaling_target_hwnd
+            running = self.state.is_scaling_active
+            if running and (not active or self._output_missing_since is not None) and self._output_interrupted(target):
+                return
+            if not running:
+                self._output_missing_since = None
+            if running and active and pid and self.state.scaling_target_verified_for_minimization:
+                if source == "log_file" and target.get("pid") == pid and target.get("hwnd") and target["hwnd"] != hwnd:
+                    replacement = target["hwnd"]
+                    if not self._valid_replacement_window(pid, hwnd, replacement):
+                        return
+                    self.state.scaling_target_hwnd = replacement
+                    self._pending_display_handoff = None
+                elif source != "log_file" and (target.get("pid"), target.get("hwnd")) != (pid, hwnd):
+                    # The LS output is alive, but a foreground helper or overlay
+                    # supplies no evidence that the scaled source changed.
+                    previous = self.state.current_scaled_target
+                    if (previous.get("pid"), previous.get("hwnd")) == (pid, hwnd):
+                        return
+                    target = dict(target, pid=pid, hwnd=hwnd, processName=None, windowTitle=None,
+                                  exePath=None, detectionSource="session")
+            self.state.current_scaled_target = target
+            new_source = (active and source == "log_file" and target.get("pid") and target["pid"] != pid)
+            needs_identity = (active and self.profile_manager.config.minimize_other_windows_on_scale
+                              and not self.state.scaling_target_verified_for_minimization)
+            if source != "unknown" and (active != running or new_source or needs_identity):
+                if running and not active:
+                    logger.info("Scaling ended for PID %s / HWND %s (evidence: %s)", pid, hwnd, source)
+                self.reconcile_observed_scaling_state(active, target)
+        finally:
+            self._lock.release()
+
+    def _output_interrupted(self, target: Dict) -> bool:
+        """Debounce a missing output window only. Logged stops and exits are final."""
+        now = time.monotonic()
+        pid, hwnd = self.state.scaling_target_pid, self.state.scaling_target_hwnd
+        stop = self._pending_native_stop
+        requested = stop and stop[1:] == (pid, hwnd) and now - stop[0] <= 5.0
+        if target["detectionSource"] == "overlay_absent" and not requested:
+            if self._output_missing_since is None:
+                self._output_missing_since = now
+                logger.info("LS output window disappeared for PID %s / HWND %s; waiting %.1fs for recovery",
+                            pid, hwnd, self.OUTPUT_GRACE_SECONDS)
+            if now - self._output_missing_since < self.OUTPUT_GRACE_SECONDS:
+                return True
+        if self._output_missing_since is not None:
+            if target["isActive"]:
+                logger.info("LS output returned for PID %s / HWND %s after %.2fs",
+                            pid, hwnd, now - self._output_missing_since)
+            self._output_missing_since = None
+        return False
 
     def reconcile_observed_scaling_state(self, active: bool, target: Optional[Dict] = None) -> None:
         """Apply window side effects when LS changes state outside our hotkey path."""

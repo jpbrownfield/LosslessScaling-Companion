@@ -16,6 +16,7 @@ import psutil
 from .asset_store import AssetStore, retry_readonly_unlink
 from .clean_install import JOURNAL, _check_path
 from .managed_runtime import MARKER
+from .process_identity import windows_process_names
 
 logger = logging.getLogger("LSCompanion.StorageCleanup")
 PREVIOUS_RUNTIME_LIMIT = 1
@@ -258,39 +259,7 @@ class StorageCleanup:
 
     @staticmethod
     def _windows_ls_pids():
-        """Enumerate executable names without opening unrelated protected processes."""
-        import ctypes
-        from ctypes import wintypes as w
-
-        class ProcessEntry(ctypes.Structure):
-            _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD),
-                        ("heap", ctypes.c_size_t), ("module", w.DWORD), ("threads", w.DWORD),
-                        ("parent", w.DWORD), ("priority", w.LONG), ("flags", w.DWORD),
-                        ("name", w.WCHAR * 260)]
-
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        snapshot = kernel.CreateToolhelp32Snapshot
-        snapshot.argtypes, snapshot.restype = [w.DWORD, w.DWORD], w.HANDLE
-        first, advance = kernel.Process32FirstW, kernel.Process32NextW
-        for method in (first, advance):
-            method.argtypes, method.restype = [w.HANDLE, ctypes.POINTER(ProcessEntry)], w.BOOL
-        kernel.CloseHandle.argtypes = [w.HANDLE]
-        handle = snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
-        if handle == w.HANDLE(-1).value:
-            raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            result = []
-            entry = ProcessEntry(size=ctypes.sizeof(ProcessEntry))
-            more = first(handle, ctypes.byref(entry))
-            while more:
-                if entry.name.casefold() == "losslessscaling.exe":
-                    result.append(entry.pid)
-                more = advance(handle, ctypes.byref(entry))
-            if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
-                raise ctypes.WinError(ctypes.get_last_error())
-            return result
-        finally:
-            kernel.CloseHandle(handle)
+        return [pid for pid, name in windows_process_names().items() if name.casefold() == "losslessscaling.exe"]
 
     def _running_runtimes(self):
         running = set()

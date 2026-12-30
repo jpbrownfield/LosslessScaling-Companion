@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional, Dict, List, Tuple
 import psutil
 from .ls_settings import LosslessSettingsXml
+from .process_identity import target_image
 
 logger = logging.getLogger("LSCompanion.LSInspector")
 
@@ -68,7 +69,10 @@ class LosslessScalingInspector:
     _ECHO_STATUS_RE = re.compile(
         r"^\[(\d{2}:\d{2}:\d{2}\.\d{3})\] \[INFO\] \[Core\] Scaling status ([0-3]) "
         r"\(window ((?:0x)?[0-9a-fA-F]+), (\d+)x(\d+) -> (\d+)x(\d+), "
-        r"resized [01], scale ([0-9]+(?:\.[0-9]+)?), error (\d+)\)$"
+        r"resized [01], scale ([0-9]+(?:\.[0-9]+)?), error (-?\d+)\)$"
+    )
+    _ECHO_BLOCKED_RE = re.compile(
+        r"^\[(\d{2}:\d{2}:\d{2}\.\d{3})\] \[ERROR\] \[Core\] Scaling blocked\. (.+)$"
     )
     # Window titles/classes that are part of LS itself or OS helpers and must
     # never count as the scaling presentation overlay. A bare WS_POPUP /
@@ -141,6 +145,7 @@ class LosslessScalingInspector:
         self._confirmation_baseline: Optional[int] = None
         self._confirmation_requires_log = False
         self._confirmation_expected: Optional[bool] = None
+        self._confirmation_issue: Optional[str] = None
         self._confirmation_overlay_hwnd: Optional[int] = None
         self._confirmation_overlay_samples = 0
         self._inspection_lock = threading.RLock()
@@ -176,15 +181,12 @@ class LosslessScalingInspector:
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if not pid.value:
             return None
-        try:
-            process = psutil.Process(pid.value)
-            name = process.name()
-            if name.casefold() == "losslessscaling.exe":
-                return None
-            return dict(pid=pid.value, process_name=name, exe_path=process.exe(),
-                        window_title=LosslessScalingInspector._window_title(hwnd))
-        except (psutil.Error, OSError):
+        image = target_image(pid.value)
+        if not image or image[0].casefold() == "losslessscaling.exe":
             return None
+        name, executable = image
+        return dict(pid=pid.value, process_name=name, exe_path=executable,
+                    window_title=LosslessScalingInspector._window_title(hwnd))
 
     def _parse_echo_updates(self, *, initialize_at_end=False):
         observed = False
@@ -214,21 +216,35 @@ class LosslessScalingInspector:
                     self._echo_positions[path] = (position, stream.read(min(position, 64)), head)
                 for line in content[:end].decode("utf-8", errors="replace").splitlines():
                     match = self._ECHO_STATUS_RE.fullmatch(line.strip())
-                    if not match:
+                    blocked = self._ECHO_BLOCKED_RE.fullmatch(line.strip()) if self._confirmation_expected else None
+                    if not match and not blocked:
                         continue
                     now = datetime.now()
-                    stamp = datetime.combine(now.date(), datetime.strptime(match[1], "%H:%M:%S.%f").time())
+                    stamp = datetime.combine(now.date(), datetime.strptime((match or blocked)[1], "%H:%M:%S.%f").time())
                     stamp = min((stamp + timedelta(days=day) for day in (-1, 0, 1)), key=lambda value: abs((now - value).total_seconds()))
                     minimum = self._echo_confirmation_started_at or self._echo_started_at
                     if not minimum - 0.002 <= stamp.timestamp() <= now.timestamp() + 1:
                         continue  # A copied/rotated historical log is not a current event.
+                    if blocked:
+                        # This explains a rejected start but cannot confirm a toggle.
+                        self._confirmation_issue = "Addon Host blocked scaling. " + blocked[2][:180]
+                        continue
                     status, hwnd, error = int(match[2]), int(match[3], 16), int(match[9])
+                    if self._confirmation_expected and error:
+                        self._confirmation_issue = f"Lossless Scaling reported error {error}."
                     if status in (1, 3):
+                        if status == 1 and self._log_state:
+                            logger.info("LS temporarily paused capture for HWND %s (error %s)", hwnd, error)
                         continue  # Countdown/pause does not confirm a toggle or release ownership.
                     active = status == 2 and error == 0
                     identity = self._echo_target_identity(hwnd) if active else None
                     if active and (not identity or any(int(match[i]) <= 0 for i in (4, 5, 6, 7))):
+                        if self._confirmation_expected:
+                            self._confirmation_issue = ("Companion could not verify the game window reported by LS."
+                                                        if not identity else "LS reported an invalid frame size.")
                         continue
+                    if active:
+                        self._confirmation_issue = None
                     self.last_known_target = ScaledTargetInfo(
                         is_active=active, source="log_file", scale_factor=match[8],
                         hwnd=hwnd if active else None, **(identity or {})
@@ -453,6 +469,7 @@ class LosslessScalingInspector:
             self._confirmation_baseline = None
             self._confirmation_requires_log = False
             self._confirmation_expected = None
+            self._confirmation_issue = None
             self._confirmation_overlay_hwnd = None
             self._confirmation_overlay_samples = 0
             self.last_known_target = ScaledTargetInfo()
@@ -471,6 +488,7 @@ class LosslessScalingInspector:
             self._confirmation_baseline = self._log_event_sequence
             present, hwnd = self.detect_lossless_scaling_overlay_window(self.lossless_exe_path)
             self._confirmation_expected = expected
+            self._confirmation_issue = None
             self._confirmation_overlay_hwnd = hwnd if present else None
             self._confirmation_overlay_samples = 0
             self._echo_confirmation_started_at = time.time()
@@ -481,6 +499,7 @@ class LosslessScalingInspector:
             self._confirmation_baseline = None
             self._confirmation_requires_log = False
             self._confirmation_expected = None
+            self._confirmation_issue = None
             self._confirmation_overlay_hwnd = None
             self._confirmation_overlay_samples = 0
             self._echo_confirmation_started_at = None
@@ -493,6 +512,7 @@ class LosslessScalingInspector:
                 "logs": [str(path) for path in self._candidate_log_files()],
                 "addonLogs": [str(path) for path in self._echo_log_files()],
                 "requiresFreshLog": self._confirmation_requires_log,
+                "confirmationIssue": self._confirmation_issue,
                 "baselineSequence": self._confirmation_baseline,
                 "currentSequence": self._log_event_sequence,
                 "logState": self._log_state,
@@ -727,16 +747,18 @@ class LosslessScalingInspector:
                 user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
                 if pid.value:
                     try:
-                        proc = psutil.Process(pid.value)
                         if target.pid and pid.value != target.pid:
                             return target
-                        if target.process_name and proc.name().casefold() != target.process_name.casefold():
+                        image = target_image(pid.value)
+                        if not image:
+                            return target
+                        name, executable = image
+                        if target.process_name and name.casefold() != target.process_name.casefold():
                             return target
                         target.pid = pid.value
                         target.hwnd = int(hwnd)
-                        target.process_name = target.process_name or proc.name()
-                        target.exe_path = proc.exe()
-                        
+                        target.process_name = target.process_name or name
+                        target.exe_path = executable
                         length = user32.GetWindowTextLengthW(hwnd)
                         buff = ctypes.create_unicode_buffer(length + 1)
                         user32.GetWindowTextW(hwnd, buff, length + 1)

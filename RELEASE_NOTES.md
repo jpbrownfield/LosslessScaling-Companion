@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## v1.3.1-beta
+
+**In-game overlays.** Companion gives the game time to regain focus when an overlay opens during startup. During scaling, adaptive RTSS keeps monitoring the game, and Companion follows replacement game windows confirmed by LS. Brief gaps in output detection no longer end the session immediately.
+
+**Game profiles.** Companion can match a game by its executable name even when Windows withholds the full path. The game can also appear in Add Profile while its window is visible.
+
+**Scaling confirmation.** The updated Companion Addon Host restores start and stop events that went missing in Build 11. Companion can now confirm scaling even when it misses the output window. Failure notifications show the reason or LS error code when available.
+
 ## addon-host-build-11-lsc.2
 
 **Companion Addon Host build-11-lsc.2** restores the scaling start and stop events missing in Build 11. Companion can use these events to confirm scaling when it cannot detect the output window.

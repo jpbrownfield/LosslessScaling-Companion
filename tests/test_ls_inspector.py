@@ -4,6 +4,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import psutil
+
 from companion.services.ls_inspector import LosslessScalingInspector
 
 
@@ -116,6 +118,48 @@ class LosslessScalingInspectorTests(unittest.TestCase):
             stream.write(self.echo_line(error=3))
         inspector._parse_echo_updates()
         self.assertIs(inspector._log_state, False)
+
+    def test_protected_game_can_confirm_without_executable_path(self):
+        inspector, log = self.echo_inspector()
+
+        def owner(hwnd, pid):
+            pid._obj.value = 42
+            return 1
+
+        with patch("companion.services.ls_inspector.user32") as windows, \
+                patch("companion.services.ls_inspector.psutil.Process") as process, \
+                patch.object(inspector, "detect_lossless_scaling_overlay_window", return_value=(False, None)):
+            windows.GetWindowThreadProcessId.side_effect = owner
+            windows.GetWindowTextLengthW.return_value = 0
+            process.return_value.name.return_value = "bf6.exe"
+            process.return_value.exe.side_effect = psutil.AccessDenied(42)
+            inspector.begin_scaling_confirmation(True)
+            log.write_text(self.echo_line(), encoding="utf-8")
+            event = inspector.probe_scaling_observation()
+            self.assertTrue(event["isActive"])
+            self.assertEqual((event["pid"], event["hwnd"], event["processName"]), (42, 0x211812, "bf6.exe"))
+            self.assertIsNone(event["exePath"])
+            process.return_value.name.return_value = "LosslessScaling.exe"
+            self.assertIsNone(inspector._echo_target_identity(0x211812))
+            process.return_value.name.side_effect = psutil.AccessDenied(42)
+            with patch("companion.services.process_identity.windows_process_names", return_value={42: "bf6.exe"}):
+                self.assertEqual(inspector._echo_target_identity(0x211812)["process_name"], "bf6.exe")
+
+    def test_core_errors_explain_only_the_current_request_and_never_confirm_it(self):
+        inspector, log = self.echo_inspector()
+        with patch.object(inspector, "detect_lossless_scaling_overlay_window", return_value=(False, None)):
+            inspector.begin_scaling_confirmation(True)
+            log.write_text(self.echo_line(error=3) + self.echo_line(0), encoding="utf-8")
+            self.assertFalse(inspector.probe_scaling_state())
+            self.assertIn("error 3", inspector.confirmation_debug_snapshot()["confirmationIssue"])
+            inspector.end_scaling_confirmation()
+            inspector.begin_scaling_confirmation(True)
+            self.assertIsNone(inspector.confirmation_debug_snapshot()["confirmationIssue"])
+            with log.open("a", encoding="utf-8") as stream:
+                stamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+                stream.write(f"[{stamp}] [ERROR] [Core] Scaling blocked. Select WGC.\n")
+            self.assertIsNone(inspector.probe_scaling_state())
+            self.assertIn("Select WGC", inspector.confirmation_debug_snapshot()["confirmationIssue"])
 
     def test_echo_temporary_pause_does_not_release_active_session(self):
         inspector, log = self.echo_inspector()

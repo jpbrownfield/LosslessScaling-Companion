@@ -18,6 +18,7 @@ from ..core.profile_manager import ProfileManager
 from ..core.models import HotkeyConfig
 from ..core.state import AppState
 from .ls_settings import LosslessSettingsXml
+from .process_identity import target_image, windows_process_names
 from .proxy_menu import AddonManagerMenuController
 from .startup_guard import launch_hidden
 from .external_process import external_dll_search
@@ -38,7 +39,7 @@ user32.SendMessageTimeoutW.argtypes = (
 user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
 
 class ProcessInfo:
-    def __init__(self, pid: int, name: str, exe_path: str, title: str, hwnd: Optional[int] = None):
+    def __init__(self, pid: int, name: str, exe_path: Optional[str], title: str, hwnd: Optional[int] = None):
         self.pid = pid
         self.name = name
         self.exe_path = exe_path
@@ -132,13 +133,13 @@ class ProcessWatcher:
         if not pid.value:
             return None
 
-        try:
-            proc = psutil.Process(pid.value)
-            exe_path = proc.exe()
-            name = proc.name()
-            return ProcessInfo(pid=pid.value, name=name, exe_path=exe_path, title=title, hwnd=int(hwnd))
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        image = target_image(pid.value)
+        if not image:
             return None
+        name, exe_path = image
+        if not exe_path and ProcessWatcher.foreground_window_identity() != (pid.value, int(hwnd)):
+            return None
+        return ProcessInfo(pid=pid.value, name=name, exe_path=exe_path, title=title, hwnd=int(hwnd))
 
     @staticmethod
     def get_processes_with_visible_windows() -> Dict[int, str]:
@@ -338,7 +339,8 @@ class ProcessWatcher:
         if owner_pid.value != info.pid:
             return None
         try:
-            if psutil.Process(info.pid).name().casefold() != info.name.casefold():
+            image = target_image(info.pid, include_path=False)
+            if not image or image[0].casefold() != info.name.casefold():
                 return None
             foreground_pid, _foreground_hwnd = self.foreground_window_identity()
             if foreground_pid != info.pid and (
@@ -396,10 +398,18 @@ class ProcessWatcher:
         visible_window_map = cls.get_processes_with_visible_windows()
 
         seen_names = set()
+        snapshot = None
         for p in psutil.process_iter(['pid', 'name', 'exe']):
             try:
                 pid = p.info['pid']
                 name = p.info['name']
+                if not name and pid in visible_window_map:
+                    if snapshot is None:
+                        try:
+                            snapshot = windows_process_names()
+                        except OSError:
+                            snapshot = {}
+                    name = snapshot.get(pid)
                 if not name:
                     continue
                 name_lower = name.lower()

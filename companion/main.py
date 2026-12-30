@@ -420,23 +420,7 @@ class CompanionApplication:
             time.sleep(1.0)
 
     def _observe_scaling_target(self, target_info) -> None:
-        self.state.current_scaled_target = target_info.to_dict()
-        needs_minimize_target = (
-            target_info.is_active
-            and self.profile_manager.config.minimize_other_windows_on_scale
-            and (
-                not self.state.scaling_target_verified_for_minimization
-                or (target_info.source == "log_file" and target_info.pid
-                    and target_info.pid != self.state.scaling_target_pid)
-            )
-        )
-        # Capture can become active before its source is identified. Reconcile
-        # that late identity too, without re-enumerating windows on steady ticks.
-        if target_info.source != "unknown" and (
-            target_info.is_active != self.state.is_scaling_active or needs_minimize_target
-        ):
-            self.automation.reconcile_observed_scaling_state(
-                target_info.is_active, self.state.current_scaled_target)
+        self.automation.observe_scaling_target(target_info.to_dict())
 
     def start(self):
         from .services.maintenance import wait_for_trim_restart
