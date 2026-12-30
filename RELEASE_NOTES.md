@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v1.4.0
+
+**Per-profile Addon Manager.** Clear Enable Addon Manager above the Lossless Scaling settings to run a profile without add-ons or custom DLLs. Companion keeps your settings for when you turn it back on.
+
+**Addon Manager performance.** The host skips unused compute callbacks and only times frames during requested measurements. In Benchmark, compare source and scaled FPS, 1% lows and frame time variance with Addon Manager on and off.
+
 ## v1.3.1-beta
 
 **In-game overlays.** Companion gives the game time to regain focus when an overlay opens during startup. During scaling, adaptive RTSS keeps monitoring the game, and Companion follows replacement game windows confirmed by LS. Brief gaps in output detection no longer end the session immediately.

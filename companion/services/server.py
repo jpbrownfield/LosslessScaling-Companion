@@ -341,11 +341,14 @@ class CompanionWebSocketServer:
         try:
             while True:
                 try:
+                    profile = self.state.current_active_profile
+                    host_enabled = self.config.addon_manager_enabled and getattr(profile, "addon_manager_enabled", True)
                     status = (await self._run_background_thread(addon_runtime_status, self.config.lossless_scaling_exe_path)
-                              if self.reshade_overlay.eligible() else {"available": False})
+                              if host_enabled and self.reshade_overlay.eligible() else {"available": False})
                     was_open = self.reshade_overlay.active
                     self.reshade_overlay.update(status)
-                    if time.monotonic() >= next_capture or (was_open and not self.reshade_overlay.active):
+                    if (not self.state.benchmark_mode_active and (host_enabled or not self.state.is_scaling_active)
+                            and (time.monotonic() >= next_capture or (was_open and not self.reshade_overlay.active))):
                         await self._run_background_thread(self.automation.capture_overlay_settings)
                         next_capture = time.monotonic() + 1.0
                     if self.automation.display_calibration_error_at is not None:
@@ -971,7 +974,9 @@ class CompanionWebSocketServer:
                 if not self.proxy_menu:
                     raise RuntimeError("Add-on menu control is unavailable")
                 if not self.config.addon_manager_enabled:
-                    raise RuntimeError("Companion Addon Host is disabled in General Settings")
+                    raise RuntimeError("Companion Addon Host is disabled in Add-ons")
+                if not getattr(self.state.current_active_profile, "addon_manager_enabled", True):
+                    raise RuntimeError("Addon Manager is off for this profile")
                 if not self.state.is_scaling_active:
                     raise RuntimeError("The add-on menu is available only while scaling")
                 status = await asyncio.to_thread(addon_runtime_status, self.config.lossless_scaling_exe_path)
@@ -987,7 +992,9 @@ class CompanionWebSocketServer:
                 if not self.proxy_menu:
                     raise RuntimeError("Add-on menu control is unavailable")
                 if not self.config.addon_manager_enabled:
-                    raise RuntimeError("Companion Addon Host is disabled in General Settings")
+                    raise RuntimeError("Companion Addon Host is disabled in Add-ons")
+                if not getattr(self.state.current_active_profile, "addon_manager_enabled", True):
+                    raise RuntimeError("Addon Manager is off for this profile")
                 profile_id = str(msg.get("profileId") or "")
                 active = self.state.current_active_profile
                 if not active or active.id != profile_id:
@@ -1824,6 +1831,9 @@ class CompanionWebSocketServer:
                 presentmon = self._presentmon_executable()
                 dynamic_benchmark = msg.get("dynamicLimiterBenchmark") is True
                 comparison = msg.get("rtssComparison") is True
+                host_comparison = msg.get("hostComparison") is True
+                if host_comparison and not self.automation.addon_host_available():
+                    raise RuntimeError("Install and enable Companion Addon Host before running the comparison")
                 if comparison and not self.config.addon_manager_enabled:
                     raise RuntimeError("Enable the Companion add-on host to verify GPU and capture paths")
                 target_percent = msg.get("targetPercent", self.config.rtss_default_gpu_target_percent)
@@ -1835,19 +1845,20 @@ class CompanionWebSocketServer:
                         raise RuntimeError("Start RTSS before running the dynamic limiter benchmark")
                 command = self._benchmark_launch_command(
                     workload, presentmon, dynamic_limiter=dynamic_benchmark, target_percent=target_percent,
-                    comparison=comparison,
+                    comparison=comparison, host_comparison=host_comparison,
                 )
                 self._benchmark_previous_profile = self.state.current_active_profile
                 self.state.benchmark_mode_active = True
                 try:
-                    await asyncio.to_thread(
-                        self.automation.activate_profile,
-                        default_profile,
-                        force=True,
-                        suppress_auto_scale=True,
-                    )
-                    if self.state.current_active_profile is not default_profile:
-                        raise RuntimeError("The default profile could not be activated")
+                    if not host_comparison:
+                        await asyncio.to_thread(
+                            self.automation.activate_profile,
+                            default_profile,
+                            force=True,
+                            suppress_auto_scale=True,
+                        )
+                        if self.state.current_active_profile is not default_profile:
+                            raise RuntimeError("The default profile could not be activated")
                     self.benchmark_task = asyncio.create_task(
                         self._run_benchmark(command)
                     )
@@ -2050,9 +2061,9 @@ class CompanionWebSocketServer:
                         prof.lossless_profile_title = prof.name if has_target else None
                     reshade_enabled = prof.graphics.reshade.enabled or bool(prof.reshade and prof.reshade.enabled)
                     reshade_was_enabled = previous and (previous.graphics.reshade.enabled or bool(previous.reshade and previous.reshade.enabled))
-                    if reshade_enabled and not reshade_was_enabled:
+                    if prof.addon_manager_enabled and reshade_enabled and not (reshade_was_enabled and previous.addon_manager_enabled):
                         await asyncio.to_thread(self.reshade_profiles.prepare_builtin_profiles)
-                    if prof.reshade and prof.reshade.enabled and prof.reshade.managed_profile_id:
+                    if prof.addon_manager_enabled and prof.reshade and prof.reshade.enabled and prof.reshade.managed_profile_id:
                         if not any(
                             item.id == prof.reshade.managed_profile_id
                             for item in self.config.reshade_profiles
@@ -2146,7 +2157,8 @@ class CompanionWebSocketServer:
                     await asyncio.to_thread(self.profile_manager.save_config)
                     logger.info(f"Saved profile: {prof.name}")
                     if previous is None or previous != prof:
-                        if previous is None or previous.addon_config != prof.addon_config:
+                        if (previous is None or previous.addon_config != prof.addon_config
+                                or previous.addon_manager_enabled != prof.addon_manager_enabled):
                             self.automation.addon_configs.mark_edited(prof)
                         await asyncio.to_thread(
                             self.automation.apply_saved_profile,
@@ -3128,7 +3140,7 @@ class CompanionWebSocketServer:
             loop.call_soon_threadsafe(lambda: asyncio.create_task(send_progress(payload)))
 
         try:
-            if "--dynamic-limiter" in arguments or "--rtss-matrix" in arguments:
+            if any(mode in arguments for mode in ("--dynamic-limiter", "--rtss-matrix", "--host-comparison")):
                 return_code = await asyncio.to_thread(run_performance_benchmark, arguments, progress_callback=progress)
             else:
                 return_code = await asyncio.to_thread(run_performance_benchmark, arguments)
@@ -3162,7 +3174,9 @@ class CompanionWebSocketServer:
 
     def _benchmark_launch_command(self, workload: Path, presentmon: Path, *,
                                   dynamic_limiter: bool = False, target_percent: Optional[float] = None,
-                                  comparison: bool = False) -> list[str]:
+                                  comparison: bool = False, host_comparison: bool = False) -> list[str]:
+        if host_comparison and (comparison or dynamic_limiter):
+            raise ValueError("Run the Addon Manager comparison separately")
         if comparison and dynamic_limiter:
             raise ValueError("Choose a fixed-cap comparison or adaptive benchmark")
         command = [
@@ -3174,7 +3188,9 @@ class CompanionWebSocketServer:
             "--yes",
         ]
         default = next((profile for profile in self.config.profiles if profile.is_default), None)
-        if comparison:
+        if host_comparison:
+            command.extend(["--host-comparison", "--input-probes", "0"])
+        elif comparison:
             cap = default.rtss.framerate_limit if default else self.config.rtss_default_static_framerate_limit
             command.extend(["--rtss-matrix", "--maximum-fps", str(cap), "--minimum-fps", "1",
                             "--shader-load", "16"])
@@ -3264,6 +3280,9 @@ class CompanionWebSocketServer:
     def _benchmark_result_summary(self, report: Optional[Dict]) -> Optional[Dict]:
         if not report:
             return None
+        if report.get("host_comparison"):
+            return {"hostComparison": report["host_comparison"],
+                    "reportPath": str(self._last_benchmark_report_path or "")}
         if report.get("rtss_comparison"):
             return {"comparison": report["rtss_comparison"],
                     "reportPath": str(self._last_benchmark_report_path or "")}
@@ -3322,6 +3341,7 @@ class CompanionWebSocketServer:
             "type": "BENCHMARK_STATUS",
             "ready": bool(workload and presentmon),
             "running": running,
+            "hostAvailable": self.automation.addon_host_available(),
             "result": self._benchmark_result_summary(self._last_benchmark_result),
             "tools": {
                 "workload": {"ready": bool(workload)},
@@ -3333,7 +3353,8 @@ class CompanionWebSocketServer:
         }
 
     def _open_overlay_addon_panel(self) -> bool:
-        if not self.proxy_menu or not self.config.addon_manager_enabled:
+        if (not self.proxy_menu or not self.config.addon_manager_enabled
+                or not getattr(self.state.current_active_profile, "addon_manager_enabled", True)):
             return False
         status = addon_runtime_status(self.config.lossless_scaling_exe_path)
         if not status.get("available") or status.get("headless") is not False:

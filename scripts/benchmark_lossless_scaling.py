@@ -167,6 +167,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Exercise the real DynamicLimiterController using a temporary RTSS profile",
     )
     parser.add_argument("--rtss-path")
+    parser.add_argument("--host-comparison", action="store_true",
+                        help="Compare stock LS and Addon Manager with all optional effects off")
     parser.add_argument("--rtss-matrix", action="store_true",
                         help="Compare Async and Reflex at --maximum-fps across GPU and capture paths")
     parser.add_argument("--rtss-method", choices=LIMIT_METHOD_VALUES, default="async",
@@ -380,6 +382,12 @@ def default_profile_limiter_settings(
 
 def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Callable[[Dict], None]] = None) -> int:
     args = parse_args(argv)
+    if args.host_comparison:
+        if args.rtss_matrix or args.dynamic_limiter or args.no_scale or args.use_default_profile or args.benchmark_arg:
+            print("Host comparison requires the bundled scaled workload with fixed settings.", file=sys.stderr)
+            return 2
+        args.monitor_resolution = True
+        args.input_probes = 0
     if args.rtss_matrix:
         if args.dynamic_limiter or args.no_scale or args.use_default_profile or args.benchmark_arg:
             print("RTSS comparisons require the bundled scaled workload with fixed settings.", file=sys.stderr)
@@ -431,6 +439,9 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
         print("--benchmark-exe must name a Windows executable.", file=sys.stderr)
         return 2
     manager = ProfileManager()
+    if args.host_comparison and not manager.config.addon_manager_enabled:
+        print("Enable Companion Addon Host before comparing installations.", file=sys.stderr)
+        return 2
     if args.rtss_matrix and not manager.config.addon_manager_enabled:
         print("The RTSS comparison requires Companion's add-on host for route verification.", file=sys.stderr)
         return 2
@@ -469,7 +480,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
         print("This launches the benchmark and PresentMon and may toggle Lossless Scaling.")
         if args.dynamic_limiter or args.rtss_matrix:
             print("It also creates a temporary RTSS profile and restores/removes it afterward.")
-        if args.rtss_matrix:
+        if args.rtss_matrix or args.host_comparison:
             print("The comparison restarts Lossless Scaling and temporarily changes its GPU and capture settings.")
         if input("Type BENCHMARK to continue: ").strip() != "BENCHMARK":
             print("Cancelled.")
@@ -495,6 +506,21 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
         return _capture(options, manager, benchmark_exe, bundled_workload, monitor_bounds, presentmon_exe,
                         default_profile, directory, progress_callback, case)
 
+    if args.host_comparison:
+        from companion.services.host_comparison import run_host_comparison
+
+        def host_trial(enabled, name):
+            directory = run_dir / name
+            directory.mkdir()
+            return _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds,
+                            presentmon_exe, None, directory, progress_callback, None, host_enabled=enabled)
+
+        result = run_host_comparison(host_trial, progress_callback)
+        code = 0 if result["status"] == "complete" else 4
+        _write_json(run_dir / "result.json", {"host_comparison": result, "exit_code": code})
+        print(json.dumps(result, indent=2))
+        return code
+
     if not args.rtss_matrix:
         return capture_case(run_dir)["exit_code"]
 
@@ -515,7 +541,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
 
 
 def _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds, presentmon_exe,
-             default_profile, run_dir, progress_callback, case):
+             default_profile, run_dir, progress_callback, case, *, host_enabled=None):
     state = AppState()
     watcher = ProcessWatcher(manager, state)
     inspector = LosslessScalingInspector(
@@ -569,15 +595,22 @@ def _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds, pre
     }
     exit_code = 0
     try:
-        if case and not fallback_control:
+        if host_enabled is not None or (case and not fallback_control):
             if inspector.detect_lossless_scaling_overlay_window()[0]:
                 raise RuntimeError("Stop active scaling before starting the comparison")
             # The comparison owns placement and verifies the actual adapter.
             # Keep automatic GPU remapping out of a temporary route trial.
             automation._verifying_route = True
             setup = SingleGpuSetup(manager, automation, watcher, None, run_dir,
-                                   display_device=case["display"], capture_api=case["api"],
-                                   scaling_gpu=case["scaling"])
+                                   display_device=case["display"] if case else monitor_bounds["device"],
+                                   capture_api=case["api"] if case else "WGC",
+                                   scaling_gpu=case["scaling"] if case else None)
+            if host_enabled is not None:
+                if not automation.addon_host_available():
+                    raise RuntimeError("Install and enable Companion Addon Host before running the comparison")
+                setup.profile.addon_manager_enabled = host_enabled
+                setup.profile.target_executable_path = str(benchmark_exe)
+                report["scaling_gpu_id"] = setup.gpu["deviceId"]
         if case:
             report["requested_route"] = case
         if args.dynamic_limiter or case:
@@ -659,11 +692,13 @@ def _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds, pre
                     "--event-log", str(run_dir / "source-input-events.csv"),
                 )
             )
-        if case:
+        if case or setup:
+            source_gpu = case["source"] if case else setup.gpu
+            display = case["display"] if case else setup.adapter_display
             adapter_report = run_dir / "workload-adapter.json"
-            workload_command.extend(["--adapter-name", case["source"]["name"], "--adapter-report", str(adapter_report)])
-            if case["display"]:
-                workload_command.extend(["--adapter-display", case["display"]])
+            workload_command.extend(["--adapter-name", source_gpu["name"], "--adapter-report", str(adapter_report)])
+            if display:
+                workload_command.extend(["--adapter-display", display])
         workload_command.extend(args.benchmark_arg)
         report["workload_command"] = workload_command
         startup = subprocess.STARTUPINFO()
@@ -763,20 +798,25 @@ def _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds, pre
                 "settings_adjusted": False,
             }
 
-        if case:
+        if case or setup:
             source = json.loads(adapter_report.read_text(encoding="utf-8-sig"))
             report["workload_adapter"] = source
-            if source.get("adapter", "").casefold() != case["source"]["name"].casefold() or not source.get("adapterLuid"):
+            if source.get("adapter", "").casefold() != source_gpu["name"].casefold() or not source.get("adapterLuid"):
                 raise RuntimeError("The workload started on an unexpected GPU")
         if fallback_control:
             run_preflight("unscaled_cap_response")
         if setup:
             report["output_display"] = setup.verify_output_display()
+        if host_enabled is not None:
+            from companion.services.host_comparison import verify_host
+            report["verified_host"] = verify_host(automation, instance, host_enabled)
+        elif setup:
             route_args = (case, source, manager.config.lossless_scaling_exe_path,
                           instance, workload.pid, hwnd, output_hwnd)
+            run_preflight("scaled_cap_response")
             initial_route = observe_route(*route_args)
             report["initial_route"] = initial_route
-            run_preflight("scaled_cap_response")
+            renew_at = time.monotonic() + 2
         if args.dynamic_limiter:
             run_preflight("scaled_cap_response")
             if bundled_workload:
@@ -815,6 +855,11 @@ def _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds, pre
         while time.monotonic() < deadline:
             if workload.poll() is not None:
                 raise RuntimeError("Benchmark workload exited during capture")
+            if case and setup and time.monotonic() >= renew_at:
+                from companion.services.addon_host import bind_benchmark_output
+                bind_benchmark_output(instance, workload.pid, hwnd, output_hwnd,
+                                      context=initial_route["presentation"]["context"])
+                renew_at = time.monotonic() + 2
             if limiter:
                 elapsed = time.monotonic() - capture_started
                 if cycle and elapsed >= cycle[0][0]:
@@ -859,7 +904,12 @@ def _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds, pre
             time.sleep(min(1.0, max(0.05, deadline - time.monotonic())))
         capture.wait(timeout=15)
         recorder.stop()
-        if setup:
+        if host_enabled is not None:
+            setup.verify_output_display()
+            if configured_process(manager.config.lossless_scaling_exe_path) != instance or (
+                    verify_host(automation, instance, host_enabled) != report["verified_host"]):
+                raise RuntimeError("LS changed during the host comparison")
+        elif setup:
             verified = observe_route(*route_args, previous=initial_route)
             report["verified_route"] = verified
             report["bound_output"] = capture_metrics(
@@ -897,9 +947,10 @@ def _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds, pre
                 time.sleep(0.15)
         report["gpu_samples"] = recorder.samples
         report["gpu_utilization"] = _gpu_summary(recorder.samples, workload.pid, lossless_pid)
-        report["presentmon_captures"] = summarize_presentmon_files(
-            capture.csv_files(), warmup_seconds=args.warmup
-        )
+        report["presentmon_captures"] = [
+            stream for pid in (process_ids if host_enabled is not None else [None])
+            for stream in summarize_presentmon_files(capture.csv_files(), warmup_seconds=args.warmup, process_id=pid)
+        ]
         if default_limiter:
             timing = capture_metrics(capture.csv_files(), workload.pid, warmup=args.warmup)
             report["source_cap_check"] = source_cap_check(

@@ -43,8 +43,11 @@ void EnableCaptureObservation(bool enabled) {
     observationUntil.store(enabled?GetTickCount64()+5000:0,std::memory_order_relaxed);
 }
 bool CaptureObservationEnabled() {
-    const auto until=observationUntil.load(std::memory_order_relaxed);
-    return until&&GetTickCount64()<until;
+    auto until=observationUntil.load(std::memory_order_relaxed);
+    if(!until)return false;
+    if(GetTickCount64()<until)return true;
+    observationUntil.compare_exchange_strong(until,0,std::memory_order_relaxed);
+    return false;
 }
 #ifdef LSC_CAPTURE_OBSERVER_TEST
 void VerifyCaptureFixture(EamLsRuntime version){runtime=version;runtimeChecked=true;}

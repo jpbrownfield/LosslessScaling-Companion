@@ -286,6 +286,7 @@ class Profile(BaseModel):
     # Companion Addon Host owns this document at runtime. Companion keeps a
     # complete copy per profile so settings changed in the addon host follow that
     # profile without discarding settings it does not understand.
+    addon_manager_enabled: bool = True
     addon_config: Dict[str, Any] = Field(default_factory=dict)
     dll_overrides: List[DllOverrideConfig] = Field(default_factory=list)
     custom_notes: Optional[str] = None

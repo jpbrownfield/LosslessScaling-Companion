@@ -39,6 +39,16 @@ PacingWindows pacingWindows;
 IDXGISwapChain* pacingChain=nullptr;
 double pacingLast=0,pacingMetadataLast=0;
 std::atomic<bool> pacingEnabled{true};
+// A binding is a renewable request. Loading the DLL or reading its status
+// alone must never start timing every frame.
+std::atomic<ULONGLONG> pacingUntil{0};
+bool TimingActive() {
+    auto until=pacingUntil.load(std::memory_order_relaxed);
+    if(!until)return false;
+    if(GetTickCount64()<until)return true;
+    pacingUntil.compare_exchange_strong(until,0,std::memory_order_relaxed);
+    return false;
+}
 std::atomic<uint64_t> observedPresents{0},successfulPresents{0},eligiblePresents{0},pacingDrops{0};
 uint64_t bindingContext=0, pacingGeneration=1, sourceWindow=0, outputWindow=0, deviceToken=0;
 DWORD sourcePid=0;
@@ -160,14 +170,14 @@ using SetColor=HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*,DXGI_COLOR_SPACE_TYP
 Present originalPresent=nullptr;Present1 originalPresent1=nullptr;SetColor originalColor=nullptr;
 HRESULT STDMETHODCALLTYPE OnPresent(IDXGISwapChain* chain,UINT interval,UINT flags) {
     if(insidePresent||(flags&DXGI_PRESENT_TEST))return originalPresent(chain,interval,flags);
-    insidePresent=true;const bool monitor=pacingEnabled.load(std::memory_order_relaxed);const double entered=monitor?ClockMs():0;
+    insidePresent=true;const bool monitor=TimingActive();const double entered=monitor?ClockMs():0;
     if(!(flags&DXGI_PRESENT_TEST))ObserveHdrPresentation(chain);
     const auto result=originalPresent(chain,interval,flags);
     if(monitor)RecordPresentation(chain,entered,ClockMs(),result);insidePresent=false;return result;
 }
 HRESULT STDMETHODCALLTYPE OnPresent1(IDXGISwapChain1* chain,UINT interval,UINT flags,const DXGI_PRESENT_PARAMETERS* p) {
     if(insidePresent||(flags&DXGI_PRESENT_TEST))return originalPresent1(chain,interval,flags,p);
-    insidePresent=true;const bool monitor=pacingEnabled.load(std::memory_order_relaxed);const double entered=monitor?ClockMs():0;
+    insidePresent=true;const bool monitor=TimingActive();const double entered=monitor?ClockMs():0;
     if(!(flags&DXGI_PRESENT_TEST))ObserveHdrPresentation(chain);
     const auto result=originalPresent1(chain,interval,flags,p);
     if(monitor)RecordPresentation(chain,entered,ClockMs(),result);insidePresent=false;return result;
@@ -254,6 +264,7 @@ void ObserveHdrPresentation(IDXGISwapChain* chain) {
 HdrProbeStatus HdrProbeSnapshot() {std::lock_guard lock(gate);return status;}
 void EnablePresentationMonitoring(bool enabled) {
     std::lock_guard lock(pacingGate);if(pacingEnabled.exchange(enabled)!=enabled)ResetPacing();
+    pacingUntil.store(enabled?GetTickCount64()+5000:0);
     RealFrameHook::EnableCaptureObservation(enabled&&sourcePid);
 }
 void BindPresentation(DWORD pid,uint64_t source,uint64_t output,uint64_t context) {
@@ -266,12 +277,15 @@ void BindPresentation(DWORD pid,uint64_t source,uint64_t output,uint64_t context
         bindingError=error;
         if(sourcePid||sourceWindow||outputWindow||bindingContext)ResetPacing();
         sourcePid=0;sourceWindow=outputWindow=bindingContext=0;identityVerified=false;
+        pacingUntil.store(0);
         RealFrameHook::EnableCaptureObservation(false);return;
     }
     bindingError.clear();
-    if(sourcePid!=pid||sourceWindow!=source||outputWindow!=output||bindingContext!=context) {
+    if(sourcePid!=pid||sourceWindow!=source||outputWindow!=output||bindingContext!=context||
+       (pacingEnabled.load()&&!TimingActive())) {
         sourcePid=pid;sourceWindow=source;outputWindow=output;bindingContext=context;ResetPacing();
     }
+    pacingUntil.store(pacingEnabled.load()?GetTickCount64()+5000:0);
     RealFrameHook::EnableCaptureObservation(pacingEnabled.load());
 }
 PacingSnapshot PresentationPacingSnapshot(uint64_t observedFocusEpoch) {
@@ -298,7 +312,7 @@ PacingSnapshot PresentationPacingSnapshot(uint64_t observedFocusEpoch) {
         identityVerified=valid;focused=hasFocus;focusEpoch=epoch;outputMonitor=monitor;
         refreshRate=mode.dmDisplayFrequency;monitorWidth=mode.dmPelsWidth;monitorHeight=mode.dmPelsHeight;
         completed=pacingWindows;if(!sourcePid)recent=pacing;
-        metadata.enabled=pacingEnabled.load();metadata.identityVerified=identityVerified;metadata.focused=focused;
+        metadata.enabled=TimingActive();metadata.identityVerified=identityVerified;metadata.focused=focused;
         metadata.generation=pacingGeneration;metadata.sourcePid=sourcePid;metadata.sourceWindow=sourceWindow;
         metadata.outputWindow=outputWindow;metadata.chain=reinterpret_cast<uint64_t>(pacingChain);metadata.device=deviceToken;
         metadata.monitor=reinterpret_cast<uint64_t>(outputMonitor);metadata.refreshHz=refreshRate;

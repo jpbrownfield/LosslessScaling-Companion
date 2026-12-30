@@ -118,6 +118,8 @@ class GraphicsResolver:
         deployment must resolve that case; an enabled add-on alone is not a model.
         Explicit pins and backend-specific model paths remain authoritative.
         """
+        if not profile.addon_manager_enabled:
+            return None
         neural = profile.graphics.neural_render
         addons = profile.addon_config.get("addons", {})
         settings = addons.get("DLSSNR02", {}) if isinstance(addons, dict) else {}
@@ -287,7 +289,7 @@ class GraphicsResolver:
         addon_manager_config: Optional[ManagedPackageConfig] = None,
         packages: Optional[List[Dict]] = None,
     ) -> List[Dict]:
-        if profile is None:
+        if profile is None or not profile.addon_manager_enabled:
             return []
         files: List[Dict] = []
         for override in profile.dll_overrides:

@@ -542,6 +542,8 @@
     .addon-editor-heading .addon-description { margin-top:4px; }
     .addon-editor-heading .ls-switch { flex-shrink:0; }
     fieldset.addon-editor-fields { min-width:0; margin:0; padding:12px 0 0; border:0; }
+    .host-controls { border:0; min-width:0; margin:0; padding:0; }
+    .host-controls:disabled { opacity:.5; }
     #addonScalingFields { grid-template-columns:minmax(0,1fr); }
     fieldset.addon-card { margin:0; min-inline-size:0; }
     .addon-vendor-note { color:var(--text-muted); font-size:12px; margin:8px 0; }
@@ -1069,6 +1071,20 @@
           <button id="startDynamicLimiterBenchmarkBtn" class="btn btn-secondary" type="button" style="justify-self:start" disabled>Run limiter benchmark</button>
           <button id="startRtssComparisonBtn" class="btn btn-secondary" type="button" disabled>Compare Async and Reflex</button>
         </div>
+        <div class="form-group">
+          <button id="startHostComparisonBtn" type="button" class="btn btn-secondary" disabled>Compare Addon Manager on and off</button>
+          <p class="item-sub" style="white-space:normal">Four 30-second captures on the display GPU using WGC and LSFG 3 at 2x. Optional effects stay off. Install and enable Companion Addon Host in Add-ons first.</p>
+        </div>
+        <section id="hostComparisonResults" hidden>
+          <h3>Addon Manager comparison</h3>
+          <p class="item-sub" id="hostComparisonSummary" role="status" style="white-space:normal"></p>
+          <div style="overflow:auto">
+            <table class="limiter-trace-table" style="width:100%;font-size:12px">
+              <thead><tr><th>Stream</th><th>Addon Manager</th><th>FPS</th><th>1% low FPS</th><th>Frame time variance (ms&sup2;)</th></tr></thead>
+              <tbody id="hostComparisonRows"></tbody>
+            </table>
+          </div>
+        </section>
         <section id="rtssComparisonResults" hidden>
           <h3>RTSS comparison</h3>
           <p class="item-sub" id="rtssComparisonSummary" role="status" style="white-space:normal"></p>
@@ -1247,6 +1263,11 @@
         <details id="profileScalingPanel" class="settings-group profile-settings-group profile-major-panel" open>
           <summary class="settings-group-title">Lossless Scaling Profile Settings</summary>
           <div class="settings-group-content">
+          <div class="form-group checkbox-group">
+            <input id="profileAddonManagerEnabled" type="checkbox" checked aria-describedby="profileAddonManagerHelp">
+            <label for="profileAddonManagerEnabled">Enable Addon Manager for this profile</label>
+          </div>
+          <p class="item-sub" id="profileAddonManagerHelp" style="white-space:normal"></p>
           <p class="item-sub" style="white-space:normal">These values map directly to fields present in the selected Lossless Scaling profile. Unsupported fields are not written. Native Auto Scale is kept off while Companion automatic scaling is enabled.</p>
           <div class="ls-settings-board">
             <div class="ls-settings-column">
@@ -1344,7 +1365,7 @@
           <summary class="settings-group-title">Neural Rendering</summary>
           <div class="settings-group-content">
             <p id="addonHostNotice" class="profile-warning" hidden>Enable the add-on host in Add-ons to use Neural Rendering.</p>
-            <div id="addonEditorCards"></div>
+            <fieldset class="host-controls" id="addonEditorCards"></fieldset>
             <span id="addonEditorStatus" class="addon-editor-status" role="status" aria-live="polite"></span>
             <p id="addonShortcutHint" class="addon-shortcut-hint"></p>
           </div>
@@ -1352,12 +1373,12 @@
 
         <details id="profileReshadePanel" class="settings-group profile-settings-group profile-major-panel">
           <summary class="settings-group-title">ReShade</summary>
-        <div class="profile-addon-section profile-reshade-section">
+        <fieldset id="profileReshadeFields" class="profile-addon-section profile-reshade-section host-controls">
           <p class="profile-reshade-help">Choose a shared preset. ReShade overlay edits are saved separately for this scaling profile. Manage presets in Add-ons.</p>
           <div class="profile-reshade-picker"><select id="reshadeManagedProfile" aria-label="ReShade profile"><option value="">Disabled</option></select><button id="newProfileReshadeBtn" class="btn btn-primary" type="button" title="Create and select a new managed ReShade profile">New</button><button id="browseReshadePresetBtn" class="btn btn-secondary" type="button" title="Import an existing ReShade preset INI">Browse</button></div>
           <p class="item-sub" style="white-space:normal;margin-top:5px">Menu input is enabled automatically when a preset is selected.</p>
           <p class="item-sub" style="white-space:normal">SDR-to-HDR presets require an SDR source, Windows HDR and LS HDR support. Use one SDR-to-HDR converter at a time. Captured SDR white is configured globally in Add-ons / ReShade / HDR display &amp; menu settings, with a 400-nit default and optional monitor overrides.</p>
-        </div>
+        </fieldset>
         </details>
 
         <details id="profileRtssPanel" class="settings-group profile-settings-group profile-major-panel">
@@ -1409,7 +1430,7 @@
 
         <details id="profileSpecialKPanel" class="settings-group profile-settings-group profile-major-panel">
           <summary class="settings-group-title">Special K</summary>
-        <div id="specialKSettings" class="profile-addon-section disabled">
+        <fieldset id="specialKSettings" class="profile-addon-section disabled host-controls">
             <div class="form-group checkbox-group"><input id="specialKEnabled" type="checkbox"><label for="specialKEnabled" style="color:#fff;font-size:13px">Enable Special K for this profile</label></div>
             <fieldset id="specialKFields" disabled>
               <div class="form-group checkbox-group"><input id="specialKSdrToHdr" type="checkbox"><label for="specialKSdrToHdr">SDR-to-HDR conversion</label></div>
@@ -1423,7 +1444,7 @@
               </div>
             </fieldset>
             <p class="item-sub" style="white-space:normal;margin-top:10px">Install Special K and enable Companion Addon Host in Add-ons. Changes take effect the next time scaling starts.</p>
-        </div>
+        </fieldset>
         </details>
 
       </form>
@@ -2136,6 +2157,9 @@
             renderBenchmarkStatus(msg);
           } else if (msg.type === 'DYNAMIC_LIMITER_PROGRESS') {
             receiveDynamicLimiterProgress(msg);
+          } else if (msg.type === 'HOST_COMPARISON_PROGRESS') {
+            document.getElementById('performanceBenchmarkStatus').textContent =
+              `Pass ${msg.index} of 4 with Addon Manager ${msg.case === 'host' ? 'on' : 'off'}`;
           } else if (msg.type === 'RTSS_COMPARISON_PROGRESS') {
             document.getElementById('performanceBenchmarkStatus').textContent = msg.index
               ? `Comparing RTSS methods · ${msg.index}/8 · ${msg.case}` : msg.case;
@@ -2145,6 +2169,8 @@
             document.getElementById('performanceBenchmarkStatus').textContent = 'Performance test running.';
             document.getElementById('startPerformanceBenchmarkBtn').disabled = true;
             document.getElementById('startDynamicLimiterBenchmarkBtn').disabled = true;
+            document.getElementById('startHostComparisonBtn').disabled = true;
+            document.getElementById('startHostComparisonBtn').dataset.ready = 'false';
             document.getElementById('startRtssComparisonBtn').disabled = true;
           } else if (msg.type === 'GPU_CALIBRATION_STATUS') {
             renderGpuCalibrationStatus(msg);
@@ -2729,6 +2755,36 @@
       }
     }
 
+    function renderHostComparison(result) {
+      const panel = document.getElementById('hostComparisonResults');
+      const rows = document.getElementById('hostComparisonRows');
+      panel.hidden = !result;
+      rows.replaceChildren();
+      if (!result) return;
+      const summary = document.getElementById('hostComparisonSummary');
+      if (result.status !== 'complete') {
+        summary.textContent = result.reason || 'The comparison was inconclusive.';
+        return;
+      }
+      const changes = [];
+      for (const [key, label] of [['source', 'Source'], ['scaled', 'Scaled']]) {
+        for (const mode of ['stock', 'host']) {
+          const sample = result[mode][key];
+          const row = document.createElement('tr');
+          for (const text of [label, mode === 'host' ? 'On' : 'Off', sample.fps.toFixed(2),
+                              sample.low.toFixed(2), sample.variance_ms2.toFixed(3)]) {
+            const cell = document.createElement('td');
+            cell.textContent = text;
+            row.appendChild(cell);
+          }
+          rows.appendChild(row);
+        }
+        const delta = 100 * (result.host[key].fps / result.stock[key].fps - 1);
+        changes.push(`${label} ${delta > 0 ? '+' : ''}${delta.toFixed(2)}%`);
+      }
+      summary.textContent = changes.join(', ') + ' with Addon Manager on. Each row averages two passes after warmup. FPS uses intervals between presents and the 1% low uses the 99th percentile frame time.';
+    }
+
     function renderBenchmarkStatus(msg) {
       const tools = msg.tools || {};
       const workloadReady = !!(tools.workload && tools.workload.ready);
@@ -2749,6 +2805,9 @@
       document.getElementById('downloadPresentMonBtn').disabled = presentMonReady;
       document.getElementById('startPerformanceBenchmarkBtn').disabled = !msg.ready || !!msg.running;
       document.getElementById('startDynamicLimiterBenchmarkBtn').disabled = !msg.ready || !!msg.running;
+      const hostButton = document.getElementById('startHostComparisonBtn');
+      hostButton.dataset.ready = String(!!msg.ready && !msg.running);
+      hostButton.disabled = hostButton.dataset.ready !== 'true' || !msg.hostAvailable;
       document.getElementById('startRtssComparisonBtn').disabled = !msg.ready || !!msg.running;
       const targetField = document.getElementById('benchmarkGpuTarget');
       if (!targetField.dataset.initialized && controlSettings?.rtssDefaultGpuTargetPercent != null) {
@@ -2756,11 +2815,12 @@
         targetField.dataset.initialized = 'true';
       }
       const result = msg.result || null;
+      renderHostComparison(result?.hostComparison);
       renderRtssComparison(result?.comparison);
       renderDynamicLimiterBenchmark(result);
       const resultPanel = document.getElementById('performanceBenchmarkResults');
-      resultPanel.hidden = !result || !!result.comparison;
-      if (result && !result.comparison) {
+      resultPanel.hidden = !result || !!result.comparison || !!result.hostComparison;
+      if (result && !result.comparison && !result.hostComparison) {
         const fps = result.averageFps == null ? Number.NaN : Number(result.averageFps);
         const pacing = document.getElementById('benchmarkPacing');
         const details = [];
@@ -2787,7 +2847,7 @@
         ? 'A benchmark capture is running.'
         : msg.lastExitCode === 0
           ? 'Test completed. Results are shown below and the full JSON report was retained.'
-          : msg.lastExitCode === 4 && (msg.result?.dynamicLimiter?.status === 'inconclusive' || result?.comparison?.status === 'inconclusive')
+          : msg.lastExitCode === 4 && (msg.result?.dynamicLimiter?.status === 'inconclusive' || result?.comparison?.status === 'inconclusive' || result?.hostComparison?.status === 'inconclusive')
             ? 'Test inconclusive. See the measured results below.'
           : msg.lastExitCode != null
             ? `Test failed with exit code ${msg.lastExitCode}${msg.lastError ? `: ${msg.lastError}` : '.'}`
@@ -3669,7 +3729,8 @@
     function renderProfileScalingChoice() {
       const control = document.getElementById('nativeScalingType');
       if (!control) return;
-      control.value = profileUpscalerChoice(control.value, addonEditorDraft.addons);
+      control.value = document.getElementById('profileAddonManagerEnabled')?.checked === false
+        ? serializedScalingType(control.value) : profileUpscalerChoice(control.value, addonEditorDraft.addons);
       renderProfileUpscalerFields(control.value);
       updateProfileUpscalerAvailability();
     }
@@ -3680,9 +3741,32 @@
       const control = document.getElementById('nativeScalingType');
       const hint = document.getElementById('profileScalingTypeHint');
       const installed = graphicsPackages.some(item => item.provider === 'ls-addon-manager');
+      const toggle = document.getElementById('profileAddonManagerEnabled');
+      const unavailable = !installed || !controlSettings?.addonManagerEnabled;
+      const disabled = unavailable || toggle?.checked === false;
+      const hostButton = document.getElementById('startHostComparisonBtn');
+      if (hostButton) hostButton.disabled = unavailable || hostButton.dataset.ready !== 'true';
+      if (toggle) {
+        toggle.disabled = unavailable;
+        document.getElementById('profileAddonManagerHelp').textContent = unavailable
+          ? 'Install and enable Companion Addon Host in Add-ons to use it here.'
+          : 'Turn off to run Lossless Scaling without add-ons or custom DLLs. Your add-on settings are kept.';
+        for (const id of ['addonEditorCards', 'profileReshadeFields', 'specialKSettings']) {
+          document.getElementById(id).disabled = disabled;
+        }
+        document.getElementById('addonShortcutHint').hidden = disabled;
+      }
+      const notice = document.getElementById('addonHostNotice');
+      if (notice) {
+        notice.hidden = !disabled;
+        notice.textContent = unavailable ? 'Enable Companion Addon Host in Add-ons to use Neural Rendering.'
+          : 'Enable Addon Manager in this profile to use Neural Rendering.';
+      }
       const hasNvidia = addonVendorDetected('NVIDIA');
       let message = '';
-      if (!controlSettings || !addonEditorCatalog.length) {
+      if (toggle?.checked === false) {
+        message = 'Enable Addon Manager for this profile to use DLSS, FSR and XeSS.';
+      } else if (!controlSettings || !addonEditorCatalog.length) {
         message = 'Checking availability of DLSS, FSR and XeSS add-ons...';
       } else if (!installed) {
         message = 'Install Companion Addon Host in Add-ons to use DLSS, FSR and XeSS add-ons.';
@@ -4045,8 +4129,6 @@
       } else {
         host.textContent = addonEditorCatalog.length ? 'Neural Rendering is unavailable.' : 'Loading Neural Rendering settings...';
       }
-      const hostNotice = document.getElementById('addonHostNotice');
-      if (hostNotice) hostNotice.hidden = controlSettings?.addonManagerEnabled !== false;
       renderAddonShortcutHint();
       renderProfileScalingChoice();
       applyAddonVendorAvailability();
@@ -4412,6 +4494,7 @@
       addonEditorGeneration++;
       addonEditorUnsaved = false;
       addonScalingSavePending = false;
+      document.getElementById('profileAddonManagerEnabled').checked = profile?.addon_manager_enabled !== false;
       addonEditorDraft = structuredClone(profile && profile.addon_config || { global: {}, addons: {} });
       if (editingOriginalProfile) editingOriginalProfile.addonBaseline = structuredClone(addonEditorDraft);
       if (!addonEditorDraft.global || typeof addonEditorDraft.global !== 'object') addonEditorDraft.global = {};
@@ -5725,6 +5808,14 @@
     document.getElementById('downloadPresentMonBtn').onclick = function () {
       downloadBenchmarkTool('presentmon', this);
     };
+    document.getElementById('startHostComparisonBtn').onclick = async function () {
+      const accepted = await confirmDialog(
+        'Run four 30-second captures with Addon Manager off, on, on and off? Lossless Scaling restarts between runs. Companion restores the previous settings after each run. Keep the benchmark in focus.',
+        {title: 'Compare Addon Manager performance'});
+      if (accepted && ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: 'START_PERFORMANCE_BENCHMARK', hostComparison: true}));
+      }
+    };
     document.getElementById('startRtssComparisonBtn').onclick = async function () {
       const accepted = await confirmDialog(
         "Run up to eight scaled trials and a non-NVIDIA fallback check at the Default profile's static FPS cap? This restarts Lossless Scaling between trials and temporarily changes GPU, capture and RTSS settings. Each trial includes a cap check and a 30-second capture.",
@@ -5743,6 +5834,8 @@
         ws.send(JSON.stringify({type: 'START_PERFORMANCE_BENCHMARK', dynamicLimiterBenchmark: true, targetPercent: target}));
       });
     };
+
+    document.getElementById('profileAddonManagerEnabled').addEventListener('change', renderAddonEditor);
 
     document.getElementById('startPerformanceBenchmarkBtn').onclick = function () {
       confirmDialog("Run a 30-second GPU-intensive scaling capture using the Default profile's current settings?", { title: 'Run Benchmark' }).then(accepted => {
@@ -5868,6 +5961,7 @@
           last_imported_hash: editingOriginalProfile && editingOriginalProfile.last_imported_hash || null,
           native_scaling_settings: nativeSettingsPayload(),
           ...profileGpuSelectionPayload(),
+          addon_manager_enabled: document.getElementById('profileAddonManagerEnabled').checked,
           addon_config: addonConfig,
           custom_notes: editingOriginalProfile && editingOriginalProfile.custom_notes || null,
           auto_scale: !!(editingOriginalProfile && editingOriginalProfile.is_default)

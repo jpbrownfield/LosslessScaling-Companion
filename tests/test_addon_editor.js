@@ -518,3 +518,22 @@ test('Help reflects custom overlay bindings and explains missing shortcuts', () 
   context.renderHelpOverlayInstructions();
   assert.match(hint.textContent, /turn on Show Overlay/);
 });
+
+test('profile host switch preserves saved effects and exposes native NIS', () => {
+  const {nodes, context} = editor();
+  for (const id of ['profileAddonManagerEnabled','profileAddonManagerHelp','profileReshadeFields','specialKSettings']) {
+    nodes[id] = new Element('div');
+  }
+  context.graphicsPackages = [{provider:'ls-addon-manager'}];
+  context.controlSettings.addonManagerEnabled = true;
+  context.addonEditorDraft.addons.FSR3UPSC = {_enabled:true};
+  nodes.nativeScalingType.value = 'AddonFSR';
+  nodes.profileAddonManagerEnabled.checked = false;
+  context.renderProfileScalingChoice();
+  assert.equal(nodes.nativeScalingType.value, 'NIS');
+  for (const id of ['profileReshadeFields', 'specialKSettings', 'addonEditorCards']) assert.equal(nodes[id].disabled, true);
+  nodes.profileAddonManagerEnabled.checked = true;
+  context.renderProfileScalingChoice();
+  assert.equal(nodes.nativeScalingType.value, 'AddonFSR');
+  assert.equal(nodes.profileReshadeFields.disabled, false);
+});

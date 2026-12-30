@@ -102,7 +102,7 @@ class ReShadeOverlayController:
         reshade = status.get("reshade") or {}
         if not isinstance(reshade, dict):
             reshade = {}
-        uses_reshade = bool(profile and (profile.graphics.reshade.enabled or (profile.reshade and profile.reshade.enabled)))
+        uses_reshade = bool(profile and profile.addon_manager_enabled and (profile.graphics.reshade.enabled or (profile.reshade and profile.reshade.enabled)))
         live_reshade = bool(uses_reshade and status.get("available") is True)
         native_active = bool(eligible and live_reshade
                              and reshade.get("interactive") is True)
@@ -125,7 +125,7 @@ class ReShadeOverlayController:
             logger.info("Overlay state: eligible=%s; menu requested=%s; profile=%s; anchor HWND=%s; "
                         "ReShade selected=%s; input active=%s; input requested=%s", *overlay_state)
             self._last_overlay_state = overlay_state
-        self._special_k_loaded = bool(SPECIAL_K_PANEL_VISIBLE and active and profile.graphics.special_k.enabled
+        self._special_k_loaded = bool(SPECIAL_K_PANEL_VISIBLE and active and profile.addon_manager_enabled and profile.graphics.special_k.enabled
                                       and any(item.get("id") == "special-k" and item.get("loaded") is True
                                               for item in status.get("components", []) if isinstance(item, dict)))
         if self._special_k_loaded:
@@ -141,7 +141,7 @@ class ReShadeOverlayController:
             if (name == "overlay_toggle" and eligible) or (name != "overlay_toggle" and active):
                 binding = bindings[name]
                 if (name == "special_k_panel" and (not self._special_k_loaded or self._special_k_custom)
-                        or name == "addon_manager" and (self.open_addon_panel is None or not self.manager.config.addon_manager_enabled)
+                        or name == "addon_manager" and (self.open_addon_panel is None or not profile.addon_manager_enabled or not self.manager.config.addon_manager_enabled)
                         or name == "performance_graph" and self.performance_graph is None):
                     continue
                 try:
@@ -310,7 +310,7 @@ class ReShadeOverlayController:
             return False
         if action == "overlay_toggle":
             started = time.monotonic()
-            uses_reshade = bool(profile.graphics.reshade.enabled or (profile.reshade and profile.reshade.enabled))
+            uses_reshade = bool(profile.addon_manager_enabled and (profile.graphics.reshade.enabled or (profile.reshade and profile.reshade.enabled)))
             desired = not (self._manual_active if self._manual_active is not None
                            else self._native_requested or self.active)
             self._manual_active = desired
@@ -326,7 +326,7 @@ class ReShadeOverlayController:
             return False
         if action == "profile_editor" and self.open_profile is not None:
             return bool(self.open_profile(profile.id, None))
-        if action == "addon_manager" and self.open_addon_panel is not None and self.manager.config.addon_manager_enabled:
+        if action == "addon_manager" and self.open_addon_panel is not None and profile.addon_manager_enabled and self.manager.config.addon_manager_enabled:
             return bool(self.open_addon_panel())
         if action == "performance_graph" and self.performance_graph is not None:
             return bool(self.performance_graph())

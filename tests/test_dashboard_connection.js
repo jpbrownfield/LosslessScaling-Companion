@@ -226,3 +226,24 @@ test('live limiter progress is routed to the renderer and accumulates adjustment
   const started = html.slice(html.indexOf("} else if (msg.type === 'BENCHMARK_STARTED')"), html.indexOf("} else if (msg.type === 'GPU_CALIBRATION_STATUS')"));
   assert.match(started, /getElementById\('startDynamicLimiterBenchmarkBtn'\)\.disabled = true/);
 });
+
+test('host comparison separates source and scaled measurements and clears stale data', () => {
+  const nodes = new Map();
+  const element = () => ({children: [], replaceChildren() {this.children = [];}, appendChild(child) {this.children.push(child);}});
+  const context = vm.createContext({document: {
+    getElementById(id) {if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id);},
+    createElement: element,
+  }});
+  vm.runInContext(html.slice(html.indexOf('    function renderHostComparison('),
+    html.indexOf('    function renderBenchmarkStatus(msg)')), context);
+  const sample = fps => ({fps, low: 53, variance_ms2: 0.34});
+  context.renderHostComparison({status:'complete', stock:{source:sample(100), scaled:sample(200)},
+    host:{source:sample(98), scaled:sample(196)}});
+  const rows = nodes.get('hostComparisonRows');
+  assert.equal(rows.children.length, 4);
+  assert.deepEqual(rows.children[3].children.map(cell=>cell.textContent), ['Scaled','On','196.00','53.00','0.340']);
+  assert.match(nodes.get('hostComparisonSummary').textContent, /Source -2.00%, Scaled -2.00%/);
+  context.renderHostComparison({status:'inconclusive', reason:'Capture interrupted'});
+  assert.equal(rows.children.length, 0);
+  assert.equal(nodes.get('hostComparisonSummary').textContent, 'Capture interrupted');
+});

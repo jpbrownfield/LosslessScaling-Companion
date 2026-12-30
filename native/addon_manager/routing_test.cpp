@@ -77,7 +77,6 @@ static void TestDispatchIdentity(const wchar_t* reshade) {
     eam::HostImpl host;
     D3D11Hook::Initialize(&host,GetModuleHandleW(nullptr));
     Expect(D3D11Hook::InstallDispatchHooks()>0,"Runtime Dispatch hooks install");
-    host.SetPreDispatchCallback(CountDispatch,nullptr);
     ComPtr<ID3DBlob> code,error;
     const char shader[]="[numthreads(1,1,1)] void main() {}";
     Expect(SUCCEEDED(D3DCompile(shader,sizeof(shader),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,&error)),"Compile fixture shader");
@@ -87,6 +86,9 @@ static void TestDispatchIdentity(const wchar_t* reshade) {
     eam::ShaderSha256 hash{};
     Expect(eam::ReadShaderSha256(compute.Get(),hash),"Shader identity survives the device proxy");
     context->CSSetShader(compute.Get(),nullptr,0);
+    context->Dispatch(1,1,1);
+    Expect(D3D11Hook::GetDispatchCount()==0,"Idle dispatch skips observation and accounting");
+    host.SetPreDispatchCallback(CountDispatch,nullptr);
     for(unsigned i=0;i<3;++i)context->Dispatch(1,1,1);
     Expect(D3D11Hook::GetDispatchCount()==3 && dispatchCallbacks==3,"Every dispatch reaches callbacks exactly once");
     Expect(host.SetRealFrameCallback(Generic,nullptr),"Register generic required transform");

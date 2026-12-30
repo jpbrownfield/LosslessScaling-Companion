@@ -36,7 +36,7 @@ static void TestPresentationBinding() {
             Expect(!state.bindingError.empty()&&!RealFrameHook::CaptureObservationEnabled(),
                    "Rejected binding explains why capture observation is disabled");
         };
-        lsc::EnablePresentationMonitoring(true);
+        Expect(!lsc::PresentationPacingSnapshot().enabled,"Idle host does not time frames");
         auto generation=accepted(); // Empty title and TOOLWINDOW are valid.
         Expect(accepted()==generation,"Renewing a binding does not reset pacing history");
         SetWindowTextW(output.handle,L"Localized or changed LS render title");

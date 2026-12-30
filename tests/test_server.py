@@ -1068,6 +1068,14 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         matrix = {'status': 'pass', 'rows': []}
         self.assertEqual(self.server._benchmark_result_summary({'rtss_comparison': matrix})['comparison'], matrix)
 
+    def test_host_comparison_has_no_rtss_or_default_profile_dependency(self):
+        command = self.server._benchmark_launch_command(
+            Path("LSBenchmark.exe"), Path("PresentMon.exe"), host_comparison=True)
+        self.assertIn("--host-comparison", command)
+        self.assertFalse({"--dynamic-limiter", "--rtss-matrix", "--use-default-profile"}.intersection(command))
+        result = {"status": "inconclusive", "reason": "No frames"}
+        self.assertEqual(self.server._benchmark_result_summary({"host_comparison": result})["hostComparison"], result)
+
     def test_only_current_headroom_calibration_is_reused_for_dynamic_limits(self):
         from companion.core.models import Profile
         profile = Profile(name='Game', rtss=RtssLimiterConfig(limit_mode='dynamic', learned_framerate_limit=60))

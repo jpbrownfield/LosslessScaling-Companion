@@ -480,6 +480,7 @@ class CompanionTrayIcon:
         if (
             self.proxy_menu
             and self.profile_manager.config.addon_manager_enabled
+            and getattr(self.state.current_active_profile, "addon_manager_enabled", True)
             and self.state.is_scaling_active
         ):
             menu_items.append(item("Open Addon Settings", self._open_proxy_menu))

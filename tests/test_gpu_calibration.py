@@ -239,9 +239,12 @@ class CalibrateGpuMapTests(unittest.TestCase):
         self.assertEqual(result["mapped"], {})
 
     def run_flowing_calibration(self, report_for_slot, initial_report=None, output_for_slot=None,
-                                native_output_reset=None, unchanged_first_route=False, inventory=None, host_only=False):
+                                native_output_reset=None, unchanged_first_route=False, inventory=None, host_only=False, stock=False):
         inventory = inventory if inventory is not None else two_gpu_inventory()
         automation, manager, _, _, settings = make_automation(inventory)
+        default = next(profile for profile in manager.config.profiles if profile.is_default)
+        if stock:
+            default.addon_manager_enabled = False
         automation.presentmon_provider = lambda: Path("PresentMon.exe")
         workload = manager.config_dir / "LSBenchmark.exe"
         workload.write_bytes(b"fake")
@@ -280,9 +283,19 @@ class CalibrateGpuMapTests(unittest.TestCase):
             result = automation.calibrate_gpu_map(workload)
         self.assertIsNone(automation._calibration_hwnd)
         self.assertTrue(automation.activate_profile.call_args.kwargs["for_scaling"])
+        if stock:
+            self.assertTrue(automation.activate_profile.call_args_list[0].args[0].addon_manager_enabled)
+            self.assertIs(automation.activate_profile.call_args.args[0], default)
+            self.assertFalse(default.addon_manager_enabled)
         if host_only:
             automation._verify_active_route.assert_not_called()
         return result, manager
+
+    def test_stock_default_temporarily_enables_reports_during_calibration(self):
+        result, _ = self.run_flowing_calibration(
+            lambda slot: {"device": {"vendorId": 0x10DE, "deviceId": 0x2203 if slot == 1 else 0x2D83}},
+            host_only=True, stock=True)
+        self.assertEqual(result["state"], "ok")
 
     def test_two_gpu_calibration_with_host_only_still_requires_device_evidence(self):
         result, _ = self.run_flowing_calibration(

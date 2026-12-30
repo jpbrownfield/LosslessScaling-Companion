@@ -94,7 +94,12 @@ class SingleGpuSetup:
         self.display = displays[0] if displays else None
         self.adapter_display = displays[0]["deviceName"] if displays else None
         default = next((p for p in manager.config.profiles if p.is_default), None)
-        self.previous = manager.get_profile_by_id(manager.config.active_profile_id) or default
+        self.original_executable = manager.config.lossless_scaling_exe_path
+        # The most recent foreground profile can differ from the one whose
+        # files are still deployed in an idle installation.
+        receipt = automation.deployment_manager._read_manifest(self.original_executable)
+        owner = receipt.get("profile_id") if isinstance(receipt, dict) else None
+        self.previous = manager.get_profile_by_id(owner or manager.config.active_profile_id) or default
         scaling = scaling_gpu or self.gpu
         self.profile = Profile(id=f"rtss-acceptance-{uuid.uuid4().hex}", name="Temporary RTSS benchmark",
                                lossless_profile_title=default.lossless_profile_title if default else None,
@@ -147,8 +152,16 @@ class SingleGpuSetup:
             raise RuntimeError("LS is still running; temporary settings/deployment restoration could not proceed")
         errors = []
         try:
-            self.automation.deployment_manager.apply(profile_id=self.previous.id if self.previous else None,
-                lossless_scaling_exe=self.manager.config.lossless_scaling_exe_path, files=self.restore_plan)
+            if self.manager.config.lossless_scaling_exe_path != self.original_executable:
+                # Temporary profiles can select a different cached binary set.
+                # Never deploy the previous profile into that installation.
+                self.manager.managed_runtime.bind(self.manager, Path(self.original_executable),
+                                                  self.automation.asset_store)
+                self.manager.save_config()
+            else:
+                self.automation.deployment_manager.apply(
+                    profile_id=self.previous.id if self.previous else None,
+                    lossless_scaling_exe=self.original_executable, files=self.restore_plan)
         except (OSError, ValueError, RuntimeError) as error:
             errors.append(f"deployment: {error}")
         temporary = self.settings_path.with_name(f".{self.settings_path.name}.{uuid.uuid4().hex}.tmp")

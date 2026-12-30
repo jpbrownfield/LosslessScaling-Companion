@@ -10,7 +10,7 @@ import logging
 import struct
 import time
 
-MANAGED_HOST_VERSION = "build-11-lsc.2"
+MANAGED_HOST_VERSION = "build-11-lsc.3"
 MANAGED_HOST_ARCHIVE = "LSAddonManager-Companion.zip"
 MAX_STATUS_BYTES = 262144
 logger = logging.getLogger("LSCompanion.AddonHost")
@@ -143,10 +143,10 @@ def _read_pipe(pid, timeout_ms=500, *, acknowledge=None):
         kernel.CloseHandle(pipe)
 
 
-def bind_benchmark_output(instance, source_pid, source_window, output_window):
+def bind_benchmark_output(instance, source_pid, source_window, output_window, *, context=None):
     """Request capture observation for a specific benchmark and LS process."""
     import secrets
-    context = secrets.randbits(63) or 1
+    context = context or secrets.randbits(63) or 1
 
     def acknowledge(payload):
         status = validate_status(payload, instance)

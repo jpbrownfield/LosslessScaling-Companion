@@ -330,7 +330,7 @@ def prepare(source: Path):
     replace_once(probe, 'D3D11Hook::Initialize(&host,ls);D3D11Hook::InstallDispatchHooks();',
                  'D3D11Hook::Initialize(&host,ls);D3D11Hook::InstallDispatchHooks();\n'
                  '    const bool lsPacing=getenv("EAM_PROBE_LS_PACING")!=nullptr;\n'
-                 '    if(lsPacing)lsc::StartHdrProbe();')
+                 '    if(lsPacing){lsc::StartHdrProbe();lsc::EnablePresentationMonitoring(true);}')
     replace_once(probe, '    stop();',
                  '    if(lsPacing) {\n'
                  '        const auto pacing=lsc::PresentationPacingSnapshot();\n'
@@ -343,7 +343,11 @@ def prepare(source: Path):
                  '    stop();')
     replace_once(probe, '        }Sleep(16);}',
                  '        }\n'
-                 '        if(lsPacing && GetForegroundWindow()!=window)SetForegroundWindow(window);\n'
+                 '        if(lsPacing) {\n'
+                 '            static ULONGLONG nextRenewal=0;\n'
+                 '            if(GetTickCount64()>=nextRenewal){lsc::EnablePresentationMonitoring(true);nextRenewal=GetTickCount64()+2000;}\n'
+                 '            if(GetForegroundWindow()!=window)SetForegroundWindow(window);\n'
+                 '        }\n'
                  '        Sleep(16);}')
     replace_once(probe, 'CloseHandle(child.hProcess);CloseHandle(child.hThread);',
                  'if(WaitForSingleObject(child.hProcess,3000)==WAIT_TIMEOUT) {\n'
@@ -358,6 +362,18 @@ def prepare(source: Path):
                  '    for(const auto& entry:trace.counts)printf("Capture trace %s %llu\\n",entry.first.c_str(),static_cast<unsigned long long>(entry.second));\n'
                  '    for(const auto& shader:trace.shaders)printf("Capture shader %s\\n",shader.c_str());')
     dispatch = manager / "src/core/d3d11_hook.cpp"
+    replace_once(host_h, 'bool HasRealFrameCallback() const {',
+                 'bool HasDispatchWork() const { return m_preCount.load(std::memory_order_relaxed) || '
+                 'm_postCount.load(std::memory_order_relaxed) || HasRealFrameCallback(); }\n'
+                 '    bool HasRealFrameCallback() const {')
+    replace_once(dispatch, '    eam::HostImpl* const host = g_host.load(std::memory_order_acquire);\n'
+                 '    if (host) RealFrameHook::Before(host, ctx, x, y, z);',
+                 '    if (host) RealFrameHook::Before(host, ctx, x, y, z);')
+    replace_once(dispatch, '    t_dispatching = ctx;',
+                 '    eam::HostImpl* const host = g_host.load(std::memory_order_acquire);\n'
+                 '    if (!host || (!host->HasDispatchWork() && !RealFrameHook::CaptureObservationEnabled())) {\n'
+                 '        original(ctx, x, y, z); return;\n'
+                 '    }\n    t_dispatching = ctx;')
     replace_once(dispatch, '#include "d3d11_hook.h"', '#include "d3d11_hook.h"\n#include "hdr_probe.h"')
     replace_once(dispatch, 'if (t_dispatching || !ctx || !IsLossless(ctx))',
                  'if (lsc::IsHdrProbeDispatch() || t_dispatching || !ctx || !IsLossless(ctx))')

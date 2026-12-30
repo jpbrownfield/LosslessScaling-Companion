@@ -115,6 +115,20 @@ class SingleGpuBenchmarkTests(unittest.TestCase):
             self.assertEqual(automation.deployment_manager.apply.call_args.kwargs["profile_id"], previous.id)
             self.assertFalse(setup.changed)
 
+    def test_switching_binary_sets_restores_the_original_installation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            setup, automation, watcher, settings, previous = self.setup_session(directory)
+            setup.changed = True
+            setup.original_executable = str(Path(directory) / "stock" / "LosslessScaling.exe")
+            setup.manager.config.lossless_scaling_exe_path = str(Path(directory) / "host" / "LosslessScaling.exe")
+            settings.write_bytes(b"temporary")
+            setup.restore()
+            setup.manager.managed_runtime.bind.assert_called_once_with(
+                setup.manager, Path(setup.original_executable), automation.asset_store)
+            setup.manager.save_config.assert_called_once()
+            automation.deployment_manager.apply.assert_not_called()
+            self.assertEqual(settings.read_bytes(), b"original private settings")
+
     def test_failed_setup_still_restores_and_refuses_to_restore_under_running_host(self):
         with tempfile.TemporaryDirectory() as directory:
             setup, automation, watcher, settings, previous = self.setup_session(directory)

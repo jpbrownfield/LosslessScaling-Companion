@@ -280,6 +280,9 @@ class AutomationController:
                                  resolve_output_monitor: bool = True, provision_assets: bool = True) -> List[Dict]:
         """Resolve runtime binaries plus any selected managed ReShade assets."""
         self.capture_overlay_settings()
+        # Keep saved add-on selections intact, but deploy a clean binary set.
+        if profile and not profile.addon_manager_enabled:
+            return []
         packages = self.asset_store.list_packages()
         use_addon_manager = self.addon_host_available(packages)
         config_path = None
@@ -997,7 +1000,7 @@ class AutomationController:
 
     @staticmethod
     def _runtime_providers(profile: Optional[Profile]) -> set[str]:
-        if not profile:
+        if not profile or not profile.addon_manager_enabled:
             return set()
         providers = set()
         if profile.graphics.reshade.enabled or (
@@ -2059,7 +2062,7 @@ class AutomationController:
         """ReShade and the host read menu bindings at startup; use the normal safe reload."""
         with self._lock:
             profile = self.state.current_active_profile
-            if not profile or not (profile.graphics.reshade.enabled or (profile.reshade and profile.reshade.enabled)):
+            if not profile or not profile.addon_manager_enabled or not (profile.graphics.reshade.enabled or (profile.reshade and profile.reshade.enabled)):
                 return
             self.addon_configs.mark_edited(profile)
             if self.state.is_scaling_active:
@@ -2820,6 +2823,13 @@ class AutomationController:
         )
         if default_profile is None:
             raise RuntimeError("The Lossless Scaling default profile is unavailable")
+        restore_default = None
+        if not default_profile.addon_manager_enabled and self.addon_host_available():
+            # Calibration needs the adapter report even for a stock default.
+            # Use a separate, effects-free profile and never persist the override.
+            restore_default = default_profile
+            default_profile = Profile(id="calibration-" + uuid.uuid4().hex, name="Display calibration",
+                                      lossless_profile_title=restore_default.lossless_profile_title or restore_default.name)
         if not self.addon_host_available():
             try:
                 presentmon = self.presentmon_provider() if self.presentmon_provider else None
@@ -3137,10 +3147,14 @@ class AutomationController:
             except Exception:
                 logger.exception("Calibration could not restore the LS route")
             try:
+                if restore_default is not None:
+                    if self.activate_profile(restore_default, force=True, suppress_auto_scale=True,
+                                             for_scaling=True) is False:
+                        raise RuntimeError("Could not restore the default profile after calibration")
                 if was_running:
                     self.process_watcher.launch_lossless_scaling(force=True)
             except Exception:
-                logger.debug("Calibration LS state restore failed", exc_info=True)
+                logger.exception("Calibration LS state restore failed")
             if workload is not None:
                 try:
                     workload.terminate()
@@ -3459,6 +3473,9 @@ class AutomationController:
 
         self.state.gpu_mapping_status = {
             "state": "runtime_unverified", "message": "Last scaling event: no fresh DLL GPU proof; automatic calibration was not run"}
+        if profile and not profile.addon_manager_enabled:
+            self.state.gpu_mapping_status["message"] = "GPU verification skipped because Addon Manager is off for this profile"
+            return "unverified"
         instance = self._adapter_report_process()
         window = self.gpu_router.route_for_window(target_hwnd) if target_hwnd else None
         expected = self._intended_rendering_gpu(profile, (window or {}).get("gpuDeviceId"))
@@ -4406,7 +4423,7 @@ class AutomationController:
                             kind="info", anchor_hwnd=target_hwnd)
             if profile:
                 self.addon_configs.mark_applied(profile)
-                if notify_overlay and getattr(profile, "addon_config", None):
+                if notify_overlay and profile.addon_manager_enabled and getattr(profile, "addon_config", None):
                     self.overlay_indicator.log(
                         "Applying addon configuration",
                         anchor_hwnd=target_hwnd)
@@ -4434,7 +4451,7 @@ class AutomationController:
         if not profile:
             return False
 
-        if not defer_live_files and profile.reshade and profile.reshade.enabled:
+        if not defer_live_files and profile.addon_manager_enabled and profile.reshade and profile.reshade.enabled:
             reshade = profile.reshade
             lossless_dir = self._lossless_scaling_dir()
             reshade_ini_path = str(Path(lossless_dir) / "ReShade.ini") if lossless_dir else None

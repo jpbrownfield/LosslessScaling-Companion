@@ -194,6 +194,8 @@ def summarize_presentmon_rows(
     for output_name, aliases in _ALIASES.items():
         values = [value for row in selected for value in [_first(row, aliases)] if value is not None]
         metrics[output_name] = summarize_values(values)
+        if output_name == "frame_time_ms":
+            metrics[output_name]["variance_ms2"] = statistics.pvariance(values) if values else None
 
     displayed = metrics["displayed_time_ms"]
     dropped = None

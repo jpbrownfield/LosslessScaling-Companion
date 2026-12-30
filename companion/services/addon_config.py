@@ -191,7 +191,8 @@ class AddonConfigService:
                 continue
             if selected is None:
                 selected = addon_id
-                profile.native_scaling_settings["ScalingType"] = "NIS"
+                if profile.addon_manager_enabled:
+                    profile.native_scaling_settings["ScalingType"] = "NIS"
             else:
                 section["_enabled"] = False
 
