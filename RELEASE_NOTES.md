@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v1.4.1-beta
+
+**Benchmarks.** The Benchmark tab groups each test with its settings and run button. The Addon Manager comparison and standard test now use the same installed add-ons and deployment records as the dashboard. If setup fails, the tab shows the reason.
+
 ## v1.4.0
 
 **Per-profile Addon Manager.** Clear Enable Addon Manager above the Lossless Scaling settings to run a profile without add-ons or custom DLLs. Companion keeps your settings for when you turn it back on.

@@ -1119,6 +1119,24 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         restore.assert_called_once()
         self.assertFalse(self.state.benchmark_mode_active)
 
+    async def test_failed_host_preflight_preserves_idle_deployment_and_hides_old_results(self):
+        websocket = self.FakeWebSocket()
+        self.server.clients.add(websocket)
+        self.state.benchmark_mode_active = True
+        self.server._last_benchmark_result = {"duration_seconds": 30}
+        self.server._last_benchmark_report_path = Path("previous/result.json")
+        with patch.object(self.automation, "activate_profile") as restore, \
+                patch.object(self.server, "_load_latest_benchmark_result"), \
+                patch.object(self.server, "_benchmark_status_payload", return_value={"type": "BENCHMARK_STATUS",
+                                                                                   "result": {"averageFps": 80}}):
+            await self.server._run_benchmark(["--host-comparison", "--no-scale"])
+        restore.assert_not_called()
+        self.assertFalse(self.state.benchmark_mode_active)
+        payload = json.loads(websocket.messages[-1])
+        self.assertIsNone(payload["result"])
+        self.assertEqual(payload["lastExitCode"], 2)
+        self.assertIn("Host comparison requires", payload["lastError"])
+
     def test_benchmark_summary_prefers_scaled_output_and_visible_latency(self):
         summary = self.server._benchmark_result_summary({
             "duration_seconds": 30,

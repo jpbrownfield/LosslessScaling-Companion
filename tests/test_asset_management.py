@@ -588,6 +588,40 @@ class GraphicsResolverTests(unittest.TestCase):
             str(archive), provider=provider, version=version, source_metadata={}
         )
 
+    def test_benchmark_uses_dashboard_packages_for_host_and_default_profiles(self):
+        from companion.core.profile_manager import ProfileManager
+        from companion.core.state import AppState
+        from companion.services.automation import AutomationController
+        from scripts.benchmark_lossless_scaling import benchmark_store
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                "LOCALAPPDATA": directory, "LOSSLESS_COMPANION_ASSET_STORE": ""}):
+            root = Path(directory)
+            manager = ProfileManager(root / "LSCompanion")
+            dashboard = AssetStore(manager.config.asset_store_path)
+            profile = Profile(name="Default", is_default=True)
+            self._resolve_with_host(dashboard, root, profile)
+            manager.config.lossless_scaling_exe_path = str(root / "LosslessScaling.exe")
+            self.assertIsNone(manager.config.asset_store_path)
+            store = benchmark_store(manager)
+            self.assertEqual(store.deployments, dashboard.deployments)
+            automation = AutomationController(manager, AppState(), asset_store=store)
+            self.assertTrue(automation.addon_host_available())
+            for enabled in (False, True, True, False):
+                temporary = Profile(name="Trial", addon_manager_enabled=enabled)
+                files = automation.resolve_deployment_files(temporary)
+                self.assertEqual(any(item["role"] == "addon_manager_host" for item in files), enabled)
+            self.assertTrue(any(item["role"] == "addon_manager_host"
+                                for item in automation.resolve_deployment_files(profile)))
+            profile.graphics.reshade.enabled = True
+            manager.config.addon_manager_enabled = False
+            self.assertEqual(automation.resolve_deployment_files(profile), [])
+            self.assertTrue(profile.graphics.reshade.enabled)
+            self.assertEqual(automation._runtime_providers(profile), set())
+            self.assertFalse((manager.config_dir / "managed-assets").exists())
+            manager.config.asset_store_path = str(root / "custom")
+            self.assertEqual(benchmark_store(manager).root, (root / "custom").resolve())
+
     def test_echo_neural_plan_deploys_the_selected_model_runtime(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

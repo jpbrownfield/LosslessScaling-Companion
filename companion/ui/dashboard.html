@@ -487,6 +487,45 @@
     }
     #companionConnectionBanner { position: fixed; z-index: 100000; top: 20px; left: 50%; transform: translateX(-50%); width: min(560px, calc(100vw - 40px)); padding: 18px 22px; border: 1px solid var(--danger); border-radius: 10px; background: var(--card-bg, #171b24); color: var(--text, #eee); box-shadow: 0 8px 40px #0008; }
     #dashboardContent[inert] { opacity: .55; }
+    #performanceBenchmarkPanel { container-type:inline-size; }
+    #performanceBenchmarkPanel > .section-heading { margin-bottom:18px; }
+    .benchmark-tools, .benchmark-tools > span, .benchmark-target { display:flex; align-items:center; flex-wrap:wrap; }
+    .benchmark-tools { gap:10px 22px; margin-bottom:18px; font-size:13px; }
+    .benchmark-tools > span, .benchmark-target { gap:9px; }
+    .benchmark-tools .addon-badge { line-height:1.2; }
+    .benchmark-tools .btn { margin-left:auto; }
+    .benchmark-tests, .benchmark-results { background:var(--card-bg); border-radius:12px; padding:0 22px; }
+    .benchmark-row { display:grid; grid-template-columns:minmax(0,1fr) 168px; align-items:center; gap:26px; padding:18px 0; }
+    .benchmark-row + .benchmark-row { border-top:1px solid var(--card-border); }
+    .benchmark-row h3, .benchmark-results h3 { font-size:15px; font-weight:600; }
+    .benchmark-row h3 { display:flex; align-items:baseline; flex-wrap:wrap; gap:3px 12px; }
+    .benchmark-row h3 span { color:var(--text-muted); font-size:12px; font-weight:400; }
+    .benchmark-row p, .benchmark-target, #performanceBenchmarkStatus, .benchmark-results .item-sub {
+      font-size:13px; color:var(--text-muted); line-height:1.55; white-space:normal; overflow-wrap:anywhere; }
+    .benchmark-row p { margin-top:4px; max-width:65ch; }
+    .benchmark-row .benchmark-hint { color:var(--accent); }
+    .benchmark-target { margin-top:10px; }
+    .benchmark-target input { width:70px; border:1px solid var(--card-border); border-radius:6px; padding:4px 8px; color:var(--text); background:var(--input-bg); }
+    #performanceBenchmarkStatus { margin-top:14px; color:var(--accent); }
+    #performanceBenchmarkStatus:empty { display:none; }
+    #performanceBenchmarkStatus.error { color:#fca5a5; }
+    .benchmark-results { padding:18px 22px; margin-top:16px; min-width:0; }
+    .benchmark-results .item-sub { margin:6px 0 12px; }
+    .benchmark-results table { text-align:left; white-space:nowrap; font-variant-numeric:tabular-nums; }
+    .benchmark-results div:has(tbody:empty) { display:none; }
+    .benchmark-results th { color:var(--text-muted); font-weight:600; }
+    .benchmark-results tr:last-child td { border-bottom:0; }
+    #performanceBenchmarkResults { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+    #performanceBenchmarkResults .addon-card { padding:0; }
+    #performanceBenchmarkResults .addon-status { color:var(--accent); font-size:18px; margin:4px 0 0; overflow-wrap:anywhere; }
+    #benchmarkPacing { grid-column:1/-1; margin:0; }
+    @container (max-width:540px) {
+      .benchmark-row, #performanceBenchmarkResults { grid-template-columns:1fr; gap:12px; }
+      .benchmark-row .btn { width:100%; }
+      .benchmark-tools .btn { margin:0; }
+      .benchmark-tests { padding-inline:16px; }
+      .benchmark-results { padding:16px; }
+    }
     .limiter-trace-table { border-collapse: collapse; }
     .limiter-trace-table th, .limiter-trace-table td { padding: 6px 10px; border-bottom: 1px solid var(--card-border); }
     #dashboardContent[aria-busy="true"] { visibility: hidden; }
@@ -1045,37 +1084,42 @@
     </section>
     <section id="performanceBenchmarkPanel" class="dashboard-section" data-collapsible-id="performance-benchmark" aria-labelledby="performanceBenchmarkPanelTitle" hidden>
       <div class="section-heading">
-        <div><h1 id="performanceBenchmarkPanelTitle">Benchmark</h1><p>Measure scaling cost, frame pacing, GPU use, and software-to-visible latency.</p></div>
-
+        <div><h1 id="performanceBenchmarkPanelTitle">Benchmark</h1><p>Keep the workload in focus while a test runs. Companion saves the results locally.</p></div>
       </div>
       <div class="settings-content">
-        <p class="profile-warning">Saved profile limits remain unchanged. The limiter benchmark temporarily adjusts the workload's RTSS settings and restores them afterward.</p>
-        <p class="item-sub" style="white-space:normal;margin-bottom:12px">The GPU workload is included with LS Companion. Download and verify PresentMon once to unlock the test.</p>
-        <div class="addon-grid">
-          <section class="addon-card">
-            <div class="addon-card-header"><div><h3>GPU workload</h3><p class="addon-description">The project's embedded shader-heavy D3D11 workload, designed to saturate the GPU for limiter testing.</p></div><span id="benchmarkWorkloadBadge" class="addon-badge">Included</span></div>
-            <div id="benchmarkWorkloadStatus" class="addon-status">Checking status...</div>
+        <div class="benchmark-tools">
+          <span>GPU workload <span id="benchmarkWorkloadBadge" class="addon-badge">Checking</span></span>
+          <span>PresentMon <span id="presentMonBadge" class="addon-badge">Checking</span></span>
+          <button id="downloadPresentMonBtn" class="btn btn-primary" type="button" hidden>Download PresentMon</button>
+        </div>
+        <div class="benchmark-tests">
+          <section class="benchmark-row">
+            <div><h3>Scaling performance <span>30 sec</span></h3>
+              <p>Measure FPS, frame pacing and software latency with your Default profile.</p></div>
+            <button id="startPerformanceBenchmarkBtn" class="btn btn-primary" type="button" disabled>Run performance test</button>
           </section>
-          <section class="addon-card">
-            <div class="addon-card-header"><div><h3>PresentMon</h3><p class="addon-description">Intel's open-source telemetry collector for frame times, GPU duration, and presentation latency.</p></div><span id="presentMonBadge" class="addon-badge">Required</span></div>
-            <div id="presentMonStatus" class="addon-status">Checking status...</div>
-            <div class="addon-actions"><button id="downloadPresentMonBtn" class="btn btn-primary" type="button">Download from GitHub</button></div>
+          <section class="benchmark-row">
+            <div><h3>Addon Manager <span>4 &times; 30 sec</span></h3>
+              <p>Compare FPS and frame times with the host on and off. Uses WGC and LSFG 3 at 2&times; with optional effects off.</p>
+              <p class="benchmark-hint" id="hostBenchmarkHint" hidden>Install and enable Companion Addon Host in Add-ons.</p></div>
+            <button id="startHostComparisonBtn" type="button" class="btn btn-secondary" disabled>Compare on and off</button>
+          </section>
+          <section class="benchmark-row">
+            <div><h3>RTSS adaptive limiter <span>5 min</span></h3>
+              <p>Check how well the limiter maintains GPU headroom as the workload changes.</p>
+              <label class="benchmark-target" for="benchmarkGpuTarget">GPU headroom (%)
+                <input id="benchmarkGpuTarget" type="number" min="1" max="100" step="1" value="15">
+              </label></div>
+            <button id="startDynamicLimiterBenchmarkBtn" class="btn btn-secondary" type="button" disabled>Test adaptive limiter</button>
+          </section>
+          <section class="benchmark-row">
+            <div><h3>RTSS limiter methods <span>Up to 8 trials</span></h3>
+              <p>Compare Async and NVIDIA Reflex with the same FPS cap across WGC, DXGI and available GPU setups.</p></div>
+            <button id="startRtssComparisonBtn" class="btn btn-secondary" type="button" disabled>Compare methods</button>
           </section>
         </div>
-        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px">
-          <button id="startPerformanceBenchmarkBtn" class="btn btn-primary" type="button" disabled>Run performance test</button>
-          <span id="performanceBenchmarkStatus" class="item-sub">Waiting for PresentMon.</span>
-        </div>
-        <div class="form-row" style="margin-top:16px;align-items:end">
-          <div class="form-group" style="margin-bottom:0"><label for="benchmarkGpuTarget">GPU headroom reserve (%)</label><input id="benchmarkGpuTarget" type="number" min="1" max="100" step="1" value="15"></div>
-          <button id="startDynamicLimiterBenchmarkBtn" class="btn btn-secondary" type="button" style="justify-self:start" disabled>Run limiter benchmark</button>
-          <button id="startRtssComparisonBtn" class="btn btn-secondary" type="button" disabled>Compare Async and Reflex</button>
-        </div>
-        <div class="form-group">
-          <button id="startHostComparisonBtn" type="button" class="btn btn-secondary" disabled>Compare Addon Manager on and off</button>
-          <p class="item-sub" style="white-space:normal">Four 30-second captures on the display GPU using WGC and LSFG 3 at 2x. Optional effects stay off. Install and enable Companion Addon Host in Add-ons first.</p>
-        </div>
-        <section id="hostComparisonResults" hidden>
+        <p id="performanceBenchmarkStatus" role="status" aria-live="polite">Checking benchmark tools...</p>
+        <section id="hostComparisonResults" class="benchmark-results" hidden>
           <h3>Addon Manager comparison</h3>
           <p class="item-sub" id="hostComparisonSummary" role="status" style="white-space:normal"></p>
           <div style="overflow:auto">
@@ -1085,7 +1129,7 @@
             </table>
           </div>
         </section>
-        <section id="rtssComparisonResults" hidden>
+        <section id="rtssComparisonResults" class="benchmark-results" hidden>
           <h3>RTSS comparison</h3>
           <p class="item-sub" id="rtssComparisonSummary" role="status" style="white-space:normal"></p>
           <div style="overflow:auto">
@@ -1095,7 +1139,7 @@
             </table>
           </div>
         </section>
-        <section id="dynamicLimiterBenchmarkResults" hidden>
+        <section id="dynamicLimiterBenchmarkResults" class="benchmark-results" hidden>
           <h3>Dynamic limiter</h3>
           <p id="dynamicLimiterBenchmarkSummary" class="item-sub" role="status" style="white-space:normal"></p>
           <div style="max-height:320px;overflow:auto;margin-top:12px">
@@ -1105,12 +1149,11 @@
             </table>
           </div>
         </section>
-        <div id="performanceBenchmarkResults" class="addon-grid" style="margin-top:12px" hidden>
-          <p id="benchmarkPacing" class="item-sub" style="grid-column:1/-1;white-space:normal" hidden></p>
+        <div id="performanceBenchmarkResults" class="benchmark-results" hidden>
+          <p id="benchmarkPacing" class="item-sub" hidden></p>
           <section class="addon-card"><div class="addon-card-header"><div><h3>Average FPS</h3><p id="benchmarkAverageFps" class="addon-status">Unavailable</p></div></div></section>
           <section class="addon-card"><div class="addon-card-header"><div><h3 id="benchmarkLatencyLabel">Average latency</h3><p id="benchmarkAverageLatency" class="addon-status">Unavailable</p></div></div></section>
         </div>
-        <p class="item-sub" style="white-space:normal;margin-top:10px">The performance capture runs for 30 seconds, displays its average FPS and available software latency here, and retains the full JSON report in the local benchmark diagnostics folder.</p>
       </div>
     </section>
     <section id="testingPanel" class="dashboard-section" data-collapsible-id="testing" aria-labelledby="testingPanelTitle" hidden>
@@ -2151,10 +2194,13 @@
             }
             document.getElementById('controlSettingsStatus').textContent = errorText;
             document.getElementById('revertAllChangesBtn').disabled = false;
-            document.getElementById('performanceBenchmarkStatus').textContent = msg.message || 'Benchmark operation failed.';
-            ws.send(JSON.stringify({ type: 'GET_BENCHMARK_STATUS' }));
+            if (['START_PERFORMANCE_BENCHMARK', 'DOWNLOAD_BENCHMARK_TOOL'].includes(msg.action)) {
+              benchmarkStartError = errorText;
+              ws.send(JSON.stringify({ type: 'GET_BENCHMARK_STATUS' }));
+            }
           } else if (msg.type === 'BENCHMARK_STATUS') {
-            renderBenchmarkStatus(msg);
+            renderBenchmarkStatus(benchmarkStartError ? {...msg, lastError: benchmarkStartError} : msg);
+            benchmarkStartError = null;
           } else if (msg.type === 'DYNAMIC_LIMITER_PROGRESS') {
             receiveDynamicLimiterProgress(msg);
           } else if (msg.type === 'HOST_COMPARISON_PROGRESS') {
@@ -2166,7 +2212,11 @@
           } else if (msg.type === 'BENCHMARK_TOOL_STAGED') {
             document.getElementById('performanceBenchmarkStatus').textContent = 'Download verified. Checking readiness...';
           } else if (msg.type === 'BENCHMARK_STARTED') {
-            document.getElementById('performanceBenchmarkStatus').textContent = 'Performance test running.';
+            benchmarkStartError = null;
+            document.getElementById('performanceBenchmarkStatus').classList.remove('error');
+            document.getElementById('performanceBenchmarkStatus').textContent = 'Starting benchmark...';
+            document.querySelectorAll('#performanceBenchmarkPanel .benchmark-results').forEach(panel => panel.hidden = true);
+            document.getElementById('benchmarkGpuTarget').disabled = true;
             document.getElementById('startPerformanceBenchmarkBtn').disabled = true;
             document.getElementById('startDynamicLimiterBenchmarkBtn').disabled = true;
             document.getElementById('startHostComparisonBtn').disabled = true;
@@ -2674,6 +2724,7 @@
       document.getElementById('graphicsStatus').textContent = text;
     }
 
+    let benchmarkStartError = null;
     let dynamicBenchmarkTrace = [];
 
     function receiveDynamicLimiterProgress(msg) {
@@ -2782,7 +2833,7 @@
         const delta = 100 * (result.host[key].fps / result.stock[key].fps - 1);
         changes.push(`${label} ${delta > 0 ? '+' : ''}${delta.toFixed(2)}%`);
       }
-      summary.textContent = changes.join(', ') + ' with Addon Manager on. Each row averages two passes after warmup. FPS uses intervals between presents and the 1% low uses the 99th percentile frame time.';
+      summary.textContent = changes.join(', ') + ' with Addon Manager on. Each row averages two passes after warmup.';
     }
 
     function renderBenchmarkStatus(msg) {
@@ -2795,26 +2846,26 @@
       presentMonBadge.textContent = presentMonReady ? 'Ready' : 'Required';
       workloadBadge.classList.toggle('ready', workloadReady);
       presentMonBadge.classList.toggle('ready', presentMonReady);
-      document.getElementById('benchmarkWorkloadStatus').textContent = workloadReady
-        ? 'Embedded x64 workload ready.' : 'Embedded workload missing from this build.';
-      document.getElementById('presentMonStatus').textContent = presentMonReady
-        ? (tools.presentmon.source === 'detected'
-          ? 'Existing official x64 PresentMon detected and verified.'
-          : 'Verified x64 PresentMon staged.')
-        : 'Not detected or downloaded.';
-      document.getElementById('downloadPresentMonBtn').disabled = presentMonReady;
+      presentMonBadge.title = presentMonReady
+        ? (tools.presentmon.source === 'detected' ? 'Verified installed copy' : 'Verified download')
+        : 'Download PresentMon to measure frame times.';
+      const download = document.getElementById('downloadPresentMonBtn');
+      download.hidden = presentMonReady;
+      download.disabled = presentMonReady || !!msg.running;
       document.getElementById('startPerformanceBenchmarkBtn').disabled = !msg.ready || !!msg.running;
       document.getElementById('startDynamicLimiterBenchmarkBtn').disabled = !msg.ready || !!msg.running;
       const hostButton = document.getElementById('startHostComparisonBtn');
       hostButton.dataset.ready = String(!!msg.ready && !msg.running);
       hostButton.disabled = hostButton.dataset.ready !== 'true' || !msg.hostAvailable;
-      document.getElementById('startRtssComparisonBtn').disabled = !msg.ready || !!msg.running;
+      document.getElementById('hostBenchmarkHint').hidden = !!msg.hostAvailable;
+      document.getElementById('startRtssComparisonBtn').disabled = hostButton.disabled;
       const targetField = document.getElementById('benchmarkGpuTarget');
+      targetField.disabled = !!msg.running;
       if (!targetField.dataset.initialized && controlSettings?.rtssDefaultGpuTargetPercent != null) {
         targetField.value = controlSettings.rtssDefaultGpuTargetPercent;
         targetField.dataset.initialized = 'true';
       }
-      const result = msg.result || null;
+      const result = msg.running || msg.lastError ? null : msg.result || null;
       renderHostComparison(result?.hostComparison);
       renderRtssComparison(result?.comparison);
       renderDynamicLimiterBenchmark(result);
@@ -2843,17 +2894,16 @@
           ? `${latency.toFixed(2)} ms`
           : 'Unavailable for this capture';
       }
-      document.getElementById('performanceBenchmarkStatus').textContent = msg.running
-        ? 'A benchmark capture is running.'
-        : msg.lastExitCode === 0
-          ? 'Test completed. Results are shown below and the full JSON report was retained.'
-          : msg.lastExitCode === 4 && (msg.result?.dynamicLimiter?.status === 'inconclusive' || result?.comparison?.status === 'inconclusive' || result?.hostComparison?.status === 'inconclusive')
-            ? 'Test inconclusive. See the measured results below.'
-          : msg.lastExitCode != null
-            ? `Test failed with exit code ${msg.lastExitCode}${msg.lastError ? `: ${msg.lastError}` : '.'}`
-        : msg.ready
-          ? 'Embedded workload and PresentMon are ready.'
-          : workloadReady ? 'Waiting for PresentMon.' : 'This build is missing the embedded workload.';
+      const status = document.getElementById('performanceBenchmarkStatus');
+      const inconclusive = [result?.dynamicLimiter, result?.comparison, result?.hostComparison]
+        .some(item => item?.status === 'inconclusive');
+      status.classList.toggle('error', Boolean(msg.lastError || msg.lastExitCode && !inconclusive));
+      status.textContent = msg.lastError || (msg.running ? 'Benchmark running...'
+        : !workloadReady ? 'This installation is missing the GPU workload.'
+        : !presentMonReady ? 'Download PresentMon to run benchmarks.'
+        : inconclusive ? 'Test inconclusive'
+        : msg.lastExitCode ? `Benchmark failed (exit code ${msg.lastExitCode}).`
+        : result ? 'Latest results' : '');
     }
 
     function renderGpuCalibrationStatus(msg) {
@@ -3745,7 +3795,11 @@
       const unavailable = !installed || !controlSettings?.addonManagerEnabled;
       const disabled = unavailable || toggle?.checked === false;
       const hostButton = document.getElementById('startHostComparisonBtn');
-      if (hostButton) hostButton.disabled = unavailable || hostButton.dataset.ready !== 'true';
+      if (hostButton) {
+        hostButton.disabled = unavailable || hostButton.dataset.ready !== 'true';
+        document.getElementById('startRtssComparisonBtn').disabled = hostButton.disabled;
+        document.getElementById('hostBenchmarkHint').hidden = !unavailable;
+      }
       if (toggle) {
         toggle.disabled = unavailable;
         document.getElementById('profileAddonManagerHelp').textContent = unavailable

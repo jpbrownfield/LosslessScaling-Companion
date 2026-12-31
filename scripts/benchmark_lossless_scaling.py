@@ -206,7 +206,9 @@ def monitor_workload_bounds() -> Dict:
         _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
                     ("work", wintypes.RECT), ("flags", wintypes.DWORD), ("device", wintypes.WCHAR * 32)]
 
-    native = ctypes.windll.user32
+    # Keep the MONITORINFOEX signature local to this probe. The tray uses
+    # a different structure with the same Win32 entry point.
+    native = ctypes.WinDLL("user32", use_last_error=True)
     native.GetForegroundWindow.argtypes = []
     native.GetForegroundWindow.restype = wintypes.HWND
     native.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
@@ -262,6 +264,15 @@ def _presentmon_from_package(package: Dict) -> Optional[Path]:
     return None
 
 
+def benchmark_store(manager: ProfileManager) -> AssetStore:
+    """Use the dashboard's package root, deployment receipts and clone generation."""
+    store = AssetStore(manager.config.asset_store_path)
+    runtime = getattr(manager, "managed_runtime", None)
+    if runtime is not None:
+        store.managed_runtime = runtime
+    return store
+
+
 def resolve_presentmon(args: argparse.Namespace, manager: ProfileManager) -> Path:
     if args.presentmon_exe:
         path = Path(args.presentmon_exe).resolve(strict=True)
@@ -269,9 +280,7 @@ def resolve_presentmon(args: argparse.Namespace, manager: ProfileManager) -> Pat
             raise RuntimeError("PresentMon must be an x64 Windows executable")
         return path
 
-    store = AssetStore(
-        manager.config.asset_store_path or str(manager.config_dir / "managed-assets")
-    )
+    store = benchmark_store(manager)
     packages = [
         package for package in store.list_packages()
         if package.get("provider") == "presentmon"
@@ -381,49 +390,43 @@ def default_profile_limiter_settings(
 
 
 def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Callable[[Dict], None]] = None) -> int:
+    def preflight_error(message: str) -> int:
+        print(message, file=sys.stderr)
+        if progress_callback:
+            progress_callback({"type": "BENCHMARK_ERROR", "message": message})
+        return 2
+
     args = parse_args(argv)
     if args.host_comparison:
         if args.rtss_matrix or args.dynamic_limiter or args.no_scale or args.use_default_profile or args.benchmark_arg:
-            print("Host comparison requires the bundled scaled workload with fixed settings.", file=sys.stderr)
-            return 2
+            return preflight_error("Host comparison requires the bundled scaled workload with fixed settings.")
         args.monitor_resolution = True
         args.input_probes = 0
     if args.rtss_matrix:
         if args.dynamic_limiter or args.no_scale or args.use_default_profile or args.benchmark_arg:
-            print("RTSS comparisons require the bundled scaled workload with fixed settings.", file=sys.stderr)
-            return 2
+            return preflight_error("RTSS comparisons require the bundled scaled workload with fixed settings.")
         args.monitor_resolution = args.rtss_high_detection = True
     if os.name != "nt":
-        print("This benchmark requires Windows.", file=sys.stderr)
-        return 2
+        return preflight_error("This benchmark requires Windows.")
     if args.duration <= args.warmup or args.warmup < 0:
-        print("--duration must be greater than --warmup, and warmup cannot be negative.", file=sys.stderr)
-        return 2
+        return preflight_error("--duration must be greater than --warmup, and warmup cannot be negative.")
     if not 1 <= args.minimum_fps <= args.maximum_fps <= 1000:
-        print("The limiter range must satisfy 1 <= minimum <= maximum <= 1000.", file=sys.stderr)
-        return 2
+        return preflight_error("The limiter range must satisfy 1 <= minimum <= maximum <= 1000.")
     if not 1 <= args.ls_gpu_target <= 100:
-        print("--gpu-headroom must be between 1 and 100.", file=sys.stderr)
-        return 2
+        return preflight_error("--gpu-headroom must be between 1 and 100.")
     if not 0 <= args.saturation_threshold <= 100:
-        print("--saturation-threshold must be between 0 and 100.", file=sys.stderr)
-        return 2
+        return preflight_error("--saturation-threshold must be between 0 and 100.")
     if args.input_probes < 0:
-        print("--input-probes cannot be negative.", file=sys.stderr)
-        return 2
+        return preflight_error("--input-probes cannot be negative.")
     if not 0 <= args.target_tolerance <= 10 or args.settling_seconds < 10:
-        print("Target tolerance must be 0-10 percentage points and settling time at least 10 seconds.", file=sys.stderr)
-        return 2
+        return preflight_error("Target tolerance must be 0-10 percentage points and settling time at least 10 seconds.")
     if args.dynamic_limiter and args.duration - args.warmup < args.settling_seconds:
-        print("Dynamic limiter capture must include the full settling window after warmup.", file=sys.stderr)
-        return 2
+        return preflight_error("Dynamic limiter capture must include the full settling window after warmup.")
     if args.use_default_profile and args.dynamic_limiter:
-        print(
+        return preflight_error(
             "--use-default-profile cannot be combined with --dynamic-limiter because "
-            "the default-profile test must not recalibrate or adjust limiter settings.",
-            file=sys.stderr,
+            "the default-profile test must not recalibrate or adjust limiter settings."
         )
-        return 2
 
     try:
         benchmark_exe, bundled_workload = resolve_benchmark_executable(args.benchmark_exe)
@@ -433,23 +436,18 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                 raise ValueError("--monitor-resolution requires the bundled workload")
             args.width, args.height = monitor_bounds["width"], monitor_bounds["height"]
     except Exception as error:
-        print(f"Benchmark workload preflight failed: {error}", file=sys.stderr)
-        return 2
+        return preflight_error(f"Benchmark workload preflight failed: {error}")
     if benchmark_exe.suffix.casefold() != ".exe":
-        print("--benchmark-exe must name a Windows executable.", file=sys.stderr)
-        return 2
+        return preflight_error("--benchmark-exe must name a Windows executable.")
     manager = ProfileManager()
     if args.host_comparison and not manager.config.addon_manager_enabled:
-        print("Enable Companion Addon Host before comparing installations.", file=sys.stderr)
-        return 2
+        return preflight_error("Enable Companion Addon Host before comparing installations.")
     if args.rtss_matrix and not manager.config.addon_manager_enabled:
-        print("The RTSS comparison requires Companion's add-on host for route verification.", file=sys.stderr)
-        return 2
+        return preflight_error("The RTSS comparison requires Companion's add-on host for route verification.")
     if args.dynamic_limiter or args.rtss_matrix:
         status = RtssProfileManager().status(args.rtss_path or manager.config.rtss_install_path)
         if not status.get("installed") or not status.get("running"):
-            print("Dynamic limiter benchmarking requires RTSS installed and running.", file=sys.stderr)
-            return 2
+            return preflight_error("Dynamic limiter benchmarking requires RTSS installed and running.")
     if not args.no_scale:
         from companion.services.managed_runtime import ManagedRuntime
         try:
@@ -459,23 +457,19 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
                 raise RuntimeError("Benchmark requires the managed runtime's private Settings.xml")
             manager.managed_runtime = runtime
         except (OSError, ValueError, RuntimeError) as error:
-            print(f"Start Companion once to prepare its managed LS copy before benchmarking: {error}", file=sys.stderr)
-            return 2
+            return preflight_error(f"Start Companion once to prepare its managed LS copy before benchmarking: {error}")
     default_profile = next(
         (profile for profile in manager.config.profiles if profile.is_default),
         None,
     ) if args.use_default_profile else None
     if args.use_default_profile and default_profile is None:
-        print("The helper default profile is unavailable.", file=sys.stderr)
-        return 2
+        return preflight_error("The helper default profile is unavailable.")
     try:
         presentmon_exe = resolve_presentmon(args, manager)
     except Exception as error:
-        print(f"PresentMon preflight failed: {error}", file=sys.stderr)
-        return 2
+        return preflight_error(f"PresentMon preflight failed: {error}")
     if args.dynamic_limiter and args.no_scale:
-        print("--dynamic-limiter cannot be combined with --no-scale.", file=sys.stderr)
-        return 2
+        return preflight_error("--dynamic-limiter cannot be combined with --no-scale.")
     if not args.yes:
         print("This launches the benchmark and PresentMon and may toggle Lossless Scaling.")
         if args.dynamic_limiter or args.rtss_matrix:
@@ -486,7 +480,7 @@ def main(argv: Optional[Sequence[str]] = None, *, progress_callback: Optional[Ca
             print("Cancelled.")
             return 1
 
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if args.report_dir:
         parent = Path(args.report_dir)
     elif getattr(sys, "frozen", False):
@@ -552,6 +546,7 @@ def _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds, pre
         manager,
         state,
         process_watcher=watcher,
+        asset_store=benchmark_store(manager),
         scaling_state_probe=lambda: inspector.detect_lossless_scaling_overlay_window()[0],
     )
     workload: Optional[subprocess.Popen] = None
@@ -595,6 +590,8 @@ def _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds, pre
     }
     exit_code = 0
     try:
+        if host_enabled is not None and not automation.addon_host_available():
+            raise RuntimeError("Install and enable Companion Addon Host before running the comparison")
         if host_enabled is not None or (case and not fallback_control):
             if inspector.detect_lossless_scaling_overlay_window()[0]:
                 raise RuntimeError("Stop active scaling before starting the comparison")
@@ -602,12 +599,10 @@ def _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds, pre
             # Keep automatic GPU remapping out of a temporary route trial.
             automation._verifying_route = True
             setup = SingleGpuSetup(manager, automation, watcher, None, run_dir,
-                                   display_device=case["display"] if case else monitor_bounds["device"],
+                                   display_device=case["display"] if case else monitor_bounds.get("device"),
                                    capture_api=case["api"] if case else "WGC",
                                    scaling_gpu=case["scaling"] if case else None)
             if host_enabled is not None:
-                if not automation.addon_host_available():
-                    raise RuntimeError("Install and enable Companion Addon Host before running the comparison")
                 setup.profile.addon_manager_enabled = host_enabled
                 setup.profile.target_executable_path = str(benchmark_exe)
                 report["scaling_gpu_id"] = setup.gpu["deviceId"]
@@ -735,16 +730,19 @@ def _capture(args, manager, benchmark_exe, bundled_workload, monitor_bounds, pre
             if not focus_window(hwnd):
                 raise RuntimeError("Could not refocus the benchmark after setting up the route")
         if default_profile:
-            automation.activate_profile(
+            applied = automation.activate_profile(
                 default_profile,
                 str(benchmark_exe),
                 force=True,
                 target_pid=workload.pid,
                 target_hwnd=hwnd,
                 suppress_auto_scale=True,
+                for_scaling=True,
             )
-            if state.current_active_profile is not default_profile:
-                raise RuntimeError("The default profile could not be activated for the workload")
+            if applied is False or state.current_active_profile is not default_profile:
+                status = state.scaling_control_status
+                raise RuntimeError(status["message"] if status.get("state") == "error"
+                                   else "The default profile could not be activated for the workload")
 
         if not args.no_scale:
             if inspector.detect_lossless_scaling_overlay_window()[0]:

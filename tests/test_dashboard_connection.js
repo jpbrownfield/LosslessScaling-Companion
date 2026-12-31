@@ -6,6 +6,37 @@ const vm = require('node:vm');
 const html = fs.readFileSync('companion/ui/dashboard.html', 'utf8');
 const healthCode = html.slice(html.indexOf('    let wsHeartbeatTimer ='), html.indexOf('    let dashboardSessionToken ='));
 
+test('benchmarks gate host tests separately and clear stale results on retry or failure', () => {
+  const nodes = {};
+  const document = {getElementById(id) {
+    return nodes[id] ??= {dataset: {}, classList: {toggle() {}}};
+  }};
+  const context = vm.createContext({document, controlSettings: {}, renderHostComparison() {},
+    renderRtssComparison() {}, renderDynamicLimiterBenchmark() {}});
+  vm.runInContext(html.slice(html.indexOf('    function renderBenchmarkStatus(msg)'),
+    html.indexOf('    function renderGpuCalibrationStatus(msg)')), context);
+  const ready = {ready: true, tools: {workload: {ready: true}, presentmon: {ready: true}},
+    result: {averageFps: 80}};
+  context.renderBenchmarkStatus({...ready, hostAvailable: false});
+  assert.equal(nodes.downloadPresentMonBtn.hidden, true);
+  assert.equal(nodes.startPerformanceBenchmarkBtn.disabled, false);
+  assert.equal(nodes.startHostComparisonBtn.disabled, true);
+  assert.equal(nodes.startRtssComparisonBtn.disabled, true);
+  assert.equal(nodes.hostBenchmarkHint.hidden, false);
+  assert.equal(nodes.performanceBenchmarkResults.hidden, false);
+
+  context.renderBenchmarkStatus({...ready, hostAvailable: true, running: true});
+  assert.equal(nodes.performanceBenchmarkResults.hidden, true);
+  assert.equal(nodes.startPerformanceBenchmarkBtn.disabled, true);
+  assert.equal(nodes.benchmarkGpuTarget.disabled, true);
+
+  context.renderBenchmarkStatus({...ready, hostAvailable: true, lastError: 'Missing workload'});
+  assert.equal(nodes.performanceBenchmarkStatus.textContent, 'Missing workload');
+  assert.equal(nodes.performanceBenchmarkResults.hidden, true);
+  assert.equal(nodes.startHostComparisonBtn.disabled, false);
+  assert.equal(nodes.benchmarkGpuTarget.disabled, false);
+});
+
 test('RTSS suggestions follow fixed multipliers and never overwrite the manual cap', () => {
   const nodes = {
     nativeOutputDisplay: {value: '2'}, rtssFramerateLimit: {value: '61'},

@@ -25,7 +25,7 @@ class HostComparisonTests(unittest.TestCase):
         profile = Profile.model_validate(saved)
         owner = Mock()
         self.assertEqual(AutomationController.resolve_deployment_files(owner, profile), [])
-        self.assertEqual(AutomationController._runtime_providers(profile), set())
+        self.assertEqual(AutomationController._runtime_providers(owner, profile), set())
         owner.addon_configs.materialize.assert_not_called()
         self.assertEqual(profile.model_dump(), saved)
 
@@ -39,6 +39,7 @@ class HostComparisonTests(unittest.TestCase):
                                "".join(f"{pid},{ms},{stamp}\n" for pid, ms in [(1, 10), (2, 5)]
                                        for stamp in range(0, 3000, ms)))
                 manager = Mock()
+                manager.config.asset_store_path = folder
                 manager.config.lossless_scaling_exe_path = "LosslessScaling.exe"
                 setup = Mock(gpu={"deviceId": "pci-1", "name": "GPU"}, adapter_display="display")
                 setup.verify_output_display.return_value = {"actual": "display"}
@@ -66,6 +67,9 @@ class HostComparisonTests(unittest.TestCase):
                                          {"device": "display", "left": 0, "top": 0}, path / "PresentMon.exe",
                                          None, path, None, None, host_enabled=enabled)
                 self.assertEqual(report["exit_code"], 0, report.get("error"))
+                store = runner.AutomationController.call_args.kwargs["asset_store"]
+                self.assertEqual(store.root, path.resolve())
+                self.assertIs(store.managed_runtime, manager.managed_runtime)
                 self.assertEqual(verify.call_count, 2)
                 self.assertIs(setup.profile.addon_manager_enabled, enabled)
                 self.assertEqual([item["rows"] for item in report["presentmon_captures"]], [200, 400])

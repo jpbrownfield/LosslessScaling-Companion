@@ -138,10 +138,13 @@ class SingleGpuSetup:
         if not native or not self.automation.lossless_settings.update_profile(
                 native["Title"], self.profile.native_scaling_settings, backup=False):
             raise RuntimeError("Could not apply the temporary capture and frame generation settings")
-        self.automation.activate_profile(self.profile, str(executable), force=True, target_pid=pid,
-                                        target_hwnd=hwnd, suppress_auto_scale=True, for_scaling=True)
-        if self.automation.state.current_active_profile is not self.profile:
-            raise RuntimeError("The temporary benchmark profile could not be activated")
+        applied = self.automation.activate_profile(
+            self.profile, str(executable), force=True, target_pid=pid, target_hwnd=hwnd,
+            suppress_auto_scale=True, for_scaling=True)
+        if applied is False or self.automation.state.current_active_profile is not self.profile:
+            status = self.automation.state.scaling_control_status
+            raise RuntimeError(status["message"] if status.get("state") == "error"
+                               else "The temporary benchmark profile could not be activated")
 
     def restore(self):
         if not self.changed:

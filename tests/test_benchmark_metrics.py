@@ -47,7 +47,7 @@ class BenchmarkMetricTests(unittest.TestCase):
             return True
 
         native.GetMonitorInfoW.side_effect = monitor_info
-        with patch('scripts.benchmark_lossless_scaling.ctypes.windll.user32', native):
+        with patch('scripts.benchmark_lossless_scaling.ctypes.WinDLL', return_value=native):
             bounds = monitor_workload_bounds()
         self.assertEqual(bounds, {'left': -3840, 'top': 0, 'width': 3840, 'height': 2160})
         self.assertEqual(native.SetThreadDpiAwarenessContext.call_args.args, (123,))

@@ -1851,26 +1851,28 @@ class CompanionWebSocketServer:
                 self.state.benchmark_mode_active = True
                 try:
                     if not host_comparison:
-                        await asyncio.to_thread(
+                        applied = await asyncio.to_thread(
                             self.automation.activate_profile,
                             default_profile,
                             force=True,
                             suppress_auto_scale=True,
+                            for_scaling=True,
                         )
-                        if self.state.current_active_profile is not default_profile:
-                            raise RuntimeError("The default profile could not be activated")
+                        if applied is False or self.state.current_active_profile is not default_profile:
+                            status = self.state.scaling_control_status
+                            raise RuntimeError(status["message"] if status.get("state") == "error"
+                                               else "The default profile could not be activated")
                     self.benchmark_task = asyncio.create_task(
                         self._run_benchmark(command)
                     )
                 except Exception:
-                    await asyncio.to_thread(
-                        self.automation.activate_profile,
-                        self._benchmark_previous_profile,
-                        force=True,
-                        suppress_auto_scale=True,
-                    )
-                    self._benchmark_previous_profile = None
-                    self.state.benchmark_mode_active = False
+                    try:
+                        if not host_comparison:
+                            await asyncio.to_thread(self.automation.activate_profile, self._benchmark_previous_profile,
+                                                    force=True, suppress_auto_scale=True)
+                    finally:
+                        self._benchmark_previous_profile = None
+                        self.state.benchmark_mode_active = False
                     raise
                 await websocket.send(json.dumps({
                     "type": "BENCHMARK_STARTED",
@@ -3129,6 +3131,7 @@ class CompanionWebSocketServer:
     async def _run_benchmark(self, arguments: list[str]) -> None:
         return_code = 2
         error_message = None
+        previous_report = self._last_benchmark_report_path
         loop = asyncio.get_running_loop()
 
         async def send_progress(payload: Dict) -> None:
@@ -3137,24 +3140,28 @@ class CompanionWebSocketServer:
                 await asyncio.gather(*(client.send(encoded) for client in tuple(self.clients)), return_exceptions=True)
 
         def progress(payload: Dict) -> None:
+            nonlocal error_message
+            if payload.get("type") == "BENCHMARK_ERROR":
+                error_message = payload["message"]
+                return
             loop.call_soon_threadsafe(lambda: asyncio.create_task(send_progress(payload)))
 
         try:
-            if any(mode in arguments for mode in ("--dynamic-limiter", "--rtss-matrix", "--host-comparison")):
-                return_code = await asyncio.to_thread(run_performance_benchmark, arguments, progress_callback=progress)
-            else:
-                return_code = await asyncio.to_thread(run_performance_benchmark, arguments)
+            return_code = await asyncio.to_thread(run_performance_benchmark, arguments, progress_callback=progress)
         except Exception as error:
             error_message = str(error)
             logger.exception("Performance benchmark runner failed")
         finally:
             try:
-                await asyncio.to_thread(
-                    self.automation.activate_profile,
-                    self._benchmark_previous_profile,
-                    force=True,
-                    suppress_auto_scale=True,
-                )
+                # The host comparison owns its temporary deployment and restores
+                # it per pass. The dashboard never activated another profile.
+                if "--host-comparison" not in arguments:
+                    await asyncio.to_thread(self.automation.activate_profile, self._benchmark_previous_profile,
+                                            force=True, suppress_auto_scale=True)
+            except Exception as error:
+                logger.exception("Could not restore the pre-benchmark profile")
+                return_code = 3
+                error_message = f"Could not restore the previous profile. {error}"
             finally:
                 self._benchmark_previous_profile = None
                 self.state.benchmark_mode_active = False
@@ -3164,6 +3171,11 @@ class CompanionWebSocketServer:
         self.benchmark_task = None
         payload = self._benchmark_status_payload()
         payload["lastExitCode"] = return_code
+        if return_code and previous_report == self._last_benchmark_report_path:
+            payload["result"] = None
+        elif return_code and not error_message:
+            report = self._last_benchmark_result or {}
+            error_message = report.get("settings_restore_error") or report.get("error") or report.get("reason")
         payload["lastError"] = error_message
         if self.clients:
             encoded = json.dumps(payload)

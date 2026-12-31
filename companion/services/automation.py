@@ -281,7 +281,7 @@ class AutomationController:
         """Resolve runtime binaries plus any selected managed ReShade assets."""
         self.capture_overlay_settings()
         # Keep saved add-on selections intact, but deploy a clean binary set.
-        if profile and not profile.addon_manager_enabled:
+        if profile and (not profile.addon_manager_enabled or not self.profile_manager.config.addon_manager_enabled):
             return []
         packages = self.asset_store.list_packages()
         use_addon_manager = self.addon_host_available(packages)
@@ -998,9 +998,8 @@ class AutomationController:
                     pass
             return True
 
-    @staticmethod
-    def _runtime_providers(profile: Optional[Profile]) -> set[str]:
-        if not profile or not profile.addon_manager_enabled:
+    def _runtime_providers(self, profile: Optional[Profile]) -> set[str]:
+        if not profile or not profile.addon_manager_enabled or not self.profile_manager.config.addon_manager_enabled:
             return set()
         providers = set()
         if profile.graphics.reshade.enabled or (
@@ -4423,7 +4422,8 @@ class AutomationController:
                             kind="info", anchor_hwnd=target_hwnd)
             if profile:
                 self.addon_configs.mark_applied(profile)
-                if notify_overlay and profile.addon_manager_enabled and getattr(profile, "addon_config", None):
+                if (notify_overlay and self.profile_manager.config.addon_manager_enabled
+                        and profile.addon_manager_enabled and getattr(profile, "addon_config", None)):
                     self.overlay_indicator.log(
                         "Applying addon configuration",
                         anchor_hwnd=target_hwnd)
@@ -4451,7 +4451,8 @@ class AutomationController:
         if not profile:
             return False
 
-        if not defer_live_files and profile.addon_manager_enabled and profile.reshade and profile.reshade.enabled:
+        if (not defer_live_files and self.profile_manager.config.addon_manager_enabled
+                and profile.addon_manager_enabled and profile.reshade and profile.reshade.enabled):
             reshade = profile.reshade
             lossless_dir = self._lossless_scaling_dir()
             reshade_ini_path = str(Path(lossless_dir) / "ReShade.ini") if lossless_dir else None
